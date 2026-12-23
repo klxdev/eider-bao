@@ -3,7 +3,7 @@
 A JavaScript and TypeScript runtime in the style of [Bun](https://bun.com), written in
 [Eider](https://github.com/klxdev/eider-lang) on JavaScriptCore. The program is called `bao`.
 
-**Early: phase 0.** It runs ES modules and has just enough of an HTTP server to measure the
+**Early: phase 0 is done, and the [open issues](https://github.com/klxdev/eider-bao/issues) are the roadmap.** It runs ES modules and has just enough of an HTTP server to measure the
 design. It is not usable for real work yet: no TypeScript, no packages, no `fetch`, timers,
 files or most of the web APIs.
 
