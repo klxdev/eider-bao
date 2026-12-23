@@ -1,0 +1,2729 @@
+// TypeScript and JSX to JavaScript.
+//
+// The parser reads the whole grammar but builds no tree: it records edits to the source. What
+// only the type checker needs becomes spaces, so every line and column stays where it was and
+// stack traces need no source map. What TypeScript compiles (enums, namespaces, parameter
+// properties, `import x = `), JSX, and `using`, which the engine does not have yet, are
+// rewritten in place, and keep their lines.
+//
+// It checks no types, and accepts some programs that are not valid; the engine parses the
+// result and finds errors in the JavaScript part.
+import core.sys
+import std.bytes
+import json
+import bao_core.entities
+
+pub type Options = {
+    ts: bool,
+    jsx: bool,
+    classic: bool, // JSX calls `factory` instead of importing from `source`/jsx-runtime
+    source: List[u8],
+    factory: List[u8],
+    fragment: List[u8],
+    keep_imports: bool, // verbatimModuleSyntax: drop only what says `type`
+}
+
+pub fn options() -> Options {
+    Options(true, false, false, sys.lit("react"), sys.lit("React.createElement"), sys.lit("React.Fragment"), false)
+}
+
+/// Where the source is wrong (a byte offset), and why.
+pub type Fail = { at: usize, msg: str }
+
+type Edit = { s: usize, e: usize, blank: bool, text: List[u8] } // blank: spaces, after `text`
+
+// Kinds of token.
+const END: u8 = 0
+const NAME: u8 = 1
+const PUNCT: u8 = 2
+const NUM: u8 = 3
+const STR: u8 = 4
+const TEMPLATE: u8 = 5 // only its first backtick
+const PRIVATE: u8 = 6
+
+// A declared name, in one scope.
+type Declared = { s: usize, e: usize, scope: i32, is_type: bool }
+
+// `s` to `e` includes the comma after it.
+type Specifier = { s: usize, e: usize, local: List[u8], is_type: bool }
+// `comma` is the place of the comma in `import a, * as b`, or 0.
+type Import = { s: usize, e: usize, comma: usize, specifiers: List[Specifier] }
+type Export = { s: usize, e: usize, specifiers: List[Specifier] }
+
+type Enum = { name: List[u8], members: List[List[u8]], strings: List[bool] }
+
+type Mark = {
+    t: u8, s: usize, e: usize, pe: usize, nl: bool, no_in: bool, in_extends: bool, cond: bool,
+    edits: usize, refs: usize, names: usize, imports: usize, exports: usize, enums: usize, scope: i32,
+}
+
+type Parser = {
+    src: List[u8],
+    opt: Options,
+    // The current token: kind, start, end; the end of the one before; whether a line ended between.
+    t: u8,
+    s: usize,
+    e: usize,
+    pe: usize,
+    nl: bool,
+    no_in: bool, // in the head of a `for`, where `in` is not an operator
+    in_extends: bool, // in the `extends` part of a conditional type
+    cond: bool, // between the `?` and `:` of a conditional expression
+    edits: List[Edit],
+    refs: List[(usize, usize)], // names used as values
+    used: List[List[u8]], // and names the output uses
+    names: List[Declared],
+    type_names: List[List[u8]], // imported as types
+    imports: List[Import],
+    exports: List[Export],
+    enums: List[Enum],
+    in_enum: Option[usize], // the enum whose initializer this is
+    scope: i32,
+    scopes: i32,
+    super_end: usize, // the end of the `super(...)` statement in this constructor
+    not_arrows: Map[usize, bool], // where an arrow function was tried in vain; nested ones would take forever
+    envs: i32, // blocks with `using`
+    jsx_used: bool,
+}
+
+/// JavaScript for `src`, line for line.
+pub fn compile(src: List[u8], opt: Options) -> Result[List[u8], Fail] {
+    let mut p = Parser(src, opt, END, 0, 0, 0, false, false, false, false, List.new(), List.new(), List.new(), List.new(), List.new(),
+        List.new(), List.new(), List.new(), None, 0, 0, 0, Map.new(), 0, false)
+    if src.len() > 1 && src[0] == 35 && src[1] == 33 {
+        while p.e < src.len() && src[p.e] != 10 { p.e += 1 }
+    }
+    p.next()?
+    p.pragmas()
+    p.statements(true)?
+    if p.t != END { return p.unexpected() }
+    p.finish()
+}
+
+fn is_name_start(c: u8) -> bool { bytes.is_alpha(c) || c == 95 || c == 36 || c == 92 || c >= 128 }
+fn is_name_byte(c: u8) -> bool { is_name_start(c) || bytes.is_digit(c) }
+
+// The length of the space character at `i`, or 0. Line ends count.
+fn space_at(src: List[u8], i: usize) -> usize {
+    let c = src[i]
+    if c == 32 || (c >= 9 && c <= 13) { return 1 }
+    if c == 194 && i + 1 < src.len() && src[i + 1] == 160 { return 2 } // U+00A0
+    if c == 239 && i + 2 < src.len() && src[i + 1] == 187 && src[i + 2] == 191 { return 3 } // U+FEFF
+    if c == 226 && i + 2 < src.len() && src[i + 1] == 128 && (src[i + 2] == 168 || src[i + 2] == 169) { return 3 }
+    0
+}
+
+fn put(inout out: List[u8], s: str) {
+    for i in 0..s.len() { out.push(s.byte(i)) }
+}
+
+fn quote(s: List[u8]) -> List[u8] { json.quote(s) }
+
+fn count_lines(b: List[u8], from: usize, to: usize) -> i64 {
+    let mut n: i64 = 0
+    for i in from..to {
+        if b[i] == 10 { n += 1 }
+    }
+    n
+}
+
+impl Parser {
+    // ---- Tokens
+
+    fn fail[T](self, msg: str) -> Result[T, Fail] { Err(Fail(self.s, msg)) }
+
+    fn unexpected[T](self) -> Result[T, Fail] {
+        if self.t == END { return Err(Fail(self.s, "Unexpected end of file")) }
+        Err(Fail(self.s, "Unexpected token"))
+    }
+
+    fn at(self, i: usize) -> u8 { if i < self.src.len() { self.src[i] } else { 0 } }
+
+    // Skips space and comments from `i`; says whether a line ended.
+    fn skip_space(self, from: usize) -> Result[(usize, bool), Fail] {
+        let mut i = from
+        let mut nl = false
+        let n = self.src.len()
+        while i < n {
+            let c = self.src[i]
+            if c == 32 {
+                i += 1
+            } else if c == 10 || c == 13 {
+                nl = true
+                i += 1
+            } else if c == 47 && self.at(i + 1) == 47 {
+                while i < n && self.src[i] != 10 { i += 1 }
+            } else if c == 47 && self.at(i + 1) == 42 {
+                let start = i
+                i += 2
+                while i < n && !(self.src[i] == 42 && self.at(i + 1) == 47) {
+                    if self.src[i] == 10 { nl = true }
+                    i += 1
+                }
+                if i >= n { return Err(Fail(start, "This comment never ends")) }
+                i += 2
+            } else {
+                let w = space_at(self.src, i)
+                if w == 0 { return Ok((i, nl)) }
+                if c == 226 { nl = true }
+                i += w
+            }
+        }
+        Ok((i, nl))
+    }
+
+    // Reads the next token. `/` is always division and `>` always alone: the places where they
+    // mean more read on from there.
+    fn next(inout self) -> Result[(), Fail] {
+        self.pe = self.e
+        let (i, nl) = self.skip_space(self.e)?
+        self.nl = nl
+        self.s = i
+        if i >= self.src.len() {
+            self.t = END
+            self.e = i
+            return Ok(())
+        }
+        let c = self.src[i]
+        if is_name_start(c) || (c == 35 && is_name_start(self.at(i + 1))) {
+            self.t = if c == 35 { PRIVATE } else { NAME }
+            self.e = self.name_end(if c == 35 { i + 1 } else { i })
+        } else if bytes.is_digit(c) || (c == 46 && bytes.is_digit(self.at(i + 1))) {
+            self.t = NUM
+            let mut j = i + 1
+            let hex = c == 48 && (self.at(j) | 32) == 120
+            while true {
+                let d = self.at(j)
+                let sign = (d == 43 || d == 45) && !hex && (self.src[j - 1] | 32) == 101
+                if !(bytes.is_ident(d) || d == 46 || sign) { break }
+                j += 1
+            }
+            self.e = j
+        } else if c == 34 || c == 39 {
+            self.t = STR
+            let mut j = i + 1
+            while true {
+                let d = self.at(j)
+                if j >= self.src.len() || d == 10 { return Err(Fail(i, "This string never ends")) }
+                if d == c { break }
+                if d == 92 {
+                    j += 2
+                    if self.at(j - 1) == 13 && self.at(j) == 10 { j += 1 }
+                } else {
+                    j += 1
+                }
+            }
+            self.e = j + 1
+        } else if c == 96 {
+            self.t = TEMPLATE
+            self.e = i + 1
+        } else {
+            self.t = PUNCT
+            let w = self.punct_len(i)
+            if w == 0 { return Err(Fail(i, "Unexpected character")) }
+            self.e = i + w
+        }
+        Ok(())
+    }
+
+    fn name_end(self, from: usize) -> usize {
+        let mut j = from
+        while true {
+            let d = self.at(j)
+            if d == 92 && self.at(j + 1) == 117 && self.at(j + 2) == 123 {
+                while j < self.src.len() && self.src[j] != 125 { j += 1 }
+                j += 1
+            } else if is_name_byte(d) && space_at(self.src, j) == 0 {
+                j += 1
+            } else {
+                return j
+            }
+        }
+        j
+    }
+
+    fn punct_len(self, i: usize) -> usize {
+        let c = self.src[i]
+        let d = self.at(i + 1)
+        let f = self.at(i + 2)
+        if c == 40 || c == 41 || c == 44 || c == 59 || c == 58 || c == 91 || c == 93 || c == 123 || c == 125 || c == 126 || c == 64 || c == 62 {
+            return 1 // ( ) , ; : [ ] { } ~ @ >
+        }
+        if c == 46 { return if d == 46 && f == 46 { 3 } else { 1 } }
+        if c == 61 { return if d == 62 { 2 } else if d == 61 { if f == 61 { 3 } else { 2 } } else { 1 } }
+        if c == 33 { return if d == 61 { if f == 61 { 3 } else { 2 } } else { 1 } }
+        if c == 63 {
+            if d == 46 && !bytes.is_digit(f) { return 2 }
+            if d == 63 { return if f == 61 { 3 } else { 2 } }
+            return 1
+        }
+        if c == 43 || c == 45 { return if d == c || d == 61 { 2 } else { 1 } }
+        if c == 38 || c == 124 || c == 42 || c == 60 {
+            if d == c { return if f == 61 { 3 } else { 2 } }
+            return if d == 61 { 2 } else { 1 }
+        }
+        if c == 47 || c == 37 || c == 94 { return if d == 61 { 2 } else { 1 } }
+        0
+    }
+
+    // Reads the token at `i`, as if everything before it had been read.
+    fn go(inout self, i: usize) -> Result[(), Fail] {
+        self.e = i
+        self.next()
+    }
+
+    fn is(self, text: str) -> bool {
+        let n = text.len()
+        if self.e - self.s != n { return false }
+        for i in 0..n {
+            if self.src[self.s + i] != text.byte(i) { return false }
+        }
+        true
+    }
+
+    fn word(self, text: str) -> bool { self.t == NAME && self.is(text) }
+
+    fn eat(inout self, text: str) -> Result[bool, Fail] {
+        if !self.is(text) { return Ok(false) }
+        self.next()?
+        Ok(true)
+    }
+
+    fn expect(inout self, text: str, msg: str) -> Result[(), Fail] {
+        if !self.is(text) { return self.fail(msg) }
+        self.next()
+    }
+
+    fn slice(self, s: usize, e: usize) -> List[u8] { bytes.slice(self.src, s, e) }
+
+    fn mark(self) -> Mark {
+        Mark(self.t, self.s, self.e, self.pe, self.nl, self.no_in, self.in_extends, self.cond, self.edits.len(), self.refs.len(), self.names.len(),
+            self.imports.len(), self.exports.len(), self.enums.len(), self.scope)
+    }
+
+    fn reset(inout self, m: Mark) {
+        self.t = m.t
+        self.s = m.s
+        self.e = m.e
+        self.pe = m.pe
+        self.nl = m.nl
+        self.no_in = m.no_in
+        self.in_extends = m.in_extends
+        self.cond = m.cond
+        self.scope = m.scope
+        self.undo_edits(m.edits)
+        while self.refs.len() > m.refs { let x = self.refs.pop() }
+        while self.names.len() > m.names { let x = self.names.pop() }
+        while self.imports.len() > m.imports { let x = self.imports.pop() }
+        while self.exports.len() > m.exports { let x = self.exports.pop() }
+        while self.enums.len() > m.enums { let x = self.enums.pop() }
+    }
+
+    fn undo_edits(inout self, n: usize) {
+        while self.edits.len() > n { let x = self.edits.pop() }
+    }
+
+    // The token after this one.
+    fn peek(inout self) -> Result[Mark, Fail] {
+        let m = self.mark()
+        self.next()?
+        let after = self.mark()
+        self.reset(m)
+        Ok(after)
+    }
+
+    fn reads(self, m: Mark, text: str) -> bool {
+        let n = text.len()
+        if m.e - m.s != n { return false }
+        for i in 0..n {
+            if self.src[m.s + i] != text.byte(i) { return false }
+        }
+        true
+    }
+
+    // ---- Edits
+
+    fn erase(inout self, s: usize, e: usize) { self.edits.push(Edit(s, e, true, List.new())) }
+
+    // For a whole statement or class member: the lines around it must not run together.
+    fn erase_statement(inout self, s: usize, e: usize) { self.edits.push(Edit(s, e, true, List[59 as u8])) }
+
+    fn replace(inout self, s: usize, e: usize, text: List[u8]) { self.edits.push(Edit(s, e, false, text)) }
+
+    fn insert(inout self, at: usize, text: List[u8]) { self.edits.push(Edit(at, at, false, text)) }
+
+    // The source from `a` to `b` with the edits from number `first` on.
+    fn render(self, a: usize, b: usize, first: usize) -> List[u8] {
+        let mut order: List[usize] = List.new()
+        for i in first..self.edits.len() {
+            order.push(i)
+            let mut j = order.len() - 1
+            while j > 0 && self.edits[order[j - 1]].s > self.edits[i].s {
+                order[j] = order[j - 1]
+                j -= 1
+            }
+            order[j] = i
+        }
+        let mut out: List[u8] = List.new()
+        let mut pos = a
+        for k in order {
+            let s = self.edits[k].s
+            let e = self.edits[k].e
+            if s < pos { continue } // inside a part that was replaced
+            for i in pos..s { out.push(self.src[i]) }
+            bytes.append(inout out, self.edits[k].text)
+            if !self.edits[k].blank {
+                let text = self.edits[k].text
+                for i in count_lines(text, 0, text.len())..count_lines(self.src, s, e) { out.push(10) }
+            }
+            if self.edits[k].blank {
+                let written = s + self.edits[k].text.len()
+                for i in s..e {
+                    let c = self.src[i]
+                    if c == 10 || c == 13 {
+                        out.push(c)
+                    } else if i >= written && (c < 128 || c >= 192) {
+                        out.push(32)
+                        if c >= 240 { out.push(32) } // two UTF-16 units
+                    }
+                }
+            }
+            pos = e
+        }
+        for i in pos..b { out.push(self.src[i]) }
+        out
+    }
+
+    // ---- Names
+
+    fn refer(inout self) {
+        self.refs.push((self.s, self.e))
+    }
+
+    fn declare(inout self, s: usize, e: usize, is_type: bool) {
+        self.names.push(Declared(s, e, self.scope, is_type))
+    }
+
+    // Whether a value of this name exists in this scope already.
+    fn declared(self, name: List[u8]) -> bool {
+        for d in self.names {
+            if d.scope == self.scope && !d.is_type && bytes.eq(self.slice(d.s, d.e), name) { return true }
+        }
+        false
+    }
+
+    fn open_scope(inout self) -> i32 {
+        let outer = self.scope
+        self.scopes += 1
+        self.scope = self.scopes
+        outer
+    }
+
+    // Reads a name that is being declared.
+    fn new_name(inout self) -> Result[List[u8], Fail] {
+        if self.t != NAME { return self.fail("Expected a name") }
+        let name = self.slice(self.s, self.e)
+        self.declare(self.s, self.e, false)
+        self.next()?
+        Ok(name)
+    }
+
+    // ---- Types: read, and erased by the caller
+
+    // From an opening bracket past the one that closes it.
+    fn skip_group(inout self) -> Result[(), Fail] {
+        let start = self.s
+        let mut depth = 0
+        while true {
+            if self.t == END { return Err(Fail(start, "This bracket is never closed")) }
+            if self.t == TEMPLATE {
+                self.template_type()?
+                continue
+            }
+            if self.t == PUNCT {
+                let c = self.src[self.s]
+                if c == 40 || c == 91 || c == 123 {
+                    depth += 1
+                } else if c == 41 || c == 93 || c == 125 {
+                    depth -= 1
+                    if depth == 0 { return self.next() }
+                }
+            }
+            self.next()?
+        }
+        Ok(())
+    }
+
+    fn template_type(inout self) -> Result[(), Fail] {
+        let start = self.s
+        let mut i = self.s + 1
+        while true {
+            if i >= self.src.len() { return Err(Fail(start, "This template never ends")) }
+            let c = self.src[i]
+            if c == 96 { return self.go(i + 1) }
+            if c == 92 {
+                i += 2
+            } else if c == 36 && self.at(i + 1) == 123 {
+                self.go(i + 2)?
+                self.type_()?
+                if !self.is(r"}") { return self.fail(r"Expected }") }
+                i = self.e
+            } else {
+                i += 1
+            }
+        }
+        Ok(())
+    }
+
+    fn type_(inout self) -> Result[(), Fail] {
+        // asserts x, asserts x is T, x is T
+        if self.word("asserts") {
+            let after = self.peek()?
+            if after.t == NAME && !after.nl && !self.reads(after, "is") && !self.reads(after, "extends") { self.next()? }
+        }
+        if self.t == NAME {
+            let after = self.peek()?
+            if after.t == NAME && !after.nl && self.reads(after, "is") {
+                self.next()?
+                self.next()?
+                return self.type_()
+            }
+        }
+        self.union_type()?
+        if self.word("extends") && !self.nl {
+            self.next()?
+            let outer = self.in_extends
+            self.in_extends = true
+            self.union_type()?
+            self.in_extends = false
+            self.expect("?", "Expected ? in a conditional type")?
+            self.type_()?
+            self.expect(":", "Expected : in a conditional type")?
+            self.type_()?
+            self.in_extends = outer
+        }
+        Ok(())
+    }
+
+    fn union_type(inout self) -> Result[(), Fail] {
+        if self.is("|") || self.is("&") { self.next()? }
+        while true {
+            self.operand_type()?
+            if self.is("|") || self.is("&") { self.next()? } else { return Ok(()) }
+        }
+        Ok(())
+    }
+
+    fn operand_type(inout self) -> Result[(), Fail] {
+        while self.word("keyof") || self.word("unique") || self.word("readonly") {
+            let after = self.peek()?
+            let alone = after.t == END || after.nl || (after.t == PUNCT && !self.starts_type(after))
+            if alone { break }
+            self.next()?
+        }
+        if self.word("infer") {
+            let after = self.peek()?
+            if after.t == NAME {
+                self.next()?
+                self.next()?
+                if self.word("extends") {
+                    // a constraint, unless this is the `extends` of a conditional type
+                    let m = self.mark()
+                    self.next()?
+                    let ok = self.union_type().is_ok()
+                    if !ok || (self.is("?") && !self.in_extends) { self.reset(m) }
+                }
+                return Ok(())
+            }
+        }
+        if self.word("abstract") || self.word("new") {
+            let after = self.peek()?
+            if self.reads(after, "new") {
+                self.next()?
+                self.next()?
+                return self.function_type()
+            }
+            if self.word("new") && (self.reads(after, "(") || self.reads(after, "<")) {
+                self.next()?
+                return self.function_type()
+            }
+        }
+        if self.is("<") { return self.function_type() }
+        if self.is("(") {
+            if self.at_function_type()? { return self.function_type() }
+            self.next()?
+            let outer = self.in_extends
+            self.in_extends = false
+            self.type_()?
+            self.in_extends = outer
+            self.expect(")", "Expected )")?
+        } else if self.is(r"{") || self.is("[") {
+            self.skip_group()?
+        } else if self.t == STR || self.t == NUM {
+            self.next()?
+        } else if self.is("-") {
+            self.next()?
+            self.next()?
+        } else if self.t == TEMPLATE {
+            self.template_type()?
+        } else if self.t == NAME {
+            if self.word("typeof") { self.next()? }
+            if self.word("import") {
+                self.next()?
+                self.skip_group()?
+            } else {
+                self.next()?
+            }
+            while self.is(".") {
+                self.next()?
+                self.next()?
+            }
+            if (self.is("<") || self.is("<<")) && !self.nl { self.type_arguments()? }
+        } else {
+            return self.fail("Expected a type")
+        }
+        while self.is("[") && !self.nl { self.skip_group()? }
+        Ok(())
+    }
+
+    // At `(`: whether these are parameters. `((x: A) => B) => C` as an arrow function's result
+    // type has an arrow after a group that is no parameter list, so that is not enough.
+    fn at_function_type(inout self) -> Result[bool, Fail] {
+        let m = self.mark()
+        self.next()?
+        let mut found = self.is(")") || self.is("...")
+        if !found && (self.t == NAME || self.is(r"{") || self.is("[")) {
+            if self.t == NAME { self.next()? } else { self.skip_group()? }
+            found = self.is(":") || self.is(",") || self.is("?") || self.is("=")
+            if self.is(")") {
+                self.next()?
+                found = self.is("=>")
+            }
+        }
+        self.reset(m)
+        Ok(found)
+    }
+
+    fn starts_type(self, m: Mark) -> bool {
+        self.reads(m, "(") || self.reads(m, "[") || self.reads(m, r"{") || self.reads(m, "<") || self.reads(m, "-")
+    }
+
+    fn function_type(inout self) -> Result[(), Fail] {
+        if self.is("<") { self.type_arguments()? }
+        if !self.is("(") { return self.fail("Expected (") }
+        self.skip_group()?
+        self.expect("=>", "Expected =>")?
+        self.type_()
+    }
+
+    // `<A, B>`, and also type parameters: `<const T extends U = V, in out W>`.
+    fn type_arguments(inout self) -> Result[(), Fail] {
+        self.go(self.s + 1)? // `<<` is two of them
+        let outer = self.in_extends
+        self.in_extends = false
+        while !self.is(">") {
+            while self.word("const") || self.word("in") || self.word("out") {
+                let after = self.peek()?
+                if after.t != NAME || self.reads(after, "extends") { break }
+                self.next()?
+            }
+            let m = self.mark()
+            let mut parameter = false
+            if self.t == NAME {
+                self.next()?
+                parameter = self.word("extends") || self.is("=")
+            }
+            if parameter {
+                // `T extends U` is a constraint here, or the start of a conditional type
+                if self.eat("extends")? { self.type_()? }
+                if self.is("?") {
+                    self.reset(m)
+                    self.type_()?
+                } else if self.eat("=")? {
+                    self.type_()?
+                }
+            } else {
+                self.reset(m)
+                self.type_()?
+            }
+            if self.is(",") { self.next()? } else if !self.is(">") { return self.fail("Expected >") }
+        }
+        self.in_extends = outer
+        self.next()
+    }
+
+    // Erases `: T` if there is one.
+    fn annotation(inout self) -> Result[(), Fail] {
+        if !self.opt.ts || !self.is(":") { return Ok(()) }
+        let s = self.s
+        self.next()?
+        self.type_()?
+        self.erase(s, self.pe)
+        Ok(())
+    }
+
+    fn erase_parameters(inout self) -> Result[(), Fail] {
+        if !self.opt.ts || !self.is("<") { return Ok(()) }
+        let s = self.s
+        self.type_arguments()?
+        self.erase(s, self.pe)
+        Ok(())
+    }
+
+    // ---- Expressions
+
+    fn expression(inout self) -> Result[(), Fail] {
+        self.assignment()?
+        while self.is(",") {
+            self.next()?
+            self.assignment()?
+        }
+        Ok(())
+    }
+
+    // Inside brackets, what the expression around them forbids is allowed again.
+    fn inner(inout self) -> (bool, bool) {
+        let saved = (self.no_in, self.cond)
+        self.no_in = false
+        self.cond = false
+        saved
+    }
+
+    fn outer(inout self, saved: (bool, bool)) {
+        self.no_in = saved.0
+        self.cond = saved.1
+    }
+
+    // No tree is built, so precedence does not matter: operands and operators alternate.
+    fn assignment(inout self) -> Result[(), Fail] {
+        if self.arrow()? { return Ok(()) }
+        while true {
+            self.unary()?
+            while self.opt.ts && !self.nl && (self.word("as") || self.word("satisfies")) {
+                let s = self.s
+                self.next()?
+                self.type_()?
+                // The type ended this statement; without it the next line would continue it.
+                let runs_on = self.nl && (self.is("(") || self.is("[") || self.t == TEMPLATE)
+                if runs_on { self.erase_statement(s, self.pe) } else { self.erase(s, self.pe) }
+                if runs_on { return Ok(()) }
+            }
+            if self.is("?") {
+                self.next()?
+                let saved = self.inner()
+                self.cond = true
+                self.assignment()?
+                self.outer(saved)
+                self.expect(":", "Expected : in a conditional expression")?
+                return self.assignment()
+            }
+            let (width, assigns) = self.operator()
+            if width == 0 { return Ok(()) }
+            self.go(self.s + width)?
+            if assigns { return self.assignment() }
+        }
+        Ok(())
+    }
+
+    // The length of the binary or assignment operator here (0 for none), and whether it assigns.
+    fn operator(self) -> (usize, bool) {
+        if self.t == NAME {
+            let is_op = self.is("instanceof") || (self.is("in") && !self.no_in)
+            return if is_op { (self.e - self.s, false) } else { (0, false) }
+        }
+        if self.t != PUNCT { return (0, false) }
+        let c = self.src[self.s]
+        let n = self.e - self.s
+        if c == 62 {
+            let mut w: usize = 1
+            while w < 3 && self.at(self.s + w) == 62 { w += 1 }
+            if self.at(self.s + w) == 61 { return (w + 1, w > 1) }
+            return (w, false)
+        }
+        if self.is("=>") || self.is("++") || self.is("--") || self.is("?.") || self.is("!") || self.is("?") { return (0, false) }
+        let ok = c == 61 || c == 33 || c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 38 || c == 124 || c == 94 || c == 60 || c == 63
+        if !ok { return (0, false) }
+        let compares = c == 33 || self.is("==") || self.is("===") || self.is("<=")
+        (n, self.src[self.e - 1] == 61 && !compares)
+    }
+
+    fn unary(inout self) -> Result[(), Fail] {
+        while true {
+            if self.t == PUNCT && (self.is("!") || self.is("-") || self.is("+") || self.is("~") || self.is("++") || self.is("--")) {
+                self.next()?
+            } else if self.t == NAME && (self.is("typeof") || self.is("void") || self.is("delete") || self.is("await") || self.is("new")) {
+                let new = self.is("new")
+                self.next()?
+                if new && self.is(".") { // new.target
+                    self.next()?
+                    self.next()?
+                    return self.postfix(false)
+                }
+            } else if self.word("yield") {
+                self.next()?
+                if self.is("*") {
+                    self.next()?
+                    return self.assignment()
+                }
+                let done = self.nl || self.t == END || self.is(")") || self.is("]") || self.is(r"}") || self.is(",") || self.is(";") || self.is(":")
+                return if done { Ok(()) } else { self.assignment() }
+            } else if self.opt.ts && !self.opt.jsx && self.is("<") {
+                return self.assertion()
+            } else {
+                self.primary()?
+                return self.postfix(false)
+            }
+        }
+        Ok(())
+    }
+
+    // <T>x
+    fn assertion(inout self) -> Result[(), Fail] {
+        let s = self.s
+        self.next()?
+        self.type_()?
+        if !self.is(">") { return self.fail("Expected >") }
+        let e = self.e
+        self.next()?
+        if self.is(r"{") {
+            // `() => <T>{}` must not become a function with an empty body
+            self.edits.push(Edit(s, e, true, List[40 as u8]))
+            self.unary()?
+            self.insert(self.pe, List[41 as u8])
+            return Ok(())
+        }
+        self.erase(s, e)
+        self.unary()
+    }
+
+    // Whether `f<T>` before this token is a use of type arguments, not two comparisons.
+    fn ends_type_arguments(self) -> bool {
+        if self.t == TEMPLATE || self.is("(") { return true }
+        if self.is("<") || self.is(">") || self.is("+") || self.is("-") { return false }
+        if self.nl || self.t == END { return true }
+        if self.t == NAME { return self.is("in") || self.is("instanceof") || self.is("as") || self.is("satisfies") || self.is("implements") }
+        if self.t != PUNCT { return false }
+        !(self.is("[") || self.is(r"{") || self.is("!") || self.is("~") || self.is("++") || self.is("--") || self.is("/") || self.is("@"))
+    }
+
+    // Member accesses, calls and type arguments after an operand.
+    fn postfix(inout self, heritage: bool) -> Result[(), Fail] {
+        while true {
+            if self.t == TEMPLATE {
+                self.template()?
+                continue
+            }
+            if self.t != PUNCT { return Ok(()) }
+            let c = self.src[self.s]
+            if c == 46 {
+                self.next()?
+                if self.t != NAME && self.t != PRIVATE { return self.fail("Expected a property name") }
+                self.next()?
+            } else if self.is("?.") {
+                self.next()?
+                if self.t == NAME || self.t == PRIVATE { self.next()? }
+            } else if c == 91 {
+                self.next()?
+                let saved = self.inner()
+                self.expression()?
+                self.outer(saved)
+                self.expect("]", "Expected ]")?
+            } else if c == 40 {
+                self.arguments()?
+            } else if c == 33 && self.is("!") && self.opt.ts && !self.nl {
+                self.erase(self.s, self.e)
+                self.next()?
+            } else if (self.is("++") || self.is("--")) && !self.nl {
+                self.next()?
+            } else if c == 60 && self.opt.ts && (self.is("<") || self.is("<<")) {
+                let m = self.mark()
+                let ok = self.type_arguments().is_ok()
+                if !ok || !(heritage || self.ends_type_arguments()) {
+                    self.reset(m)
+                    return Ok(())
+                }
+                self.erase(m.s, self.pe)
+            } else {
+                return Ok(())
+            }
+        }
+        Ok(())
+    }
+
+    fn arguments(inout self) -> Result[(), Fail] {
+        self.next()?
+        let saved = self.inner()
+        while !self.is(")") {
+            if self.is("...") { self.next()? }
+            self.assignment()?
+            if self.is(",") { self.next()? } else if !self.is(")") { return self.fail("Expected ) or ,") }
+        }
+        self.outer(saved)
+        self.next()
+    }
+
+    fn template(inout self) -> Result[(), Fail] {
+        let start = self.s
+        let mut i = self.s + 1
+        while true {
+            if i >= self.src.len() { return Err(Fail(start, "This template never ends")) }
+            let c = self.src[i]
+            if c == 96 { return self.go(i + 1) }
+            if c == 92 {
+                i += 2
+            } else if c == 36 && self.at(i + 1) == 123 {
+                self.go(i + 2)?
+                let saved = self.inner()
+                self.expression()?
+                self.outer(saved)
+                if !self.is(r"}") { return self.fail(r"Expected }") }
+                i = self.e
+            } else {
+                i += 1
+            }
+        }
+        Ok(())
+    }
+
+    fn regex(inout self) -> Result[(), Fail] {
+        let mut i = self.s + 1
+        let mut class = false
+        while true {
+            let c = self.at(i)
+            if c == 0 || c == 10 { return self.fail("This regular expression never ends") }
+            if c == 92 {
+                i += 1
+            } else if c == 91 {
+                class = true
+            } else if c == 93 {
+                class = false
+            } else if c == 47 && !class {
+                break
+            }
+            i += 1
+        }
+        self.go(self.name_end(i + 1))
+    }
+
+    fn primary(inout self) -> Result[(), Fail] {
+        if self.t == NAME {
+            if self.is("function") { return self.function_expression() }
+            if self.is("class") {
+                self.next()?
+                let scope = self.open_scope()
+                self.class()?
+                self.scope = scope
+                return Ok(())
+            }
+            if self.is("async") {
+                let after = self.peek()?
+                if !after.nl && self.reads(after, "function") {
+                    self.next()?
+                    return self.function_expression()
+                }
+            }
+            if self.is("import") {
+                self.next()?
+                if self.is(".") {
+                    self.next()?
+                    return self.next()
+                }
+                if !self.is("(") { return self.unexpected() }
+                return Ok(())
+            }
+            if self.is("this") || self.is("super") || self.is("null") || self.is("true") || self.is("false") { return self.next() }
+            self.enum_member(false)
+            self.refer()
+            return self.next()
+        }
+        if self.t == NUM || self.t == STR || self.t == PRIVATE { return self.next() }
+        if self.t == TEMPLATE { return self.template() }
+        if self.is("(") {
+            self.next()?
+            let saved = self.inner()
+            self.expression()?
+            self.outer(saved)
+            return self.expect(")", "Expected )")
+        }
+        if self.is("[") {
+            self.next()?
+            let saved = self.inner()
+            while !self.is("]") {
+                if self.is(",") {
+                    self.next()?
+                    continue
+                }
+                if self.is("...") { self.next()? }
+                self.assignment()?
+                if !self.is(",") && !self.is("]") { return self.fail("Expected ] or ,") }
+            }
+            self.outer(saved)
+            return self.next()
+        }
+        if self.is(r"{") { return self.object() }
+        if self.is("/") || self.is("/=") { return self.regex() }
+        if self.is("<") && self.opt.jsx {
+            let s = self.s
+            let text = self.jsx()?
+            self.replace(s, self.e, text)
+            return self.next()
+        }
+        if self.is("@") { return self.fail("Decorators are not supported yet") }
+        self.unexpected()
+    }
+
+    // In an enum's initializer, the names of its members are values.
+    fn enum_member(inout self, shorthand: bool) {
+        let k = match self.in_enum {
+            Some(k) => k
+            None => { return }
+        }
+        let name = self.slice(self.s, self.e)
+        for m in self.enums[k].members {
+            if bytes.eq(m, name) {
+                let mut text: List[u8] = List.new()
+                if shorthand {
+                    text = name.copy()
+                    text.push(58)
+                }
+                bytes.append(inout text, self.enums[k].name)
+                text.push(46)
+                self.insert(self.s, text)
+                return
+            }
+        }
+    }
+
+    fn function_expression(inout self) -> Result[(), Fail] {
+        self.next()?
+        if self.is("*") { self.next()? }
+        if self.t == NAME { self.next()? }
+        if !self.function_rest(false)? { return self.fail("Expected a function body") }
+        Ok(())
+    }
+
+    // A property name in an object or a class.
+    fn key(inout self) -> Result[(), Fail] {
+        if self.is("[") {
+            self.next()?
+            let saved = self.inner()
+            self.assignment()?
+            self.outer(saved)
+            return self.expect("]", "Expected ]")
+        }
+        if self.t == NAME || self.t == STR || self.t == NUM || self.t == PRIVATE { return self.next() }
+        self.fail("Expected a property name")
+    }
+
+    // Whether the word here, such as `get` or `static`, is a modifier and not the name itself.
+    fn is_modifier(inout self) -> Result[bool, Fail] {
+        let after = self.peek()?
+        if after.nl && !(self.is("static") || self.is("get") || self.is("set")) { return Ok(false) }
+        if after.t == END { return Ok(false) }
+        if after.t != PUNCT { return Ok(true) }
+        Ok(self.reads(after, "[") || self.reads(after, "*") || self.reads(after, r"{"))
+    }
+
+    fn object(inout self) -> Result[(), Fail] {
+        self.next()?
+        let saved = self.inner()
+        while !self.is(r"}") {
+            if self.is("...") {
+                self.next()?
+                self.assignment()?
+            } else {
+                let modified = (self.word("get") || self.word("set") || self.word("async")) && self.is_modifier()?
+                if modified { self.next()? }
+                let star = self.is("*")
+                if star { self.next()? }
+                let name = self.mark()
+                self.key()?
+                if self.is("(") || self.is("<") {
+                    if !self.function_rest(false)? { return self.fail("Expected a function body") }
+                } else if modified || star {
+                    return self.fail("Expected (")
+                } else if self.is(":") {
+                    self.next()?
+                    self.assignment()?
+                } else if name.t == NAME {
+                    let after = self.mark()
+                    self.reset(name)
+                    self.enum_member(true)
+                    self.refer()
+                    self.next()?
+                    if self.is("=") { // { a = 1 } as a target
+                        self.next()?
+                        self.assignment()?
+                    }
+                } else {
+                    return self.fail("Expected :")
+                }
+            }
+            if self.is(",") { self.next()? } else if !self.is(r"}") { return self.fail(r"Expected } or ,") }
+        }
+        self.outer(saved)
+        self.next()
+    }
+
+    // ---- Functions
+
+    // Reads an arrow function, if there is one here.
+    fn arrow(inout self) -> Result[bool, Fail] {
+        let m = self.mark()
+        if self.t == NAME {
+            let after = self.peek()?
+            if self.reads(after, "=>") && !after.nl {
+                self.next()?
+                self.arrow_body()?
+                return Ok(true)
+            }
+            if !self.is("async") || after.nl { return Ok(false) }
+            if after.t == NAME && !self.reads(after, "function") {
+                // async x => ...
+                self.next()?
+                self.next()?
+                if self.is("=>") && !self.nl {
+                    self.arrow_body()?
+                    return Ok(true)
+                }
+                self.reset(m)
+                return Ok(false)
+            }
+            if !(self.reads(after, "(") || (self.opt.ts && self.reads(after, "<"))) { return Ok(false) }
+            self.next()?
+        } else if self.is("<") {
+            if !self.opt.ts { return Ok(false) }
+            if self.opt.jsx {
+                // `<T,>(x) => y` and `<T extends U>(x) => y`; anything else is an element
+                self.next()?
+                let mut generic = false
+                if self.word("const") { self.next()? }
+                if self.t == NAME {
+                    self.next()?
+                    generic = self.is(",")
+                    if self.word("extends") {
+                        let after = self.peek()?
+                        generic = !(self.reads(after, "=") || self.reads(after, ">") || self.reads(after, "/"))
+                    }
+                }
+                self.reset(m)
+                if !generic { return Ok(false) }
+            }
+        } else if !self.is("(") {
+            return Ok(false)
+        } else {
+            // Most brackets are not parameters. Look before trying.
+            let first = self.peek()?
+            if first.t == PUNCT {
+                if !(self.reads(first, ")") || self.reads(first, r"{") || self.reads(first, "[") || self.reads(first, "...") || self.reads(first, "@")) {
+                    return Ok(false)
+                }
+            } else if first.t != NAME {
+                return Ok(false)
+            } else {
+                self.next()?
+                let second = self.peek()?
+                self.reset(m)
+                let maybe = second.t == PUNCT && (self.reads(second, ")") || self.reads(second, ",") || self.reads(second, "=") || self.reads(second, ":") ||
+                    self.reads(second, "?"))
+                if !maybe { return Ok(false) }
+            }
+        }
+        if self.not_arrows.contains(m.s) {
+            self.reset(m)
+            return Ok(false)
+        }
+        let mut certain = true
+        let scope = self.open_scope()
+        match self.arrow_head() {
+            Ok(typed) => {
+                let conditional = m.cond && typed
+                certain = !conditional
+                match self.arrow_body() {
+                    Ok(()) => {
+                        // a ? (b) : c => d
+                        if !conditional || self.is(":") {
+                            self.scope = scope
+                            return Ok(true)
+                        }
+                    }
+                    Err(e) => {
+                        if !conditional { return Err(e) }
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        if certain { self.not_arrows.insert(m.s, true) }
+        self.reset(m)
+        Ok(false)
+    }
+
+    // Type parameters, parameters and the result type, up to `=>`. Says whether there was a type.
+    fn arrow_head(inout self) -> Result[bool, Fail] {
+        if self.is("<") {
+            let s = self.s
+            self.type_arguments()?
+            if !self.is("(") { return self.fail("Expected (") }
+            if count_lines(self.src, s, self.s) > 0 {
+                // `return <T,⏎>(x)`: the bracket must stay on the first line
+                self.edits.push(Edit(s, self.e, true, List[40 as u8]))
+            } else {
+                self.erase(s, self.pe)
+            }
+        }
+        if !self.is("(") { return self.fail("Expected (") }
+        let props = self.parameters(false)?
+        let mut typed = false
+        if self.opt.ts && self.is(":") {
+            typed = true
+            let s = self.s
+            self.next()?
+            self.type_()?
+            if !self.is("=>") { return self.fail("Expected =>") }
+            if count_lines(self.src, s, self.s) > 0 {
+                // no line may end before the arrow
+                self.edits.push(Edit(s, self.e, true, List[61 as u8, 62 as u8]))
+            } else {
+                self.erase(s, self.pe)
+            }
+        } else if self.nl {
+            return self.fail("Expected => on the same line")
+        }
+        if !self.is("=>") { return self.fail("Expected =>") }
+        Ok(typed)
+    }
+
+    // From `=>`.
+    fn arrow_body(inout self) -> Result[(), Fail] {
+        self.next()?
+        if self.is(r"{") {
+            let saved = self.inner()
+            self.block()?
+            self.outer(saved)
+            return Ok(())
+        }
+        let cond = self.cond
+        self.cond = false
+        self.assignment()?
+        self.cond = cond
+        Ok(())
+    }
+
+    // Type parameters, parameters, result type and body. False if there is no body: an
+    // overload, or a method that is abstract or declared.
+    fn function_rest(inout self, constructor: bool) -> Result[bool, Fail] {
+        self.erase_parameters()?
+        if !self.is("(") { return self.fail("Expected (") }
+        let saved = self.inner()
+        let scope = self.open_scope()
+        let props = self.parameters(constructor)?
+        self.annotation()?
+        self.outer(saved)
+        if !self.is(r"{") {
+            if !self.opt.ts { return self.fail(r"Expected {") }
+            self.scope = scope
+            return Ok(false)
+        }
+        let open = self.e
+        let outer_super = self.super_end
+        self.super_end = 0
+        let inside = self.inner()
+        self.block()?
+        self.outer(inside)
+        if props.len() > 0 {
+            let mut text: List[u8] = List.new()
+            for p in props {
+                put(inout text, ";this.")
+                bytes.append(inout text, p)
+                text.push(61)
+                bytes.append(inout text, p)
+            }
+            text.push(59)
+            self.insert(if self.super_end > 0 { self.super_end } else { open }, text)
+        }
+        self.super_end = outer_super
+        self.scope = scope
+        Ok(true)
+    }
+
+    // The answer names the parameters that are also properties.
+    fn parameters(inout self, constructor: bool) -> Result[List[List[u8]], Fail] {
+        let mut props: List[List[u8]] = List.new()
+        self.next()?
+        let saved = self.inner()
+        while !self.is(")") {
+            if self.is("@") { return self.fail("Decorators are not supported yet") }
+            let s = self.s
+            if self.opt.ts && self.word("this") {
+                self.next()?
+                self.annotation()?
+                if self.is(",") { self.next()? }
+                self.erase(s, self.pe)
+                continue
+            }
+            let mut prop = false
+            while constructor && self.opt.ts && (self.word("public") || self.word("private") || self.word("protected") || self.word("readonly") || self.word("override")) {
+                let after = self.peek()?
+                if after.t != NAME { break }
+                self.erase(self.s, self.e)
+                self.next()?
+                prop = true
+            }
+            if self.is("...") { self.next()? }
+            if prop { props.push(self.slice(self.s, self.e)) }
+            self.binding()?
+            if self.opt.ts && self.is("?") {
+                self.erase(self.s, self.e)
+                self.next()?
+            }
+            self.annotation()?
+            if self.is("=") {
+                self.next()?
+                self.assignment()?
+            }
+            if self.is(",") { self.next()? } else if !self.is(")") { return self.fail("Expected ) or ,") }
+        }
+        self.outer(saved)
+        self.next()?
+        Ok(props)
+    }
+
+    // A name or a pattern that declares names.
+    fn binding(inout self) -> Result[(), Fail] {
+        if self.t == NAME {
+            let name = self.new_name()?
+            return Ok(())
+        }
+        let object = self.is(r"{")
+        if !object && !self.is("[") { return self.fail("Expected a name") }
+        self.next()?
+        let saved = self.inner()
+        while !self.is(r"}") && !self.is("]") {
+            if self.is(",") {
+                self.next()?
+                continue
+            }
+            if self.is("...") {
+                self.next()?
+                self.binding()?
+                continue
+            }
+            if object {
+                let m = self.mark()
+                self.key()?
+                if self.is(":") {
+                    self.next()?
+                    self.binding()?
+                } else {
+                    self.reset(m)
+                    let name = self.new_name()?
+                }
+            } else {
+                self.binding()?
+            }
+            if self.is("=") {
+                self.next()?
+                self.assignment()?
+            }
+            if !self.is(",") && !self.is(r"}") && !self.is("]") { return self.fail("Expected ,") }
+        }
+        self.outer(saved)
+        self.next()
+    }
+
+    // ---- Classes
+
+    // After the word `class`.
+    fn class(inout self) -> Result[(), Fail] {
+        if self.t == NAME && !self.is("extends") && !self.is("implements") { let name = self.new_name()? }
+        self.erase_parameters()?
+        if self.word("extends") {
+            self.next()?
+            self.primary()?
+            self.postfix(true)?
+        }
+        if self.opt.ts && self.word("implements") {
+            let s = self.s
+            self.next()?
+            self.type_()?
+            while self.is(",") {
+                self.next()?
+                self.type_()?
+            }
+            self.erase(s, self.pe)
+        }
+        self.expect(r"{", r"Expected {")?
+        let saved = self.inner()
+        while !self.is(r"}") {
+            if self.is(";") { self.next()? } else { self.member()? }
+        }
+        self.outer(saved)
+        self.next()
+    }
+
+    fn member(inout self) -> Result[(), Fail] {
+        let start = self.s
+        let edits = self.edits.len()
+        if self.is("@") { return self.fail("Decorators are not supported yet") }
+        let mut ambient = false
+        let mut is_static = false
+        while self.t == NAME && self.is_modifier()? {
+            if self.opt.ts && (self.is("abstract") || self.is("declare")) {
+                ambient = true
+                self.next()?
+            } else if self.opt.ts && (self.is("public") || self.is("private") || self.is("protected") || self.is("readonly") || self.is("override")) {
+                let (s, e, first) = (self.s, self.e, self.s == start)
+                self.next()?
+                // `a = 1⏎ readonly [b] = 2`: the lines must not run together
+                if first && (self.is("[") || self.is("*")) { self.erase_statement(s, e) } else { self.erase(s, e) }
+            } else if self.is("static") {
+                self.next()?
+                is_static = true
+                if self.is(r"{") { return self.block() }
+            } else if self.is("async") || self.is("get") || self.is("set") || self.is("accessor") {
+                self.next()?
+            } else {
+                break
+            }
+        }
+        if self.is("*") { self.next()? }
+        if self.opt.ts && self.is("[") {
+            // [key: string]: T
+            let m = self.mark()
+            self.next()?
+            let named = self.t == NAME
+            self.next()?
+            let index = named && self.is(":")
+            self.reset(m)
+            if index {
+                self.skip_group()?
+                self.annotation()?
+                if self.is(";") || self.is(",") { self.next()? }
+                self.undo_edits(edits)
+                self.erase_statement(start, self.pe)
+                return Ok(())
+            }
+        }
+        let constructor = !is_static && (self.is("constructor") || self.is("'constructor'") || self.is("\"constructor\""))
+        // Without its type, a field with such a name would be a modifier of the next line.
+        let like_modifier = self.is("get") || self.is("set") || self.is("static") || self.is("async") || self.is("accessor")
+        self.key()?
+        if self.opt.ts && (self.is("?") || self.is("!")) {
+            self.erase(self.s, self.e)
+            self.next()?
+        }
+        if self.is("(") || self.is("<") {
+            if !self.function_rest(constructor)? {
+                self.end_member()?
+                self.undo_edits(edits)
+                self.erase_statement(start, self.pe)
+            }
+            return Ok(())
+        }
+        self.annotation()?
+        if self.is("=") {
+            self.next()?
+            self.assignment()?
+        } else if like_modifier && !self.is(";") {
+            self.insert(self.pe, List[59 as u8])
+        }
+        self.end_member()?
+        if ambient {
+            self.undo_edits(edits)
+            self.erase_statement(start, self.pe)
+        }
+        Ok(())
+    }
+
+    fn end_member(inout self) -> Result[(), Fail] {
+        if self.is(";") { return self.next() }
+        if self.nl || self.is(r"}") { return Ok(()) }
+        self.fail("Expected ;")
+    }
+
+    // ---- Statements
+
+    fn semicolon(inout self) -> Result[(), Fail] {
+        if self.is(";") { return self.next() }
+        if self.nl || self.t == END || self.is(r"}") { return Ok(()) }
+        self.fail("Expected ;")
+    }
+
+    fn block(inout self) -> Result[(), Fail] {
+        self.expect(r"{", r"Expected {")?
+        let outer = self.open_scope()
+        let any = self.statements(false)?
+        self.scope = outer
+        self.expect(r"}", r"Expected }")
+    }
+
+    // Statements up to `}` or the end. Says whether any of them does something when it runs.
+    fn statements(inout self, top: bool) -> Result[bool, Fail] {
+        let mut any = false
+        let mut env: List[u8] = List.new()
+        let mut waits = false
+        while !self.is(r"}") && self.t != END {
+            let using = self.at_using()?
+            if using > 0 {
+                any = true
+                if env.len() == 0 {
+                    self.envs += 1
+                    env = bytes.concat(sys.lit("$using"), bytes.from_i64(self.envs as i64))
+                    let mut text = sys.lit("const ")
+                    bytes.append(inout text, env)
+                    put(inout text, r"=__bao_using();try{")
+                    self.insert(self.s, text)
+                }
+                if using == 2 { waits = true }
+                self.using(env, using == 2)?
+                continue
+            }
+            if top && env.len() > 0 && (self.word("import") || self.word("export")) {
+                let after = self.peek()?
+                if !(self.reads(after, "(") || self.reads(after, ".")) { return self.fail("An import or export after a top-level `using` is not supported yet") }
+            }
+            if self.statement()? { any = true }
+        }
+        if env.len() > 0 {
+            let mut text = sys.lit("\n}}catch($e){{")
+            if self.t != END { text = sys.lit(r"}catch($e){") }
+            bytes.append(inout text, env)
+            put(inout text, r".fail($e)}finally{")
+            if waits { put(inout text, "await ") }
+            bytes.append(inout text, env)
+            put(inout text, if waits { r".endAsync()}" } else { r".end()}" })
+            self.insert(self.s, text)
+        }
+        Ok(any)
+    }
+
+    // 1 at a `using` declaration, 2 at `await using`.
+    fn at_using(inout self) -> Result[i32, Fail] {
+        if self.t != NAME { return Ok(0) }
+        let m = self.mark()
+        let waits = self.is("await")
+        if waits { self.next()? }
+        let mut found = self.is("using") && !(waits && self.nl)
+        if found {
+            self.next()?
+            found = self.t == NAME && !self.nl && !self.is("in") && !self.is("instanceof") && !self.is("of") && !self.is("as")
+        }
+        self.reset(m)
+        Ok(if !found { 0 } else if waits { 2 } else { 1 })
+    }
+
+    fn using(inout self, env: List[u8], waits: bool) -> Result[(), Fail] {
+        if waits {
+            self.erase(self.s, self.e)
+            self.next()?
+        }
+        self.replace(self.s, self.e, sys.lit("const"))
+        self.next()?
+        while true {
+            let name = self.new_name()?
+            self.annotation()?
+            self.expect("=", "Expected = in a using declaration")?
+            let mut text = env.copy()
+            put(inout text, ".add(")
+            self.insert(self.s, text)
+            self.assignment()?
+            self.insert(self.pe, sys.lit(if waits { ",true)" } else { ",false)" }))
+            if !self.is(",") { break }
+            self.next()?
+        }
+        self.semicolon()
+    }
+
+    // False if nothing is left of the statement.
+    fn statement(inout self) -> Result[bool, Fail] {
+        let start = self.s
+        if self.is(r"{") {
+            self.block()?
+            return Ok(true)
+        }
+        if self.is(";") {
+            self.next()?
+            return Ok(false)
+        }
+        if self.t == NAME {
+            let after = self.peek()?
+            if self.reads(after, ":") {
+                self.next()?
+                self.next()?
+                return self.statement()
+            }
+            let same_line = !after.nl
+            if self.is("var") || self.is("let") || self.is("const") {
+                if self.is("const") && self.reads(after, "enum") {
+                    self.next()?
+                    self.enum_(start, List.new())?
+                    return Ok(true)
+                }
+                self.next()?
+                self.declarations()?
+                self.semicolon()?
+                return Ok(true)
+            }
+            if self.is("function") || (self.is("async") && same_line && self.reads(after, "function")) { return self.function_statement(start) }
+            if self.is("class") {
+                self.next()?
+                self.class()?
+                return Ok(true)
+            }
+            if self.is("import") && !self.reads(after, "(") && !self.reads(after, ".") { return self.import_statement(start) }
+            if self.is("export") { return self.export_statement(start) }
+            if self.is("if") || self.is("while") || self.is("with") {
+                let is_if = self.is("if")
+                self.next()?
+                self.condition()?
+                let x = self.statement()?
+                if is_if && self.word("else") {
+                    self.next()?
+                    let y = self.statement()?
+                }
+                return Ok(true)
+            }
+            if self.is("for") {
+                self.for_()?
+                return Ok(true)
+            }
+            if self.is("do") {
+                self.next()?
+                let x = self.statement()?
+                self.expect("while", "Expected while")?
+                self.condition()?
+                if self.is(";") { self.next()? }
+                return Ok(true)
+            }
+            if self.is("return") || self.is("throw") {
+                self.next()?
+                if !self.nl && !self.is(";") && !self.is(r"}") && self.t != END { self.expression()? }
+                self.semicolon()?
+                return Ok(true)
+            }
+            if self.is("break") || self.is("continue") || self.is("debugger") {
+                self.next()?
+                if self.t == NAME && !self.nl { self.next()? }
+                self.semicolon()?
+                return Ok(true)
+            }
+            if self.is("switch") {
+                self.switch()?
+                return Ok(true)
+            }
+            if self.is("try") {
+                self.next()?
+                self.block()?
+                if self.word("catch") {
+                    let scope = self.open_scope()
+                    self.next()?
+                    if self.is("(") {
+                        self.next()?
+                        self.binding()?
+                        self.annotation()?
+                        self.expect(")", "Expected )")?
+                    }
+                    self.block()?
+                    self.scope = scope
+                }
+                if self.word("finally") {
+                    self.next()?
+                    self.block()?
+                }
+                return Ok(true)
+            }
+            if self.opt.ts && same_line {
+                match self.ts_statement(start, after)? {
+                    Some(any) => { return Ok(any) }
+                    None => {}
+                }
+            }
+        }
+        if self.is("@") { return self.fail("Decorators are not supported yet") }
+        let calls_super = self.word("super")
+        self.expression()?
+        self.semicolon()?
+        if calls_super && self.super_end == 0 { self.super_end = self.pe }
+        Ok(true)
+    }
+
+    // Statements that only TypeScript has. None if this is not one.
+    fn ts_statement(inout self, start: usize, after: Mark) -> Result[Option[bool], Fail] {
+        if self.is("type") && after.t == NAME {
+            self.next()?
+            self.declare(self.s, self.e, true)
+            self.next()?
+            if self.is("<") { self.type_arguments()? }
+            self.expect("=", "Expected =")?
+            self.type_()?
+            self.semicolon()?
+            self.erase_statement(start, self.pe)
+            return Ok(Some(false))
+        }
+        if self.is("interface") && after.t == NAME {
+            self.next()?
+            self.declare(self.s, self.e, true)
+            self.next()?
+            if self.is("<") { self.type_arguments()? }
+            if self.word("extends") {
+                self.next()?
+                self.type_()?
+                while self.is(",") {
+                    self.next()?
+                    self.type_()?
+                }
+            }
+            if !self.is(r"{") { return self.fail(r"Expected {") }
+            self.skip_group()?
+            self.erase_statement(start, self.pe)
+            return Ok(Some(false))
+        }
+        if self.is("enum") && after.t == NAME {
+            self.enum_(start, List.new())?
+            return Ok(Some(true))
+        }
+        if (self.is("namespace") || self.is("module")) && (after.t == NAME || after.t == STR) {
+            return Ok(Some(self.namespace(start, List.new())?))
+        }
+        if self.is("abstract") && self.reads(after, "class") {
+            self.erase(self.s, self.e)
+            self.next()?
+            self.next()?
+            self.class()?
+            return Ok(Some(true))
+        }
+        if self.is("declare") && after.t == NAME {
+            let edits = self.edits.len()
+            let names = self.names.len()
+            let refs = self.refs.len()
+            self.next()?
+            if self.is("global") || self.is("module") || self.is("namespace") {
+                self.next()?
+                while !self.is(r"{") && !self.is(";") && !self.nl && self.t != END { self.next()? }
+                if self.is(r"{") { self.skip_group()? } else { self.semicolon()? }
+            } else {
+                let any = self.statement()?
+            }
+            self.undo_edits(edits)
+            while self.refs.len() > refs { let x = self.refs.pop() }
+            while self.names.len() > names { let x = self.names.pop() }
+            self.erase_statement(start, self.pe)
+            return Ok(Some(false))
+        }
+        Ok(None)
+    }
+
+    fn condition(inout self) -> Result[(), Fail] {
+        self.expect("(", "Expected (")?
+        self.expression()?
+        self.expect(")", "Expected )")
+    }
+
+    // After `var`, `let` or `const`.
+    fn declarations(inout self) -> Result[(), Fail] {
+        while true {
+            self.binding()?
+            if self.opt.ts && self.is("!") {
+                self.erase(self.s, self.e)
+                self.next()?
+            }
+            self.annotation()?
+            if self.is("=") {
+                self.next()?
+                self.assignment()?
+            }
+            if !self.is(",") { return Ok(()) }
+            self.next()?
+        }
+        Ok(())
+    }
+
+    fn for_(inout self) -> Result[(), Fail] {
+        self.next()?
+        if self.word("await") { self.next()? }
+        self.expect("(", "Expected (")?
+        if self.at_using()? > 0 { return self.fail("`using` in the head of a for loop is not supported yet") }
+        let scope = self.open_scope()
+        self.no_in = true
+        if self.word("var") || self.word("let") || self.word("const") {
+            self.next()?
+            self.declarations()?
+        } else if !self.is(";") {
+            self.expression()?
+        }
+        self.no_in = false
+        if self.word("of") || self.word("in") {
+            self.next()?
+            self.expression()?
+        } else {
+            self.expect(";", "Expected ;")?
+            if !self.is(";") { self.expression()? }
+            self.expect(";", "Expected ;")?
+            if !self.is(")") { self.expression()? }
+        }
+        self.expect(")", "Expected )")?
+        let any = self.statement()?
+        self.scope = scope
+        Ok(())
+    }
+
+    fn switch(inout self) -> Result[(), Fail] {
+        self.next()?
+        self.condition()?
+        self.expect(r"{", r"Expected {")?
+        let outer = self.open_scope()
+        while !self.is(r"}") {
+            if self.t == END { return self.unexpected() }
+            if self.word("case") {
+                self.next()?
+                self.expression()?
+                self.expect(":", "Expected :")?
+            } else if self.word("default") {
+                self.next()?
+                self.expect(":", "Expected :")?
+            } else {
+                let any = self.statement()?
+            }
+        }
+        self.scope = outer
+        self.next()
+    }
+
+    fn function_statement(inout self, start: usize) -> Result[bool, Fail] {
+        if self.is("async") { self.next()? }
+        self.next()?
+        if self.is("*") { self.next()? }
+        let names = self.names.len()
+        if self.t == NAME { let name = self.new_name()? }
+        let edits = self.edits.len()
+        if self.function_rest(false)? { return Ok(true) }
+        self.semicolon()?
+        self.undo_edits(edits)
+        while self.names.len() > names { let x = self.names.pop() }
+        self.erase_statement(start, self.pe)
+        Ok(false)
+    }
+
+    // ---- Enums and namespaces
+
+    // `var X;(function(X){`, without the `var` if X is there already. `parent` is the
+    // namespace that exports it, or empty.
+    fn open_object(self, name: List[u8], parameter: List[u8], exists: bool, exported: bool) -> List[u8] {
+        let mut out: List[u8] = List.new()
+        if !exists {
+            if exported { put(inout out, "export ") }
+            put(inout out, "var ")
+            bytes.append(inout out, name)
+        }
+        put(inout out, ";(function(")
+        bytes.append(inout out, parameter)
+        put(inout out, r"){")
+        out
+    }
+
+    // `})(X||(X={}));`, or with a parent P `})(X=P.X||(P.X={}));`
+    fn close_object(self, name: List[u8], parent: List[u8]) -> List[u8] {
+        let mut out = sys.lit(r"})(")
+        bytes.append(inout out, name)
+        if parent.len() == 0 {
+            put(inout out, "||(")
+            bytes.append(inout out, name)
+        } else {
+            let mut full = parent.copy()
+            full.push(46)
+            bytes.append(inout full, name)
+            put(inout out, "=")
+            bytes.append(inout out, full)
+            put(inout out, "||(")
+            bytes.append(inout out, full)
+        }
+        put(inout out, r"={}));")
+        out
+    }
+
+    // At `enum`. `parent` is the namespace that exports it.
+    fn enum_(inout self, start: usize, parent: List[u8]) -> Result[(), Fail] {
+        let exported = parent.len() == 0 && self.at(start) == 101 && self.at(start + 1) == 120 // e x(port)
+        self.next()?
+        if self.t != NAME { return self.fail("Expected a name") }
+        let name = self.slice(self.s, self.e)
+        let exists = self.declared(name)
+        self.declare(self.s, self.e, false)
+        self.next()?
+        if !self.is(r"{") { return self.fail(r"Expected {") }
+        self.replace(start, self.e, self.open_object(name, name, exists, exported))
+        self.next()?
+
+        let k = self.enums.len()
+        // Another part of the same enum may name the members of the first.
+        let mut members: List[List[u8]] = List.new()
+        let mut strings: List[bool] = List.new()
+        for other in self.enums {
+            if bytes.eq(other.name, name) {
+                members = other.members.copy()
+                strings = other.strings.copy()
+            }
+        }
+        self.enums.push(Enum(name, members, strings))
+        let mut previous: List[u8] = List.new()
+        while !self.is(r"}") {
+            let start = self.s
+            let computed = self.is("[")
+            if computed { self.next()? }
+            let quoted = if self.t == NAME && !computed {
+                quote(self.slice(self.s, self.e))
+            } else if self.t == STR {
+                self.slice(self.s, self.e)
+            } else {
+                return self.fail("Expected the name of an enum member")
+            }
+            let member = if self.t == NAME { self.slice(self.s, self.e) } else { self.slice(self.s + 1, self.e - 1) }
+            self.next()?
+            if computed { self.expect("]", "Expected ]")? }
+            let (s, e) = (start, self.pe)
+            let mut target = name.copy()
+            target.push(91)
+            bytes.append(inout target, quoted)
+            target.push(93)
+            let mut is_string = false
+            if self.is("=") {
+                self.next()?
+                is_string = self.string_initializer(k)?
+                let mut head: List[u8] = List.new()
+                if !is_string {
+                    head = name.copy()
+                    head.push(91)
+                }
+                bytes.append(inout head, target)
+                self.replace(s, e, head)
+                self.in_enum = Some(k)
+                self.assignment()?
+                self.in_enum = None
+                let mut tail: List[u8] = List.new()
+                if !is_string {
+                    put(inout tail, "]=")
+                    bytes.append(inout tail, quoted)
+                }
+                tail.push(59)
+                self.insert(self.pe, tail)
+            } else {
+                let mut text = name.copy()
+                text.push(91)
+                bytes.append(inout text, target)
+                text.push(61)
+                if previous.len() == 0 {
+                    text.push(48)
+                } else {
+                    bytes.append(inout text, previous)
+                    put(inout text, "+1")
+                }
+                put(inout text, "]=")
+                bytes.append(inout text, quoted)
+                text.push(59)
+                self.replace(s, e, text)
+            }
+            previous = target
+            self.enums[k].members.push(member)
+            self.enums[k].strings.push(is_string)
+            if self.is(",") {
+                self.erase(self.s, self.e)
+                self.next()?
+            } else if !self.is(r"}") {
+                return self.fail(r"Expected } or ,")
+            }
+        }
+        self.replace(self.s, self.e, self.close_object(name, parent))
+        self.next()
+    }
+
+    // Whether the initializer here is text: a literal, one joined with others, or a member
+    // that is text. Such members have no entry from value to name.
+    fn string_initializer(inout self, k: usize) -> Result[bool, Fail] {
+        let m = self.mark()
+        let mut text = false
+        while true {
+            if self.is("(") {
+                self.next()?
+                continue
+            }
+            if self.t == STR {
+                text = true
+            } else if self.t == TEMPLATE {
+                self.template()?
+                text = !self.is(".") && !self.is("[")
+                break
+            } else if self.t == NAME {
+                let name = self.slice(self.s, self.e)
+                for i in 0..self.enums[k].members.len() {
+                    if bytes.eq(self.enums[k].members[i], name) && self.enums[k].strings[i] { text = true }
+                }
+            }
+            self.next()?
+            if self.is(".") || self.is("[") || self.is("(") {
+                text = false
+                break
+            }
+            if text || !self.is("+") { break }
+            self.next()?
+        }
+        self.reset(m)
+        Ok(text)
+    }
+
+    // At `namespace` or `module`.
+    fn namespace(inout self, start: usize, parent: List[u8]) -> Result[bool, Fail] {
+        let exported = parent.len() == 0 && self.at(start) == 101
+        let edits = self.edits.len()
+        let declared = self.names.len()
+        let scope = self.scope
+        self.next()?
+        if self.t == STR { return self.fail("Only `declare module` can have a string as its name") }
+        let mut names: List[List[u8]] = List.new()
+        let mut head: List[u8] = List.new()
+        while true {
+            if self.t != NAME { return self.fail("Expected a name") }
+            let name = self.slice(self.s, self.e)
+            let exists = self.declared(name)
+            self.declare(self.s, self.e, false)
+            let first = names.len() == 0
+            // Not called like the namespace: a member may have that name.
+            let parameter = bytes.concat(List[36 as u8], name)
+            bytes.append(inout head, self.open_object(name, parameter, exists, exported && first))
+            names.push(name)
+            self.next()?
+            let outer = self.open_scope()
+            if !self.is(".") { break }
+            self.next()?
+        }
+        if !self.is(r"{") { return self.fail(r"Expected {") }
+        self.replace(start, self.e, head)
+        self.next()?
+        let own = bytes.concat(List[36 as u8], names[names.len() - 1])
+        let mut any = false
+        while !self.is(r"}") {
+            if self.t == END { return self.unexpected() }
+            if self.word("export") {
+                if self.exported_member(own)? { any = true }
+            } else if self.statement()? {
+                any = true
+            }
+        }
+        self.scope = scope
+        if !any {
+            // only types
+            self.undo_edits(edits)
+            while self.names.len() > declared { let x = self.names.pop() }
+            self.type_names.push(names[0])
+            self.next()?
+            self.erase_statement(start, self.pe)
+            return Ok(false)
+        }
+        let mut tail: List[u8] = List.new()
+        for i in 0..names.len() {
+            let k = names.len() - 1 - i
+            bytes.append(inout tail, self.close_object(names[k], if k > 0 { bytes.concat(List[36 as u8], names[k - 1]) } else { parent }))
+        }
+        self.replace(self.s, self.e, tail)
+        self.next()?
+        Ok(true)
+    }
+
+    // `export` in the namespace `own`: the names become properties of its object.
+    fn exported_member(inout self, own: List[u8]) -> Result[bool, Fail] {
+        let start = self.s
+        self.next()?
+        if self.word("enum") {
+            self.enum_(start, own)?
+            return Ok(true)
+        }
+        if self.word("const") {
+            let after = self.peek()?
+            if self.reads(after, "enum") {
+                self.next()?
+                self.enum_(start, own)?
+                return Ok(true)
+            }
+        }
+        if self.word("namespace") || self.word("module") { return self.namespace(start, own) }
+        if self.is(r"{") || self.is("*") || self.is("=") || self.word("default") { return self.fail("This export is not supported in a namespace") }
+        let changes = self.word("let") || self.word("var")
+        self.erase(start, self.pe)
+        let first = self.names.len()
+        let scope = self.scope
+        let declaration = self.word("const") || changes
+        if !self.statement()? { return Ok(false) }
+        let mut text: List[u8] = List.new()
+        let last = if declaration { self.names.len() } else { first + 1 }
+        for i in first..last {
+            let d = self.names[i]
+            if d.scope != scope || d.is_type { continue }
+            let name = self.slice(d.s, d.e)
+            if changes {
+                put(inout text, ";Object.defineProperty(")
+                bytes.append(inout text, own)
+                text.push(44)
+                bytes.append(inout text, quote(name))
+                put(inout text, r",{enumerable:true,get:()=>")
+                bytes.append(inout text, name)
+                put(inout text, r",set:($v)=>{")
+                bytes.append(inout text, name)
+                put(inout text, r"=$v}})")
+            } else {
+                text.push(59)
+                bytes.append(inout text, own)
+                text.push(46)
+                bytes.append(inout text, name)
+                text.push(61)
+                bytes.append(inout text, name)
+            }
+        }
+        text.push(59)
+        self.insert(self.pe, text)
+        Ok(true)
+    }
+
+    // ---- Imports and exports
+
+    // `from "x" with { ... };`
+    fn from_clause(inout self) -> Result[(), Fail] {
+        if self.t != STR { return self.fail("Expected the name of a module") }
+        self.next()?
+        if (self.word("with") || (self.word("assert") && !self.nl)) {
+            let after = self.peek()?
+            if self.reads(after, r"{") {
+                self.next()?
+                self.skip_group()?
+            }
+        }
+        self.semicolon()
+    }
+
+    // `{ a, type b, c as d }`. The names on the left are locals in an export.
+    fn specifiers(inout self, exports: bool) -> Result[List[Specifier], Fail] {
+        let mut out: List[Specifier] = List.new()
+        self.next()?
+        while !self.is(r"}") {
+            let s = self.s
+            let mut is_type = false
+            if self.opt.ts && self.word("type") {
+                // `type`, `type as x` and `type as as x` name something called `type`
+                let after = self.peek()?
+                if (after.t == NAME && !self.reads(after, "as")) || after.t == STR {
+                    is_type = true
+                } else if self.reads(after, "as") {
+                    let m = self.mark()
+                    self.next()?
+                    self.next()?
+                    is_type = self.is(",") || self.is(r"}") || self.is("as")
+                    if self.is("as") {
+                        self.next()?
+                        is_type = self.t == NAME
+                    }
+                    self.reset(m)
+                }
+                if is_type { self.next()? }
+            }
+            if self.t != NAME && self.t != STR { return self.fail("Expected a name") }
+            let mut local = self.slice(self.s, self.e)
+            self.next()?
+            if self.word("as") {
+                self.next()?
+                if self.t != NAME && self.t != STR { return self.fail("Expected a name") }
+                if !exports { local = self.slice(self.s, self.e) }
+                self.next()?
+            }
+            if self.is(",") { self.next()? } else if !self.is(r"}") { return self.fail(r"Expected } or ,") }
+            out.push(Specifier(s, self.pe, local, is_type))
+        }
+        self.next()?
+        Ok(out)
+    }
+
+    fn import_statement(inout self, start: usize) -> Result[bool, Fail] {
+        self.next()?
+        if self.t == STR {
+            self.from_clause()?
+            return Ok(true)
+        }
+        let mut only_types = false
+        if self.opt.ts && self.word("type") {
+            let after = self.peek()?
+            // `import type from "x"` imports a value called `type`
+            only_types = self.reads(after, r"{") || self.reads(after, "*") || (after.t == NAME && !self.reads(after, "from"))
+            if self.reads(after, "from") {
+                let m = self.mark()
+                self.next()?
+                self.next()?
+                only_types = self.word("from") || self.is("=")
+                self.reset(m)
+            }
+            if only_types { self.next()? }
+        }
+        let mut found: List[Specifier] = List.new()
+        let mut comma: usize = 0
+        if self.t == NAME {
+            let s = self.s
+            let local = self.slice(self.s, self.e)
+            self.next()?
+            if self.opt.ts && self.is("=") { return self.import_equals(start, s, local, only_types) }
+            if self.is(",") {
+                comma = self.s
+                self.next()?
+            }
+            found.push(Specifier(s, self.pe, local, false))
+        }
+        if !self.is("*") { comma = 0 }
+        if self.is("*") {
+            let s = self.s
+            self.next()?
+            self.expect("as", "Expected as")?
+            found.push(Specifier(s, self.e, self.slice(self.s, self.e), false))
+            self.next()?
+        } else if self.is(r"{") {
+            for x in self.specifiers(false)? { found.push(x) }
+        }
+        self.expect("from", "Expected from")?
+        self.from_clause()?
+        for x in found {
+            if only_types || x.is_type { self.type_names.push(x.local) }
+        }
+        if only_types {
+            self.erase_statement(start, self.pe)
+            return Ok(false)
+        }
+        if self.opt.ts && found.len() > 0 { self.imports.push(Import(start, self.pe, comma, found)) }
+        Ok(true)
+    }
+
+    // import x = A.B
+    fn import_equals(inout self, start: usize, s: usize, local: List[u8], only_types: bool) -> Result[bool, Fail] {
+        self.next()?
+        if self.word("require") { return self.fail("`import x = require()` is not supported: there are no CommonJS modules yet") }
+        let edits = self.edits.len()
+        self.assignment()?
+        self.semicolon()?
+        if only_types {
+            self.undo_edits(edits)
+            self.erase_statement(start, self.pe)
+            return Ok(false)
+        }
+        self.declare(s, s + local.len(), false)
+        // It may name a type, which is no value: so no error if it is missing.
+        self.replace(start, start + 6, sys.lit("var"))
+        Ok(true)
+    }
+
+    fn export_statement(inout self, start: usize) -> Result[bool, Fail] {
+        self.next()?
+        if self.is("*") {
+            self.next()?
+            if self.word("as") {
+                self.next()?
+                self.next()?
+            }
+            self.expect("from", "Expected from")?
+            self.from_clause()?
+            return Ok(true)
+        }
+        if self.is(r"{") { return self.export_list(start, false) }
+        if self.is("=") { return self.fail("`export =` is not supported: there are no CommonJS modules yet") }
+        if self.word("default") {
+            self.next()?
+            return self.export_default(start)
+        }
+        if self.opt.ts && self.t == NAME {
+            let after = self.peek()?
+            if self.is("type") {
+                if self.reads(after, r"{") {
+                    self.next()?
+                    return self.export_list(start, true)
+                }
+                if self.reads(after, "*") {
+                    self.next()?
+                    while self.t != STR && self.t != END { self.next()? }
+                    self.from_clause()?
+                    self.erase_statement(start, self.pe)
+                    return Ok(false)
+                }
+            }
+            if self.is("as") && self.reads(after, "namespace") {
+                self.next()?
+                self.next()?
+                self.next()?
+                self.semicolon()?
+                self.erase_statement(start, self.pe)
+                return Ok(false)
+            }
+            if self.is("enum") || (self.is("const") && self.reads(after, "enum")) {
+                if self.is("const") { self.next()? }
+                self.enum_(start, List.new())?
+                return Ok(true)
+            }
+            if self.is("namespace") || self.is("module") { return self.namespace(start, List.new()) }
+            if self.is("import") {
+                let s = self.s
+                self.next()?
+                let name = self.s
+                let local = self.slice(self.s, self.e)
+                self.next()?
+                return self.import_equals(s, name, local, false)
+            }
+            if self.is("abstract") {
+                self.erase(self.s, self.e)
+                self.next()?
+                self.next()?
+                self.class()?
+                return Ok(true)
+            }
+        }
+        let edits = self.edits.len()
+        if self.statement()? { return Ok(true) }
+        self.undo_edits(edits)
+        self.erase_statement(start, self.pe)
+        Ok(false)
+    }
+
+    fn export_default(inout self, start: usize) -> Result[bool, Fail] {
+        if self.t == NAME {
+            let after = self.peek()?
+            if self.is("function") || (self.is("async") && !after.nl && self.reads(after, "function")) {
+                let edits = self.edits.len()
+                let s = self.s
+                if self.function_statement(s)? { return Ok(true) }
+                self.undo_edits(edits)
+                self.erase_statement(start, self.pe)
+                return Ok(false)
+            }
+            if self.opt.ts && self.is("abstract") && self.reads(after, "class") {
+                self.erase(self.s, self.e)
+                self.next()?
+            }
+            if self.is("class") {
+                self.next()?
+                self.class()?
+                return Ok(true)
+            }
+            if self.opt.ts && self.is("interface") && after.t == NAME && !after.nl {
+                let edits = self.edits.len()
+                let any = self.statement()?
+                self.undo_edits(edits)
+                self.erase_statement(start, self.pe)
+                return Ok(false)
+            }
+            let (s, e) = (self.s, self.e)
+            let ends = self.reads(after, ";") || after.nl || after.t == END
+            self.assignment()?
+            self.semicolon()?
+            if self.opt.ts && ends { self.exports.push(Export(start, self.pe, List[Specifier(start, self.pe, self.slice(s, e), false)])) }
+            return Ok(true)
+        }
+        self.assignment()?
+        self.semicolon()?
+        Ok(true)
+    }
+
+    fn export_list(inout self, start: usize, only_types: bool) -> Result[bool, Fail] {
+        let found = self.specifiers(true)?
+        let local = !self.word("from")
+        if local {
+            self.semicolon()?
+        } else {
+            self.next()?
+            self.from_clause()?
+        }
+        let mut all = found.len() > 0
+        for x in found { all = all && x.is_type }
+        if only_types || all {
+            self.erase_statement(start, self.pe)
+            return Ok(false)
+        }
+        for x in found {
+            if x.is_type {
+                self.erase(x.s, x.e)
+            } else if local {
+                self.used.push(x.local)
+            }
+        }
+        if local { self.exports.push(Export(start, self.pe, found)) }
+        Ok(true)
+    }
+
+    // ---- JSX
+
+    // From `<` to the end of the element, whose last byte is before `self.e`; the caller reads
+    // on from there. Answers the call that makes the element.
+    fn jsx(inout self) -> Result[List[u8], Fail] {
+        self.jsx_used = true
+        let start = self.s
+        let mut b = Builder(List.new(), start, 0)
+        let mut key: List[u8] = List.new()
+        self.next()?
+        let mut tag: List[u8] = List.new()
+        let fragment = self.is(">")
+        if fragment {
+            let name = if self.opt.classic { self.opt.fragment } else { sys.lit("$Fragment") }
+            put(inout b.out, "(")
+            bytes.append(inout b.out, name)
+        } else {
+            let s = self.s
+            tag = self.jsx_name()?
+            put(inout b.out, "(")
+            let c = tag[0]
+            let dotted = bytes.find_byte(tag, 46, 0)
+            let intrinsic = dotted.is_none() && ((c >= 97 && c <= 122) || bytes.find_byte(tag, 45, 0).is_some() || bytes.find_byte(tag, 58, 0).is_some())
+            if intrinsic && !bytes.eq(tag, sys.lit("this")) {
+                bytes.append(inout b.out, quote(tag))
+            } else {
+                self.refs.push((s, s + dotted.unwrap_or(tag.len())))
+                bytes.append(inout b.out, tag)
+            }
+            if self.opt.ts && self.is("<") { self.type_arguments()? }
+        }
+        put(inout b.out, r",{")
+        let props_at = b.out.len()
+
+        while !self.is(">") && !self.is("/") {
+            if self.t == END { return Err(Fail(start, "This element is never closed")) }
+            if self.is(r"{") {
+                self.next()?
+                if !self.is("...") { return self.fail("Expected ...") }
+                self.next()?
+                let (s, text) = self.jsx_value()?
+                b.sync(self.src, s)
+                put(inout b.out, "...(")
+                b.piece(self.src, s, self.pe, text)
+                put(inout b.out, "),")
+                self.next()?
+                continue
+            }
+            let s = self.s
+            let name = self.jsx_name()?
+            let mut from = s
+            let mut to = self.pe
+            let mut value = sys.lit("true")
+            if self.is("=") {
+                let (at, nl) = self.skip_space(self.e)?
+                let c = self.at(at)
+                from = at
+                if c == 34 || c == 39 {
+                    let mut i = at + 1
+                    while self.at(i) != c {
+                        if i >= self.src.len() { return Err(Fail(at, "This string never ends")) }
+                        i += 1
+                    }
+                    value = quote(decode(self.slice(at + 1, i)))
+                    to = i + 1
+                    self.go(i + 1)?
+                } else if c == 123 {
+                    self.go(at)?
+                    self.next()?
+                    let (v, text) = self.jsx_value()?
+                    from = v
+                    to = self.pe
+                    value = text
+                    self.next()?
+                } else if c == 60 {
+                    self.go(at)?
+                    value = self.jsx()?
+                    to = self.e
+                    self.next()?
+                } else {
+                    return Err(Fail(at, r"Expected a string, { or an element"))
+                }
+            }
+            if !self.opt.classic && bytes.eq(name, sys.lit("key")) {
+                key = value
+                continue
+            }
+            b.sync(self.src, from)
+            bytes.append(inout b.out, quote(name))
+            b.out.push(58)
+            b.piece(self.src, from, to, value)
+            b.out.push(44)
+        }
+
+        let mut children = 0
+        let mut spread = false
+        if self.is("/") {
+            self.next()?
+            if !self.is(">") { return self.fail("Expected >") }
+        } else {
+            let mut list = Builder(List.new(), b.at, b.owed)
+            let mut p = self.e
+            while true {
+                let text_start = p
+                while p < self.src.len() && self.src[p] != 60 && self.src[p] != 123 { p += 1 }
+                if p >= self.src.len() { return Err(Fail(start, "This element is never closed")) }
+                let text = jsx_text(self.slice(text_start, p))
+                if text.len() > 0 {
+                    list.sync(self.src, text_start)
+                    list.piece(self.src, text_start, p, quote(text))
+                    list.out.push(44)
+                    children += 1
+                }
+                self.go(p)?
+                if self.is(r"{") {
+                    self.next()?
+                    if self.is(r"}") { // only a comment
+                        p = self.e
+                        continue
+                    }
+                    let many = self.is("...")
+                    if many {
+                        self.next()?
+                        spread = true
+                    }
+                    let (s, value) = self.jsx_value()?
+                    list.sync(self.src, s)
+                    if many { put(inout list.out, "...") }
+                    put(inout list.out, "(")
+                    list.piece(self.src, s, self.pe, value)
+                    put(inout list.out, "),")
+                    children += 1
+                    p = self.e
+                    continue
+                }
+                let after = self.peek()?
+                if self.reads(after, "/") {
+                    self.next()?
+                    self.next()?
+                    let s = self.s
+                    let closing = if self.is(">") { List.new() } else { self.jsx_name()? }
+                    if !bytes.eq(closing, tag) { return Err(Fail(s, "This closing tag does not match the element's")) }
+                    if !self.is(">") { return self.fail("Expected >") }
+                    break
+                }
+                let s = self.s
+                let element = self.jsx()?
+                list.sync(self.src, s)
+                list.piece(self.src, s, self.e, element)
+                list.out.push(44)
+                children += 1
+                p = self.e
+            }
+            let single = children == 1 && !spread
+            if children > 0 {
+                if self.opt.classic {
+                    // children are arguments
+                    if b.out.len() == props_at {
+                        let x = b.out.pop()
+                        put(inout b.out, "null")
+                    } else {
+                        b.out.push(125)
+                    }
+                    b.out.push(44)
+                    bytes.append(inout b.out, list.out)
+                } else {
+                    put(inout b.out, if single { "\"children\":" } else { "\"children\":[" })
+                    if single { let x = list.out.pop() }
+                    bytes.append(inout b.out, list.out)
+                    if !single { b.out.push(93) }
+                }
+                b.at = list.at
+                b.owed = list.owed
+            }
+        }
+        let end = self.e
+        if self.opt.classic && children == 0 && b.out.len() == props_at {
+            let x = b.out.pop()
+            put(inout b.out, "null")
+        } else if !(self.opt.classic && children > 0) {
+            b.out.push(125)
+        }
+        b.sync(self.src, end)
+        if key.len() > 0 {
+            b.out.push(44)
+            bytes.append(inout b.out, key)
+        }
+        b.out.push(41)
+        let function = if self.opt.classic { self.opt.factory } else if children > 1 || spread { sys.lit("$jsxs") } else { sys.lit("$jsx") }
+        Ok(bytes.concat(function, b.out))
+    }
+
+    // An expression up to `}`: where it starts, and its JavaScript.
+    fn jsx_value(inout self) -> Result[(usize, List[u8]), Fail] {
+        let edits = self.edits.len()
+        let s = self.s
+        let saved = self.inner()
+        self.expression()?
+        self.outer(saved)
+        if !self.is(r"}") { return self.fail(r"Expected }") }
+        let text = self.render(s, self.pe, edits)
+        self.undo_edits(edits)
+        Ok((s, text))
+    }
+
+    // `div`, `my-element`, `svg:path`, `A.B.C`
+    fn jsx_name(inout self) -> Result[List[u8], Fail] {
+        if self.t != NAME { return self.fail("Expected a name") }
+        let s = self.s
+        let mut i = self.e
+        while is_name_byte(self.at(i)) || self.at(i) == 45 || self.at(i) == 46 || self.at(i) == 58 { i += 1 }
+        self.go(i)?
+        Ok(self.slice(s, i))
+    }
+
+    // ---- The end
+
+    // `@jsx`, `@jsxFrag`, `@jsxImportSource` and `@jsxRuntime` in the comments before the code.
+    fn pragmas(inout self) {
+        if !self.opt.jsx { return }
+        let head = self.slice(0, self.s)
+        if let Some(v) = pragma(head, "@jsxImportSource ") {
+            self.opt.source = v
+            self.opt.classic = false
+        }
+        if let Some(v) = pragma(head, "@jsxRuntime ") { self.opt.classic = bytes.eq(v, sys.lit("classic")) }
+        if let Some(v) = pragma(head, "@jsx ") {
+            self.opt.factory = v
+            self.opt.classic = true
+        }
+        if let Some(v) = pragma(head, "@jsxFrag ") { self.opt.fragment = v }
+    }
+
+    fn finish(inout self) -> Result[List[u8], Fail] {
+        if self.jsx_used && self.opt.classic {
+            for name in [self.opt.factory, self.opt.fragment] {
+                self.used.push(bytes.slice(name, 0, bytes.find_byte(name, 46, 0).unwrap_or(name.len())))
+            }
+        }
+        if self.opt.ts {
+            let mut used: Map[List[u8], bool] = Map.new()
+            for (s, e) in self.refs { used.insert(self.slice(s, e), true) }
+            for name in self.used { used.insert(name, true) }
+            for i in self.imports {
+                let keep = self.opt.keep_imports
+                self.drop_specifiers(i.s, i.e, i.comma, i.specifiers, |x: Specifier| -> bool { !x.is_type && (keep || used.contains(x.local)) })
+            }
+            let mut types: Map[List[u8], bool] = Map.new()
+            for name in self.type_names { types.insert(name, true) }
+            for d in self.names {
+                if d.is_type && !types.contains(self.slice(d.s, d.e)) { types.insert(self.slice(d.s, d.e), true) }
+            }
+            for d in self.names {
+                if !d.is_type { types.remove(self.slice(d.s, d.e)) }
+            }
+            for x in self.exports {
+                self.drop_specifiers(x.s, x.e, 0, x.specifiers, |y: Specifier| -> bool { !types.contains(y.local) })
+            }
+        }
+        let mut out = self.render(0, self.src.len(), 0)
+        if self.jsx_used && !self.opt.classic {
+            put(inout out, "\n;import{{jsx as $jsx,jsxs as $jsxs,Fragment as $Fragment}}from")
+            bytes.append(inout out, quote(bytes.concat(self.opt.source, sys.lit("/jsx-runtime"))))
+            out.push(59)
+        }
+        Ok(out)
+    }
+
+    fn drop_specifiers(inout self, s: usize, e: usize, comma: usize, all: List[Specifier], keep: fn(Specifier) -> bool) {
+        let mut any = false
+        for x in all { any = any || keep(x) }
+        if !any {
+            self.erase_statement(s, e)
+            return
+        }
+        for x in all {
+            if !keep(x) { self.erase(if comma > 0 && x.s > comma { comma } else { x.s }, x.e) }
+        }
+    }
+}
+
+fn pragma(head: List[u8], name: str) -> Option[List[u8]] {
+    let at = bytes.find(head, sys.lit(name), 0)? + name.len()
+    let mut s = at
+    while s < head.len() && head[s] == 32 { s += 1 }
+    let mut e = s
+    while e < head.len() && !bytes.is_space(head[e]) && head[e] != 42 { e += 1 }
+    if s == e { None } else { Some(bytes.slice(head, s, e)) }
+}
+
+// The text of an element, with as many line ends as the source has up to `at`; `owed` are
+// those still to write.
+type Builder = { out: List[u8], at: usize, owed: i64 }
+
+impl Builder {
+    fn sync(inout self, src: List[u8], to: usize) {
+        if to > self.at {
+            self.owed += count_lines(src, self.at, to)
+            self.at = to
+        }
+        while self.owed > 0 {
+            self.out.push(10)
+            self.owed -= 1
+        }
+    }
+
+    // `text` stands for the source from `a` to `b`.
+    fn piece(inout self, src: List[u8], a: usize, b: usize, text: List[u8]) {
+        bytes.append(inout self.out, text)
+        self.owed += count_lines(src, a, b) - count_lines(text, 0, text.len())
+        self.at = b
+    }
+}
+
+// Text between tags: lines are trimmed and joined with a space, and empty ones dropped.
+fn jsx_text(raw: List[u8]) -> List[u8] {
+    let lines = bytes.split(raw, 10)
+    let mut out: List[u8] = List.new()
+    let mut any = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let mut s: usize = 0
+        let mut e = line.len()
+        if i > 0 {
+            while s < e && (line[s] == 32 || line[s] == 9) { s += 1 }
+        }
+        if i + 1 < lines.len() {
+            while e > s && (line[e - 1] == 32 || line[e - 1] == 9 || line[e - 1] == 13) { e -= 1 }
+        }
+        if e > s {
+            if any { out.push(32) }
+            bytes.append(inout out, bytes.slice(line, s, e))
+            any = true
+        }
+    }
+    decode(out)
+}
+
+// Replaces `&amp;`, `&#38;` and `&#x26;`.
+fn decode(s: List[u8]) -> List[u8] {
+    if bytes.find_byte(s, 38, 0).is_none() { return s }
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < s.len() {
+        if s[i] == 38 {
+            let end = bytes.find_byte(s, 59, i).unwrap_or(0)
+            if end > i + 1 && end - i < 12 {
+                match entity(bytes.slice(s, i + 1, end)) {
+                    Some(c) => {
+                        json.put_utf8(inout out, c)
+                        i = end + 1
+                        continue
+                    }
+                    None => {}
+                }
+            }
+        }
+        out.push(s[i])
+        i += 1
+    }
+    out
+}
+
+fn entity(name: List[u8]) -> Option[u32] {
+    if name[0] != 35 { return entities.lookup(name) }
+    let hex = name.len() > 1 && (name[1] | 32) == 120
+    let digits = bytes.slice(name, if hex { 2 } else { 1 }, name.len())
+    if digits.len() == 0 { return None }
+    let base: u32 = if hex { 16 } else { 10 }
+    let mut n: u32 = 0
+    for d in digits {
+        let c = d | 32
+        let v = if bytes.is_digit(d) { d - 48 } else if hex && c >= 97 && c <= 102 { c - 87 } else { return None }
+        n = n * base + (v as u32)
+        if n > 1114111 { return None }
+    }
+    if n == 0 || (n >= 55296 && n < 57344) { None } else { Some(n) }
+}

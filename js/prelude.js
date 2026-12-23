@@ -17,6 +17,58 @@
   const line = (fd) => (...args) => print(fd, args.map(show).join(' '));
   globalThis.console = { log: line(1), info: line(1), debug: line(1), warn: line(2), error: line(2) };
 
+  // Explicit resource management, which the engine does not have yet: core/typescript.ei turns
+  // `using x = y` into calls of `__bao_using`.
+  for (const name of ['dispose', 'asyncDispose']) {
+    if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol(`Symbol.${name}`) });
+  }
+  globalThis.SuppressedError ??= class SuppressedError extends Error {
+    constructor(error, suppressed, message) {
+      super(message);
+      Object.defineProperties(this, Object.fromEntries(Object.entries({ error, suppressed })
+        .map(([key, value]) => [key, { value, writable: true, configurable: true }])));
+    }
+    static { Object.defineProperty(this.prototype, 'name', { value: 'SuppressedError', writable: true, configurable: true }); }
+  };
+  class Resources {
+    #stack = []; #failed = false; #error;
+    add(value, wait) {
+      if (value === null || value === undefined) {
+        if (wait) this.#stack.push({ wait });
+        return value;
+      }
+      if (typeof value !== 'object' && typeof value !== 'function') throw new TypeError('using: the value must be an object, null or undefined');
+      let dispose = wait ? value[Symbol.asyncDispose] : undefined;
+      const native = dispose !== undefined && dispose !== null;
+      if (!native) dispose = value[Symbol.dispose];
+      if (typeof dispose !== 'function') throw new TypeError(`using: the value has no [Symbol.${wait ? 'asyncDispose' : 'dispose'}] method`);
+      // What a synchronous method answers is not waited for.
+      this.#stack.push({ wait, run: native || !wait ? () => dispose.call(value) : () => { dispose.call(value); } });
+      return value;
+    }
+    fail(error) {
+      this.#error = this.#failed ? new SuppressedError(error, this.#error, 'An error was suppressed during disposal') : error;
+      this.#failed = true;
+    }
+    end() {
+      while (this.#stack.length) {
+        try { this.#stack.pop().run(); } catch (error) { this.fail(error); }
+      }
+      if (this.#failed) throw this.#error;
+    }
+    async endAsync() {
+      while (this.#stack.length) {
+        const { wait, run } = this.#stack.pop();
+        try {
+          const result = run?.();
+          if (wait) await result;
+        } catch (error) { this.fail(error); }
+      }
+      if (this.#failed) throw this.#error;
+    }
+  }
+  Object.defineProperty(globalThis, '__bao_using', { value: () => new Resources() });
+
   // Timers and immediates. The event loop keeps the time and calls back with the id.
   const waiting = new Map();
   let lastId = 0;

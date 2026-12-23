@@ -184,7 +184,11 @@ JSPromise* GlobalObject::fetch(JSGlobalObject* globalObject, JSModuleLoader*, JS
     RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
     URL url({ }, moduleKey);
     std::string path = pathOf(moduleKey);
-    if (eider_load_module(path.c_str())) {
+    if (int failed = eider_load_module(path.c_str())) {
+        if (failed == 2) { // TypeScript that is not valid; the text says where
+            promise->reject(vm, createSyntaxError(globalObject, String::fromUTF8(state().result.c_str())));
+            return promise;
+        }
         std::string message = "Cannot read " + path + ": " + state().result;
         promise->reject(vm, createError(globalObject, String::fromUTF8(message.c_str())));
         return promise;
@@ -218,7 +222,11 @@ JSObject* GlobalObject::importMeta(JSGlobalObject* globalObject, JSModuleLoader*
     String moduleKey = key.toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
     meta->putDirect(vm, Identifier::fromString(vm, "url"_s), key);
-    meta->putDirect(vm, Identifier::fromString(vm, "filename"_s), jsString(vm, String::fromUTF8(pathOf(moduleKey).c_str())));
+    std::string path = pathOf(moduleKey);
+    meta->putDirect(vm, Identifier::fromString(vm, "filename"_s), jsString(vm, String::fromUTF8(path.c_str())));
+    size_t slash = path.rfind('/');
+    std::string directory = slash == std::string::npos || !slash ? "/" : path.substr(0, slash);
+    meta->putDirect(vm, Identifier::fromString(vm, "dirname"_s), jsString(vm, String::fromUTF8(directory.c_str())));
     return meta;
 }
 

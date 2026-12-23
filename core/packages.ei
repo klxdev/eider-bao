@@ -8,6 +8,7 @@ import std.bytes
 import std.fs
 import std.path
 import json
+import bao_core.typescript
 
 /// A file, or why there is none.
 pub type Found = Result[List[u8], List[u8]]
@@ -425,6 +426,83 @@ fn read_config(file: List[u8]) -> Result[json.Doc, List[u8]] uses fs {
     }
 }
 
+// The files that the tsconfig.json `d`, at `file`, extends. The first to say something counts.
+fn extended(d: json.Doc, file: List[u8]) -> List[List[u8]] uses fs {
+    let mut names: List[List[u8]] = List.new()
+    let mut out: List[List[u8]] = List.new()
+    let e = match json.field(d, d.root, "extends") {
+        Some(e) => e
+        None => { return out }
+    }
+    match json.as_str(d, e) {
+        Some(one) => names.push(one)
+        None => {
+            // The last file wins.
+            let n = json.len(d, e)
+            for i in 0..n {
+                match json.as_str(d, json.at(d, e, n - 1 - i).unwrap()) {
+                    Some(one) => names.push(one)
+                    None => {}
+                }
+            }
+        }
+    }
+    for one in names {
+        if starts(one, ".") || starts(one, "/") {
+            let p = if starts(one, "/") { one } else { path.normalize(path.join(path.parent(file).unwrap(), one)) }
+            out.push(if is_file(p) { p } else { bytes.concat(p, sys.lit(".json")) })
+        } else {
+            // A shared configuration package that is not installed must not stop the program.
+            match package(one, file) {
+                Ok(p) => out.push(p)
+                Err(_) => {}
+            }
+        }
+    }
+    out
+}
+
+// A compiler option of tsconfig.json, or of the files it extends, as text.
+fn setting(file: List[u8], name: str, depth: u32) -> Result[Option[List[u8]], List[u8]] uses fs {
+    if depth > 16 { return Err(say("", file, " extends too many files", List.new())) }
+    let d = read_config(file)?
+    if let Some(options) = json.field(d, d.root, "compilerOptions") {
+        if let Some(v) = json.field(d, options, name) {
+            return Ok(match json.as_bool(d, v) {
+                Some(yes) => Some(sys.lit(if yes { "true" } else { "false" }))
+                None => json.as_str(d, v)
+            })
+        }
+    }
+    for parent in extended(d, file) {
+        match setting(parent, name, depth + 1)? {
+            Some(v) => { return Ok(Some(v)) }
+            None => {}
+        }
+    }
+    Ok(None)
+}
+
+/// How to compile `file`, by its extension and tsconfig.json. None if it is JavaScript.
+pub fn compiler_options(file: List[u8]) -> Result[Option[typescript.Options], List[u8]] uses fs {
+    let mut o = typescript.options()
+    o.jsx = ends(file, ".tsx") || ends(file, ".jsx")
+    o.ts = ends(file, ".ts") || ends(file, ".tsx") || ends(file, ".mts") || ends(file, ".cts")
+    if !o.ts && !o.jsx { return Ok(None) }
+    let config = match config_of(file) {
+        Some(c) => c
+        None => { return Ok(Some(o)) }
+    }
+    if let Some(v) = setting(config, "verbatimModuleSyntax", 0)? { o.keep_imports = is(v, "true") }
+    if o.jsx {
+        if let Some(v) = setting(config, "jsx", 0)? { o.classic = is(v, "react") }
+        if let Some(v) = setting(config, "jsxImportSource", 0)? { o.source = v }
+        if let Some(v) = setting(config, "jsxFactory", 0)? { o.factory = v }
+        if let Some(v) = setting(config, "jsxFragmentFactory", 0)? { o.fragment = v }
+    }
+    Ok(Some(o))
+}
+
 // Looks `specifier` up in the `paths` of tsconfig.json, or of the files it extends.
 fn mapped(specifier: List[u8], file: List[u8], depth: u32) -> Result[Option[List[u8]], List[u8]] uses fs {
     if depth > 16 { return Err(say("", file, " extends too many files", List.new())) }
@@ -448,40 +526,11 @@ fn mapped(specifier: List[u8], file: List[u8], depth: u32) -> Result[Option[List
         }
         None => {}
     }
-    match json.field(d, d.root, "extends") {
-        Some(e) => {
-            let mut files: List[List[u8]] = List.new()
-            match json.as_str(d, e) {
-                Some(one) => files.push(one)
-                None => {
-                    // The last file wins.
-                    let n = json.len(d, e)
-                    for i in 0..n {
-                        match json.as_str(d, json.at(d, e, n - 1 - i).unwrap()) {
-                            Some(one) => files.push(one)
-                            None => {}
-                        }
-                    }
-                }
-            }
-            for one in files {
-                let parent = if starts(one, ".") || starts(one, "/") {
-                    let p = if starts(one, "/") { one } else { path.normalize(path.join(dir, one)) }
-                    if is_file(p) { p } else { bytes.concat(p, sys.lit(".json")) }
-                } else {
-                    // A shared configuration package that is not installed must not stop the program.
-                    match package(one, file) {
-                        Ok(p) => p
-                        Err(_) => { continue }
-                    }
-                }
-                match mapped(specifier, parent, depth + 1)? {
-                    Some(p) => { return Ok(Some(p)) }
-                    None => {}
-                }
-            }
+    for parent in extended(d, file) {
+        match mapped(specifier, parent, depth + 1)? {
+            Some(p) => { return Ok(Some(p)) }
+            None => {}
         }
-        None => {}
     }
     if based { return Ok(file_at(path.join(base, specifier))) }
     Ok(None)

@@ -5,6 +5,7 @@ import std.fs
 import std.path
 import std.bytes
 import bao_core.packages
+import bao_core.typescript
 
 extern "c" fn bao_result(data: List[u8])
 
@@ -49,9 +50,59 @@ pub fn resolve(specifier: List[u8], referrer: List[u8]) -> i32 uses fs, ffi {
     }
 }
 
+/// A module's JavaScript. Answers 1 if it cannot be read, 2 if it is not valid.
 pub fn load(file: List[u8]) -> i32 uses fs, ffi {
-    match fs.read(file) {
-        Ok(b) => done(0, b)
-        Err(e) => done(1, e.bytes())
+    let text = match fs.read(file) {
+        Ok(b) => b
+        Err(e) => { return done(1, e.bytes()) }
     }
+    match packages.compiler_options(file) {
+        Ok(Some(options)) => {
+            match typescript.compile(text, options) {
+                Ok(js) => done(0, js)
+                Err(e) => done(2, place(file, text, e))
+            }
+        }
+        Ok(None) => done(0, text)
+        Err(e) => done(1, e)
+    }
+}
+
+// The error, then file:line:column and the source line with a mark, as host/global.cpp
+// writes it for the errors the engine finds.
+fn place(file: List[u8], text: List[u8], e: typescript.Fail) -> List[u8] {
+    let at = if e.at < text.len() { e.at } else { text.len() }
+    let mut line: u64 = 1
+    let mut start: usize = 0
+    for i in 0..at {
+        if text[i] == 10 {
+            line += 1
+            start = i + 1
+        }
+    }
+    let end = bytes.find_byte(text, 10, at).unwrap_or(text.len())
+    let mut column: u64 = 1
+    let mut mark: List[u8] = List.new()
+    for i in start..at {
+        let c = text[i]
+        if c >= 128 && c < 192 { continue }
+        column += 1
+        if c >= 240 { column += 1 }
+        mark.push(if c == 9 { 9 } else { 32 })
+    }
+    let mut out = sys.lit(e.msg)
+    out.push(10)
+    bytes.append(inout out, file)
+    out.push(58)
+    bytes.append(inout out, bytes.from_u64(line))
+    out.push(58)
+    bytes.append(inout out, bytes.from_u64(column))
+    if end - start <= 200 {
+        bytes.append(inout out, sys.lit("\n    "))
+        bytes.append(inout out, bytes.slice(text, start, end))
+        bytes.append(inout out, sys.lit("\n    "))
+        bytes.append(inout out, mark)
+        out.push(94)
+    }
+    out
 }

@@ -1,0 +1,8 @@
+["div",{}]
+["a",{"href":"x&y","title":"\"q\" © AB \\n","data-n":1,"disabled":true,"id":"p","class":"last","children":"text"}]
+["p",{"children":["one   two three ","{","four"," ",["b",{"children":"five"}]," six  <&unknown;",["i",{"children":"seven"}],1,2]}]
+["fragment",{"children":[["ns-item",{"a":["b",{}]},"k"],["my-element",{"x:y":"1"}]]}]
+["ul",{"children":[["li",{"children":1},"1"],["li",{"children":2},"2"]]}]
+["div",{"id":"p","class":"q","children":["tx"," // not a comment 'nor a string"]},"k1"]
+["br",{}]
+page.tsx:25

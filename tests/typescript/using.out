@@ -1,0 +1,7 @@
+ab close b,close a
+close loop1,close loop2
+body async,close using,close sync in async,close async
+SuppressedError cannot close one cannot close two body close two,close one
+TypeError
+a name
+body 1,close block

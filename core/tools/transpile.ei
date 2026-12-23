@@ -1,0 +1,25 @@
+// Transpiles files, for tests: `transpile OUT_DIR LIST_FILE` writes OUT_DIR/<n>.js for the
+// n-th file, and a line for each that is refused. tests/typescript/compare.mjs uses it.
+import core.sys
+import std.bytes
+import std.env
+import std.fs
+import std.io
+import std.path
+import bao_core.typescript
+
+fn main() uses io, fs {
+    let out = env.args()[1]
+    let list = fs.read(env.args()[2]).unwrap()
+    let mut n: u64 = 0
+    for file in bytes.lines(list) {
+        let mut opt = typescript.options()
+        opt.jsx = bytes.ends_with(file, sys.lit("x"))
+        let src = fs.read(file).unwrap()
+        match typescript.compile(src, opt) {
+            Ok(js) => { fs.write(path.join(out, bytes.concat(bytes.from_u64(n), sys.lit(".js"))), js).unwrap() }
+            Err(e) => { print("{n} {e.at} {e.msg}") }
+        }
+        n += 1
+    }
+}

@@ -92,5 +92,7 @@ case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" 
 
 "$root/tests/packages.sh" || failed=1
 
+"$root/tests/typescript/run.sh" || failed=1
+
 [ $failed = 0 ] && echo "all tests passed"
 exit $failed

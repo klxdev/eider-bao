@@ -44,7 +44,7 @@ int main(int argc, char** argv)
     if (argc > first && !strcmp(argv[first], "run"))
         first++;
     if (argc <= first) {
-        fprintf(stderr, "usage: bao [run] <file.js|file.mjs>\n");
+        fprintf(stderr, "usage: bao [run] <file.ts|file.tsx|file.js> [arguments]\n");
         bao::finish(2);
     }
 
