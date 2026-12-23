@@ -1,0 +1,35 @@
+# HTTP results
+
+Hello-world GET over keep-alive HTTP/1.1 on loopback, measured on 2026-12-23 at the end of phase 0
+with `bench/http/run.sh`: median of 5 rounds, no failed requests. Fedora 44 virtual machine
+with 8 vCPUs and nothing else running. Node 26.14.0, Bun 1.5.0, Eider 0.10.5,
+JavaScriptCore from webkitgtk-2.54.5. "eider" is eider-http answering with no JavaScript, the
+ceiling for this design.
+
+## All 8 CPUs, shared with the load generator (`run.sh 5 10`)
+
+| Server | 64 connections | CPU per request | 256 connections | CPU per request |
+|---|---:|---:|---:|---:|
+| bao | 208,824 req/s | 20.8 us | 201,665 req/s | 22.3 us |
+| bun | 141,248 req/s | 7.2 us | 133,433 req/s | 7.6 us |
+| node | 86,191 req/s | 11.5 us | 64,731 req/s | 15.7 us |
+| eider | 220,702 req/s | 15.7 us | 216,558 req/s | 17.0 us |
+
+bao leads because its connections run on several cores. The load generator had two threads,
+so it may be what limits bao and eider here.
+
+## Server on one CPU (`SERVER_CPUS=0 LOAD_CPUS=2-7 run.sh 5 8`)
+
+| Server | 64 connections | CPU per request | 256 connections | CPU per request |
+|---|---:|---:|---:|---:|
+| bao | 43,014 req/s | 23.2 us | 45,230 req/s | 22.2 us |
+| bun | 109,510 req/s | 9.1 us | 134,217 req/s | 7.5 us |
+| node | 50,419 req/s | 19.3 us | 62,674 req/s | 16.0 us |
+| eider | 89,770 req/s | 11.1 us | 91,539 req/s | 11.0 us |
+
+On one CPU bao is 15% and 28% behind Node. About half its time per request goes to
+eider-http and the other half to handing the request to the main thread and running the
+JavaScript handler; that split has not been profiled.
+
+These servers do not do equal work: bao's `Request` holds only the method and path, while
+Bun and Node build their full request objects.

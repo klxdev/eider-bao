@@ -4,6 +4,9 @@
 #
 #   bench/http/run.sh [rounds] [seconds]     after scripts/build.sh; needs h2load (nghttp2),
 #                                            node, and bun (on PATH or BUN=...)
+#   SERVER_CPUS=0 LOAD_CPUS=2-7 bench/http/run.sh
+#                                            the same with each side held to those CPUs: bao and
+#                                            eider-http use several cores, Node and Bun about one
 #
 # Server and load generator share the machine, so compare rows of one run, not runs on
 # different machines. Prints the median requests per second and the server's CPU time per
@@ -18,22 +21,26 @@ cp "$here/eider.ei" "$root/core/zz_bench.ei"
 trap 'rm -f "$root/core/zz_bench.ei"' EXIT
 (cd "$root/core" && "$eider" build zz_bench.ei -o "$root/build/bench-eider")
 
+pin=(); load=()
+[ -n "${SERVER_CPUS:-}" ] && pin=(taskset -c "$SERVER_CPUS")
+[ -n "${LOAD_CPUS:-}" ] && load=(taskset -c "$LOAD_CPUS")
+
 cpu_ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
 tick=$(getconf CLK_TCK)
 
 run() { # name connections
   case $1 in
-    bao)   "$root/build/bao" "$here/bao.mjs" & ;;
-    node)  node "$here/node.mjs" & ;;
-    bun)   "$bun" "$here/bun.mjs" & ;;
-    eider) "$root/build/bench-eider" & ;;
+    bao)   "${pin[@]}" "$root/build/bao" "$here/bao.mjs" & ;;
+    node)  "${pin[@]}" node "$here/node.mjs" & ;;
+    bun)   "${pin[@]}" "$bun" "$here/bun.mjs" & ;;
+    eider) "${pin[@]}" "$root/build/bench-eider" & ;;
   esac
   local pid=$!
   for _ in $(seq 50); do curl -sf -o /dev/null http://127.0.0.1:8080/ && break; sleep 0.1; done
-  h2load --h1 -t 2 -c "$2" -D 2 http://127.0.0.1:8080/users/42 >/dev/null
+  "${load[@]}" h2load --h1 -t 2 -c "$2" -D 2 http://127.0.0.1:8080/users/42 >/dev/null
   local before after out
   before=$(cpu_ticks $pid)
-  out=$(h2load --h1 -t 2 -c "$2" -D "$secs" http://127.0.0.1:8080/users/42)
+  out=$("${load[@]}" h2load --h1 -t 2 -c "$2" -D "$secs" http://127.0.0.1:8080/users/42)
   after=$(cpu_ticks $pid)
   kill $pid; wait $pid 2>/dev/null || true
   local ok failed rps
