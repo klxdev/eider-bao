@@ -8,6 +8,10 @@ import std.time
 import http
 import http.server
 
+/// The largest u32. eider-http closes a connection after 1000 requests unless told otherwise;
+/// Node and Bun keep it open.
+const NO_LIMIT: u32 = 4294967295
+
 pub type Call = { method: List[u8], target: List[u8], reply: chan.Channel[http.Response] }
 
 pub fn zeros(n: usize) -> List[u8] {
@@ -25,8 +29,7 @@ pub fn response(status: i32, kind: List[u8], body: List[u8]) -> http.Response {
 /// Listens on 127.0.0.1 and serves in a task; `pass` hands a request to the event loop.
 pub fn start(port: i32, pass: fn(Call)) -> Result[Task[()], String] uses io, net, clock, threads {
     let mut cfg = server.config()
-    cfg.log = None
-    cfg.max_requests = 4294967295
+    cfg.max_requests = NO_LIMIT
     let srv = match server.listen(net.ipv4(127, 0, 0, 1, port), cfg) {
         Ok(s) => s
         Err(e) => { return Err("{e}") }
