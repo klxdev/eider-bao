@@ -1,0 +1,19 @@
+// The ceiling: eider-http answering the same way with no JavaScript at all.
+import core.sys
+import std.net
+import std.task
+import http
+import http.server
+
+fn main() uses io, net, clock, threads {
+    let mut cfg = server.config()
+    cfg.log = None
+    cfg.max_requests = 4294967295
+    let srv = server.listen(net.ipv4(127, 0, 0, 1, 8080), cfg).unwrap()
+    let handler = |q: http.Request| -> http.Response {
+        let mut body = sys.lit("hello ")
+        for c in q.target { body.push(c) }
+        http.respond(200, "text/plain;charset=utf-8", body)
+    }
+    let stats = srv.serve(handler, task.root()).unwrap()
+}

@@ -1,0 +1,14 @@
+[package]
+name = "bao_core"
+version = "0.0.1"
+eider = "0.10"
+description = "The Eider half of bao: module resolution and loading, and the HTTP server"
+
+# the host functions the C++ side provides (host/bridge.cpp)
+[ffi]
+symbols = ["bao_result", "bao_dispatch", "bao_take_body", "bao_take_type"]
+
+[deps.http]
+git = "https://github.com/klxdev/eider-http.git"
+version = "0.10.0"
+uses = ["clock", "fs", "io", "net", "threads"]

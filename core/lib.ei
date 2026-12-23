@@ -1,0 +1,16 @@
+// What the C++ host calls.
+import core.sys
+import bao_core.resolve
+import bao_core.serve
+
+export fn resolve_module(specifier: str, referrer: str) -> i32 uses fs, ffi {
+    resolve.resolve(sys.lit(specifier), sys.lit(referrer))
+}
+
+export fn load_module(file: str) -> i32 uses fs, ffi {
+    resolve.load(sys.lit(file))
+}
+
+export fn serve_http(port: i32) -> i32 uses io, net, clock, threads, ffi {
+    serve.serve_forever(port)
+}

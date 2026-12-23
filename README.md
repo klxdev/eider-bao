@@ -1,0 +1,56 @@
+# eider-bao
+
+A JavaScript and TypeScript runtime in the style of [Bun](https://bun.com), written in
+[Eider](https://github.com/klxdev/eider-lang) on JavaScriptCore. The program is called `bao`.
+
+**Early: phase 0.** It runs ES modules and has just enough of an HTTP server to measure the
+design. It is not usable for real work yet: no TypeScript, no packages, no `fetch`, timers,
+files or most of the web APIs.
+
+## What works
+
+```console
+$ bao main.mjs
+$ bao run main.mjs
+```
+
+- ES modules from files: relative and absolute imports, dynamic `import`, top-level `await`,
+  JSON modules, `import.meta.url` and `import.meta.filename`.
+- `console.log`, `info`, `debug`, `warn`, `error`.
+- `Bao.serve({ port, fetch })`, listening on 127.0.0.1. `fetch` gets `{ method, url }`, where
+  `url` is the request's path and query, and answers a `Response` of a string body, `status`
+  and a `content-type` header, or a promise of one that needs no I/O to settle.
+
+## Layout
+
+| Directory | Language | What it does |
+|---|---|---|
+| `engine/` | shell | Builds JavaScriptCore from a pinned WebKit release |
+| `host/` | C++ | `main`, the module loader, the bridge to Eider |
+| `core/` | Eider | Module resolution and loading, the HTTP server |
+| `js/` | JavaScript | The APIs scripts see |
+
+Two rules shape it:
+
+- **C++ owns the main thread, and JavaScript runs only there.** JavaScriptCore aborts on the
+  stacks Eider's runtime manages, so the Eider core is a static library that C++ calls.
+- **Eider owns the event loop.** Connections are served by Eider tasks, which queue each
+  request for the main thread.
+
+## Building
+
+Linux x86-64, tested on Fedora. Needs an [Eider](https://github.com/klxdev/eider-lang)
+toolchain (0.10.5), clang, CMake, Ninja, Ruby, Python 3, Perl and the ICU headers.
+
+```console
+$ scripts/build.sh      # build/bao
+$ tests/test.sh
+```
+
+The first build fetches part of WebKit and compiles JavaScriptCore, which takes about five
+minutes on 4 cores and 1 GB of disk. Later builds reuse `engine/out`. CI keeps each engine
+build as a workflow artifact with its checksum.
+
+## Licence
+
+The engine is JavaScriptCore, parts of which are under the LGPL: see [NOTICE.md](NOTICE.md).

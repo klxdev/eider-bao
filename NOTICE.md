@@ -1,0 +1,15 @@
+# Third-party code
+
+`bao` links statically to **JavaScriptCore**, with WTF and bmalloc, from
+[WebKit](https://github.com/WebKit/WebKit). The exact release is pinned in
+[engine/pin.sh](engine/pin.sh). WebKit's files are under BSD-style licences and the
+[GNU LGPL](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) version 2 or later, as
+each file says; none of its source is kept in this repository.
+
+The LGPL lets you change the library and relink the program. Everything needed to do that is
+here: `engine/build.sh` fetches and builds the pinned source, and `scripts/build.sh` compiles
+this repository's code and links it. To use a changed engine, edit the files in
+`engine/work/src`, delete `engine/out`, and run `scripts/build.sh` again.
+
+`bao` also uses the system's **ICU**, linked dynamically, under the
+[Unicode licence](https://www.unicode.org/license.txt).

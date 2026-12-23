@@ -1,0 +1,4 @@
+engine/work/
+engine/out/
+build/
+*.lock.tmp

@@ -1,0 +1,49 @@
+# eider.lock: written by `eider-pkg`. Do not edit.
+version = 1
+
+[[package]]
+name = "compression"
+version = "0.10.0"
+source = "git+https://github.com/klxdev/eider-compression.git#4ef3c3ff2c03db0aceea14529820bdb277042dcb"
+hash = "sha256-f19e063e368205e6de8c508e9d7a8f78ec544938d269c19f39e6bd219a1e104b"
+deps = []
+grants = ["io", "clock"]
+
+[[package]]
+name = "crypto"
+version = "0.1.0"
+source = "toolchain+packages/crypto"
+deps = []
+grants = ["io"]
+
+[[package]]
+name = "http"
+version = "0.10.0"
+source = "git+https://github.com/klxdev/eider-http.git#10affacf03a92fbedaeaea255f4604e5ba91cedc"
+hash = "sha256-089ffab962a6babcb1ced73021aaf014ae9516820eb2c1c610dc3532827e3582"
+deps = ["json", "logging", "compression", "tls", "crypto"]
+grants = ["clock", "fs", "io", "net", "threads"]
+
+[[package]]
+name = "json"
+version = "0.10.0"
+source = "git+https://github.com/klxdev/eider-json.git#177f5b2135ce8df306d56ae2230a158bc89bb4cd"
+hash = "sha256-c5b0f23061f3015d32055acbfd4065f1db605e1afee09886e6560f1fb0f428e0"
+deps = []
+grants = []
+
+[[package]]
+name = "logging"
+version = "0.10.0"
+source = "git+https://github.com/klxdev/eider-logging.git#d2e334c7ef79c8e9a499a12e9f34c93a101520a7"
+hash = "sha256-abd7a97838acd4b3a2e8cccd08e9ba444713454176779562f4078181a758083a"
+deps = []
+grants = ["io", "clock"]
+
+[[package]]
+name = "tls"
+version = "0.10.0"
+source = "git+https://github.com/klxdev/eider-tls.git#fc71ee3bf0d94d4a69ffa4d2f32a2670c8094885"
+hash = "sha256-12b9c5fbc15b2a2a557335d1ea6ce8023ecf5e02e05a55ac3fc9c31ec9e88cf0"
+deps = ["crypto"]
+grants = ["net", "io", "clock", "fs"]

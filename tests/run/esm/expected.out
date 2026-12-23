@@ -1,0 +1,4 @@
+esm import: 42
+dynamic import and top-level await: 10
+json module: {"name":"bao","n":1}
+import.meta: true true

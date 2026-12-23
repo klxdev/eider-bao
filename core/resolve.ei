@@ -1,0 +1,47 @@
+// Module specifiers to files, and files to bytes. Each function answers 0 and leaves the
+// result with the host (bao_result), or a nonzero code and leaves a message there.
+import core.sys
+import std.fs
+import std.path
+import std.bytes
+
+extern "c" fn bao_result(data: List[u8])
+
+fn done(code: i32, data: List[u8]) -> i32 uses ffi {
+    unsafe { bao_result(data) }
+    code
+}
+
+/// `referrer` is the absolute path of the importing file, or "" for the entry module.
+pub fn resolve_path(specifier: List[u8], referrer: List[u8]) -> Result[List[u8], String] uses fs {
+    let relative = bytes.starts_with(specifier, sys.lit("./")) || bytes.starts_with(specifier, sys.lit("../"))
+    if referrer.len() > 0 && !relative && !path.is_absolute(specifier) {
+        return Err(String.from("package imports are not supported yet"))
+    }
+    let base = if referrer.len() == 0 {
+        fs.cwd()?
+    } else {
+        match path.parent(referrer) {
+            Some(p) => p
+            None => sys.lit("/")
+        }
+    }
+    let joined = if path.is_absolute(specifier) { specifier } else { path.join(base, specifier) }
+    let full = fs.normalize(joined)
+    if !fs.exists(full) || fs.is_dir(full) { return Err(String.from("no such file")) }
+    Ok(full)
+}
+
+pub fn resolve(specifier: List[u8], referrer: List[u8]) -> i32 uses fs, ffi {
+    match resolve_path(specifier, referrer) {
+        Ok(p) => done(0, p)
+        Err(e) => done(1, e.bytes())
+    }
+}
+
+pub fn load(file: List[u8]) -> i32 uses fs, ffi {
+    match fs.read(file) {
+        Ok(b) => done(0, b)
+        Err(e) => done(1, e.bytes())
+    }
+}
