@@ -1,0 +1,4 @@
+36 pages, 3 broken, at most 8 requests at once
+  /hangs  TimeoutError  (linked from /)
+  /item?id=13  status 410  (linked from /products)
+  /missing  status 404  (linked from /about)

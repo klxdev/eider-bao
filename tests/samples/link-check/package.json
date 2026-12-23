@@ -1,0 +1,6 @@
+{
+  "name": "sample-link-check",
+  "private": true,
+  "type": "module",
+  "dependencies": { "p-limit": "7.3.3" }
+}

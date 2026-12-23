@@ -1,0 +1,18 @@
+start  cover c
+finish cover c: Done
+       c.png@1280 after 1 attempt
+start  thumbnail b
+retry  thumbnail b in 2 ms: cannot read b.png
+finish thumbnail b: Done
+       b.png@64 after 2 attempts
+start  thumbnail d
+retry  thumbnail d in 2 ms: cannot read d.png
+retry  thumbnail d in 4 ms: cannot read d.png
+finish thumbnail d: Failed
+       nothing after 3 attempts
+start  thumbnail a
+finish thumbnail a: Done
+       a.png@64 after 1 attempt
+3 done, 1 failed
+queue closed, 0 jobs left
+200 jobs of 50 ms on 50 workers: sum 2686700, overlapped

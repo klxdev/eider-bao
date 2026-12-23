@@ -2,3 +2,4 @@ engine/work/
 engine/out/
 build/
 *.lock.tmp
+node_modules/

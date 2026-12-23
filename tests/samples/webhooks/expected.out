@@ -1,0 +1,8 @@
+valid: 200 {"result":"added 9007199254740993 EUR"}
+sent twice: 200 {"result":"already handled"}
+UTF-8 body: 200 {"result":"failed: Karte abgelehnt – ungültig 💳"}
+changed body: 401 {"error":"wrong signature"}
+old: 401 {"error":"expired"}
+no signature: 401 {"error":"malformed"}
+GET: 405, allow POST
+balance 9007199254740993, ids of 25 characters

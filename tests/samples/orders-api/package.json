@@ -1,0 +1,6 @@
+{
+  "name": "sample-orders-api",
+  "private": true,
+  "type": "module",
+  "dependencies": { "hono": "5.0.5", "zod": "4.6.7" }
+}

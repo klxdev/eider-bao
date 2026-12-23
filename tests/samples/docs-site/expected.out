@@ -1,0 +1,33 @@
+== guide.html, 678 bytes
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>Guide · Docs</title></head><body><nav><a href="index.html">Home</a><a href="guide.html" aria-current="page">Guide</a></nav><main><h1>Guide</h1>
+<ol>
+<li>Install</li>
+<li>Write <code>app.ts</code></li>
+<li>Run it</li>
+</ol>
+<pre><code class="language-ts">const answer: number = 6 * 7;
+if (answer &lt; 50) console.log(&quot;&lt;ok&gt;&quot;);
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>install</code></td>
+<td>gets the packages</td>
+</tr>
+<tr>
+<td><code>app.ts</code></td>
+<td>runs the program</td>
+</tr>
+</tbody></table>
+</main></body></html>
+
+== index.html, 386 bytes
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>Home · Docs</title></head><body><nav><a href="index.html" aria-current="page">Home</a><a href="guide.html">Guide</a></nav><main><h1>Welcome</h1>
+<p>Start with the <a href="guide.html">guide</a>. It has <strong>three</strong> steps &amp; no &quot;build step&quot;.</p>
+</main><footer>Next: Guide</footer></body></html>
+

@@ -1,0 +1,6 @@
+{
+  "name": "sample-access-log",
+  "private": true,
+  "type": "module",
+  "dependencies": { "date-fns": "4.4.0" }
+}

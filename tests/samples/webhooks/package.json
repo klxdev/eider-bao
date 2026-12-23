@@ -1,0 +1,6 @@
+{
+  "name": "sample-webhooks",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@noble/hashes": "2.5.1", "nanoid": "6.0.2" }
+}

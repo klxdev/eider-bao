@@ -1,0 +1,11 @@
+POST /api/orders: 201 {"customer":"Ada <Lovelace>","email":"ada@example.org","lines":[{"sku":"TEA-1","quantity":3,"price":4.35}],"id":1,"total":13.05,"state":"open"}
+location /api/orders/1, user ada
+POST /api/orders: 201 {"customer":"Grace","email":"grace@example.org","lines":[{"sku":"TEA-1","quantity":3,"price":4.35},{"sku":"CUP-22","quantity":1,"price":4.35}],"id":2,"total":17.4,"state":"open"}
+POST /api/orders: 422 {"errors":["customer: too_small","email: invalid_format","lines.0.sku: invalid_format","lines.0.quantity: invalid_type"]}
+POST /api/orders/1/ship: 200 {"id":1,"state":"shipped","by":"ada"}
+POST /api/orders/99/ship: 404 {"error":"no such order"}
+GET /api/orders?state=open: 200 [{"id":2,"total":17.4,"state":"open"}]
+GET /api/orders: 401 {"error":"sign in first"}
+GET /: 200 <html><body><h1>Orders</h1><table><tr class="shipped"><td>1</td><td>Ada &lt;Lovelace&gt;</td><td>13.05</td></tr><tr class="open"><td>2</td><td>Grace</td><td>17.40</td></tr></table></body></html>
+GET /nowhere: 404 404 Not Found
+200 requests at once: 200 orders listed

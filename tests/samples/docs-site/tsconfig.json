@@ -1,0 +1,9 @@
+{
+  // Read by the runtime: which JSX functions to call.
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+  }
+}

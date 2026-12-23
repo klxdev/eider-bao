@@ -1,0 +1,18 @@
+order.total > 100 && customer.tier == "gold"  =>  true
+1 + 2 * 3 - 4 / 2  =>  5
+(1 + 2) * -3  =>  -9
+min(order.total * 0.1, 15)  =>  15
+startsWith(lower(customer.email), "ada@") && !(order.country == "US")  =>  true
+error: no value for order.weight
+  order.weight > 2
+  ^
+error: the rule ends too early
+  order.total >
+               ^
+error: unexpected "#"
+  order.total # 2
+              ^
+error: no function price
+  price(3)
+  ^
+391429 of 1000000 orders get the discount

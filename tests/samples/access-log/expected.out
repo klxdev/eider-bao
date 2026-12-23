@@ -1,0 +1,20 @@
+access.log: 400 requests
+
+route               count  errors  p50  p99
+GET /orders/:id       119       4   27  641
+GET /products          94       2   26  311
+GET /orders            84       1   28  628
+GET /health            57       2   23  269
+POST /orders           30       0   23  262
+DELETE /orders/:id     16       0   15   53
+
+per hour
+  Mon 14 Dec 08:00  ############ 120
+  Mon 14 Dec 09:00  ############# 121
+  Mon 14 Dec 10:00  ############# 121
+  Mon 14 Dec 11:00  #### 38
+
+slower than 300 ms
+  11:15:27  GET /orders/658  753 ms
+  09:05:57  GET /orders/926  641 ms
+  09:11:37  GET /orders  628 ms

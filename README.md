@@ -25,6 +25,11 @@ $ bao run main.mjs
   uncaught error, a rejection that nothing handles, or a top-level `await` that nothing will
   settle. The report has the stack, or the place of a syntax error, and any `cause`.
 
+## What comes next
+
+The seven TypeScript programs in [`tests/samples`](tests/samples) define the end of phase 1:
+`bao install`, then `bao main.ts`, with no build step. CI counts how many work.
+
 ## Layout
 
 | Directory | Language | What it does |
