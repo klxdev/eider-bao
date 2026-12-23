@@ -18,3 +18,8 @@ symbols = [
 git = "https://github.com/klxdev/eider-http.git"
 version = "0.10.0"
 uses = ["clock", "fs", "io", "net", "threads"]
+
+[deps.json]
+git = "https://github.com/klxdev/eider-json.git"
+version = "0.10.0"
+uses = []

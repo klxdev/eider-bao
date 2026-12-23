@@ -4,6 +4,7 @@ import core.sys
 import std.fs
 import std.path
 import std.bytes
+import bao_core.packages
 
 extern "c" fn bao_result(data: List[u8])
 
@@ -13,29 +14,38 @@ fn done(code: i32, data: List[u8]) -> i32 uses ffi {
 }
 
 /// `referrer` is the absolute path of the importing file, or "" for the entry module.
-pub fn resolve_path(specifier: List[u8], referrer: List[u8]) -> Result[List[u8], String] uses fs {
-    let relative = bytes.starts_with(specifier, sys.lit("./")) || bytes.starts_with(specifier, sys.lit("../"))
-    if referrer.len() > 0 && !relative && !path.is_absolute(specifier) {
-        return Err(String.from("package imports are not supported yet"))
-    }
-    let base = if referrer.len() == 0 {
-        fs.cwd()?
-    } else {
-        match path.parent(referrer) {
-            Some(p) => p
-            None => sys.lit("/")
+/// The answer has no symlinks, so that a linked package is one module wherever it is used.
+pub fn resolve_path(specifier: List[u8], referrer: List[u8]) -> packages.Found uses fs {
+    let entry = referrer.len() == 0
+    let above = bytes.starts_with(specifier, sys.lit("../")) || bytes.eq(specifier, sys.lit(".."))
+    let relative = above || bytes.starts_with(specifier, sys.lit("./")) || bytes.eq(specifier, sys.lit("."))
+    let found = if entry || relative || path.is_absolute(specifier) {
+        let base = if entry {
+            match fs.cwd() {
+                Ok(d) => d
+                Err(e) => { return Err(e.bytes()) }
+            }
+        } else {
+            path.parent(referrer).unwrap_or(sys.lit("/"))
         }
+        let full = if path.is_absolute(specifier) { specifier } else { path.join(base, specifier) }
+        match packages.file_at(full) {
+            Some(p) => p
+            None => { return Err(sys.lit("no such file")) }
+        }
+    } else {
+        packages.resolve(specifier, referrer)?
     }
-    let joined = if path.is_absolute(specifier) { specifier } else { path.join(base, specifier) }
-    let full = fs.normalize(joined)
-    if !fs.exists(full) || fs.is_dir(full) { return Err(String.from("no such file")) }
-    Ok(full)
+    match fs.canonical(found) {
+        Ok(p) => Ok(p)
+        Err(e) => Err(e.bytes())
+    }
 }
 
 pub fn resolve(specifier: List[u8], referrer: List[u8]) -> i32 uses fs, ffi {
     match resolve_path(specifier, referrer) {
         Ok(p) => done(0, p)
-        Err(e) => done(1, e.bytes())
+        Err(e) => done(1, e)
     }
 }
 

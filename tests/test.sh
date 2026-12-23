@@ -33,7 +33,7 @@ error() { # name source expected-first-line-fragment
   esac
 }
 error "missing file" "import './nope.mjs';" "Cannot import \"./nope.mjs\""
-error "package import" "import 'react';" "package imports are not supported yet"
+error "package import" "import 'react';" "the package react is not installed"
 error "uncaught error" "throw new Error('boom');" "error: Error: boom"
 error "syntax error" "let a;
   a = = 1;" "case.mjs:2:7
@@ -89,6 +89,8 @@ check "still serving after errors" "GET /last [200]" "$(get /last)"
 out=$(timeout 10 "$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?
 check "port in use: exit code" 1 "$code"
 case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" "... cannot listen ..." "$out" ;; esac
+
+"$root/tests/packages.sh" || failed=1
 
 [ $failed = 0 ] && echo "all tests passed"
 exit $failed

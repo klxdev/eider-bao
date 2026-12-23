@@ -4,7 +4,7 @@ A JavaScript and TypeScript runtime in the style of [Bun](https://bun.com), writ
 [Eider](https://github.com/klxdev/eider-lang) on JavaScriptCore. The program is called `bao`.
 
 **Early: phase 0 is done, and the [open issues](https://github.com/klxdev/eider-bao/issues) are the roadmap.** It runs ES modules and has just enough of an HTTP server to measure the
-design. It is not usable for real work yet: no TypeScript, no packages, no `fetch`,
+design. It is not usable for real work yet: no TypeScript, no `fetch`,
 files or most of the web APIs.
 
 ## What works
@@ -16,6 +16,9 @@ $ bao run main.mjs
 
 - ES modules from files: relative and absolute imports, dynamic `import`, top-level `await`,
   JSON modules, `import.meta.url` and `import.meta.filename`.
+- Installed packages: `node_modules`, `exports` and `imports` in `package.json`, and `paths` in
+  `tsconfig.json`. As in Bun, imports may leave out extensions and `index` files. There is no
+  `bao install` yet, and only packages that are ES modules load.
 - `console.log`, `info`, `debug`, `warn`, `error`.
 - `setTimeout`, `setInterval`, `setImmediate`, their `clear` functions, and `queueMicrotask`.
 - `Bao.serve({ port, fetch })`, listening on 127.0.0.1. `fetch` gets `{ method, url }`, where
