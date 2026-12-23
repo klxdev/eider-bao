@@ -1,104 +1,261 @@
-// The functions the Eider core declares `extern "c"`. Eider calls them on the main thread,
-// except bao_result, which answers the call that is in progress.
+// The functions the Eider core declares `extern "c"`. Eider calls them on the main thread.
 #include "host.h"
 
 #include <JavaScriptCore/CallData.h>
-#include <JavaScriptCore/JSArray.h>
+#include <JavaScriptCore/Completion.h>
+#include <JavaScriptCore/DeferredWorkTimer.h>
+#include <JavaScriptCore/Error.h>
+#include <JavaScriptCore/GCActivityCallback.h>
+#include <JavaScriptCore/IncrementalSweeper.h>
 #include <JavaScriptCore/JSCInlines.h>
-#include <JavaScriptCore/JSPromise.h>
+#include <JavaScriptCore/JSGenericTypedArrayViewInlines.h>
 #include <JavaScriptCore/JSString.h>
+#include <JavaScriptCore/JSTypedArrays.h>
 #include <JavaScriptCore/TopExceptionScope.h>
+#include <wtf/MainThread.h>
+#include <wtf/RunLoop.h>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 using namespace JSC;
+
+namespace bao {
+
+static JSGlobalObject* global()
+{
+    return reinterpret_cast<JSGlobalObject*>(state().global);
+}
 
 static JSString* text(VM& vm, const uint8_t* p, uint64_t n)
 {
     return jsString(vm, String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(p), static_cast<size_t>(n) }));
 }
 
-static void put32(uint8_t* p, size_t v)
+void finish(int code)
 {
-    for (int i = 0; i < 4; i++)
-        p[i] = static_cast<uint8_t>(v >> (8 * i));
+    // Eider's runtime threads and the engine's are still alive: leave without running
+    // static destructors under them.
+    fflush(stdout);
+    fflush(stderr);
+    _exit(code);
 }
 
-// Calls the script's handler: it answers [status, contentType, body], or a promise of that.
-static int dispatch(const uint8_t* method, uint64_t methodLength, const uint8_t* target, uint64_t targetLength)
+// A rejected module ends the program, whatever else is pending.
+static void checkEntry()
 {
-    bao::State& s = bao::state();
+    State& s = state();
+    auto* promise = s.entry.get();
+    if (!promise || promise->status() == JSPromise::Status::Pending)
+        return;
+    if (promise->status() == JSPromise::Status::Rejected && !s.failed) {
+        s.failed = true;
+        printError(global(), promise->result());
+    }
+    s.entry.clear();
+}
+
+// One turn: runs `work` with the engine lock held, then the microtasks it left. An exception
+// that `work` lets out ends the program.
+template<typename Work> static void turn(const Work& work)
+{
+    State& s = state();
     VM& vm = *s.vm;
     JSLockHolder lock(vm);
-    auto* globalObject = reinterpret_cast<JSGlobalObject*>(s.global);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-
-    auto fail = [&](JSValue error) {
+    vm.finalizeSynchronousJSExecution(); // what a WeakRef kept alive for the last turn
+    work(vm, global());
+    if (auto* exception = scope.exception()) {
+        JSValue value = exception->value();
         scope.clearException();
-        bao::printError(globalObject, error);
-        s.body = "Internal Server Error";
-        s.type = "text/plain";
-        return 500;
-    };
-
-    MarkedArgumentBuffer arguments;
-    arguments.append(text(vm, method, methodLength));
-    arguments.append(text(vm, target, targetLength));
-    JSValue result = call(globalObject, s.dispatch.get(), arguments, "not a function"_s);
-    if (auto* exception = scope.exception())
-        return fail(exception->value());
-    vm.drainMicrotasks();
-
-    if (auto* promise = dynamicDowncast<JSPromise>(result)) {
-        if (promise->status() == JSPromise::Status::Rejected) {
-            promise->markAsHandled();
-            return fail(promise->result());
-        }
-        if (promise->status() == JSPromise::Status::Pending)
-            return fail(jsString(vm, String("a response that needs I/O or a timer is not supported yet"_s)));
-        result = promise->result();
+        s.failed = true;
+        printError(global(), value);
+        return;
     }
-
-    auto* triple = dynamicDowncast<JSArray>(result);
-    if (!triple)
-        return fail(jsString(vm, String("the handler did not answer a Response"_s)));
-    int status = triple->getIndex(globalObject, 0).toInt32(globalObject);
-    String type = triple->getIndex(globalObject, 1).toWTFString(globalObject);
-    String body = triple->getIndex(globalObject, 2).toWTFString(globalObject);
-    if (auto* exception = scope.exception())
-        return fail(exception->value());
-    CString typeBytes = type.utf8(), bodyBytes = body.utf8();
-    s.type.assign(typeBytes.data(), typeBytes.length());
-    s.body.assign(bodyBytes.data(), bodyBytes.length());
-    return status;
+    vm.drainMicrotasks();
+    checkEntry();
 }
+
+void start(const char* file)
+{
+    state().file = file;
+    turn([&](VM& vm, JSGlobalObject* globalObject) {
+        // "main.mjs" is a file here, not a package name.
+        String name = String::fromUTF8(file);
+        if (!name.startsWith('/') && !name.startsWith("./"_s) && !name.startsWith("../"_s))
+            name = makeString("./"_s, name);
+        JSPromise* promise = loadAndEvaluateModule(globalObject, name, nullptr, nullptr);
+        if (!promise)
+            return;
+        promise->markAsHandled();
+        state().entry.set(vm, promise);
+    });
+}
+
+// ---- The engine's run loop
+//
+// Garbage collection timers, FinalizationRegistry callbacks and finished WebAssembly compiles
+// wait on WTF's run loop for the main thread. Nothing else runs it, so the event loop does:
+// the engine says when it has scheduled something, and `bao_engine` runs what is due.
+
+static std::atomic<bool> engineWoken { false };
+static int engineFd = -1;
+
+void watchEngine()
+{
+    engineFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (engineFd < 0) {
+        perror("bao: eventfd");
+        finish(1);
+    }
+    // Called on any thread, with the run loop's lock held.
+    RunLoop::setWakeUpCallback([] {
+        // The main thread looks at the flag before it waits, so only others need to wake it.
+        if (!engineWoken.exchange(true) && !isMainThread()) {
+            uint64_t one = 1;
+            [[maybe_unused]] auto n = write(engineFd, &one, sizeof one);
+        }
+    });
+}
+
+static int64_t nextEngineTimer(VM& vm, int64_t now)
+{
+    int64_t at = INT64_MAX;
+    auto consider = [&](JSRunLoopTimer* timer) {
+        if (!timer)
+            return;
+        if (auto left = timer->timeUntilFire(); left && *left < 3600_s)
+            at = std::min(at, now + std::max<int64_t>(0, left->nanosecondsAs<int64_t>()) + 1);
+    };
+    consider(vm.deferredWorkTimer.ptr());
+    consider(vm.heap.fullActivityCallback());
+    consider(vm.heap.edenActivityCallback());
+    consider(&vm.heap.sweeper());
+    return at;
+}
+
+} // namespace bao
+
+using bao::state;
 
 extern "C" {
 
 void bao_result(const uint8_t* p, uint64_t n)
 {
-    bao::state().result.assign(reinterpret_cast<const char*>(p), n);
+    state().result.assign(reinterpret_cast<const char*>(p), n);
 }
 
-int32_t bao_dispatch(const uint8_t* method, uint64_t methodLength, const uint8_t* target, uint64_t targetLength, uint8_t* lengths, uint64_t n)
+int32_t bao_next()
 {
-    int status = dispatch(method, methodLength, target, targetLength);
-    if (n == 8) {
-        put32(lengths, bao::state().body.size());
-        put32(lengths + 4, bao::state().type.size());
+    bao::State& s = state();
+    if (s.ops.empty())
+        return bao::Op::None;
+    s.op = std::move(s.ops.front());
+    s.ops.pop_front();
+    return s.op.kind;
+}
+
+int64_t bao_op_id() { return state().op.id; }
+int64_t bao_op_number() { return state().op.number; }
+
+int64_t bao_op_len(int32_t which)
+{
+    return which ? state().op.second.size() : state().op.first.size();
+}
+
+void bao_op_text(int32_t which, uint8_t* out, uint64_t n)
+{
+    const std::string& s = which ? state().op.second : state().op.first;
+    memcpy(out, s.data(), std::min<size_t>(n, s.size()));
+}
+
+void bao_fire(int64_t timer)
+{
+    bao::turn([&](VM&, JSGlobalObject* globalObject) {
+        MarkedArgumentBuffer arguments;
+        arguments.append(jsNumber(timer));
+        call(globalObject, state().fire.get(), arguments, "not a function"_s);
+    });
+}
+
+// Settles the promise of operation `id`: with the bytes as a Uint8Array, or with an Error.
+void bao_settle(int64_t id, bool ok, const uint8_t* p, uint64_t n)
+{
+    bao::turn([&](VM& vm, JSGlobalObject* globalObject) {
+        auto entry = state().promises.find(id);
+        if (entry == state().promises.end())
+            return;
+        JSPromise* promise = entry->second.get();
+        EnsureStillAliveScope alive(promise);
+        state().promises.erase(entry);
+        if (!ok) {
+            promise->reject(vm, createError(globalObject, bao::text(vm, p, n)->value(globalObject)));
+            return;
+        }
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        auto buffer = ArrayBuffer::tryCreate(std::span { p, static_cast<size_t>(n) });
+        if (!buffer) {
+            promise->reject(vm, createOutOfMemoryError(globalObject));
+            return;
+        }
+        auto* bytes = JSUint8Array::create(globalObject, globalObject->typedArrayStructure(TypeUint8, false), WTF::move(buffer), 0, n);
+        RETURN_IF_EXCEPTION(scope, void());
+        scope.release();
+        promise->resolve(globalObject, vm, bytes);
+    });
+}
+
+void bao_request(int64_t id, const uint8_t* method, uint64_t methodLength, const uint8_t* target, uint64_t targetLength)
+{
+    bao::turn([&](VM& vm, JSGlobalObject* globalObject) {
+        MarkedArgumentBuffer arguments;
+        arguments.append(jsNumber(id));
+        arguments.append(bao::text(vm, method, methodLength));
+        arguments.append(bao::text(vm, target, targetLength));
+        call(globalObject, state().dispatch.get(), arguments, "not a function"_s);
+    });
+}
+
+int64_t bao_engine(int64_t now)
+{
+    bao::State& s = state();
+    if (bao::engineWoken.exchange(false) || s.engineAt <= now) {
+        RunLoop::cycle(); // its timers take the engine lock themselves
+        JSLockHolder lock(*s.vm);
+        bao::checkEntry();
+        s.engineAt = bao::nextEngineTimer(*s.vm, now);
     }
-    return status;
+    return s.engineAt;
 }
 
-void bao_take_body(uint8_t* out, uint64_t n)
+bool bao_engine_ready() { return bao::engineWoken.load(); }
+
+bool bao_engine_pending()
 {
-    std::string& s = bao::state().body;
-    memcpy(out, s.data(), std::min<size_t>(n, s.size()));
+    JSLockHolder lock(*state().vm);
+    return state().vm->deferredWorkTimer->hasImminentlyScheduledWork();
 }
 
-void bao_take_type(uint8_t* out, uint64_t n)
+int32_t bao_engine_fd() { return bao::engineFd; }
+
+bool bao_failed() { return state().failed; }
+
+void bao_fail(const uint8_t* p, uint64_t n)
 {
-    std::string& s = bao::state().type;
-    memcpy(out, s.data(), std::min<size_t>(n, s.size()));
+    fprintf(stderr, "error: %.*s\n", static_cast<int>(n), reinterpret_cast<const char*>(p));
+    state().failed = true;
+}
+
+void bao_exit()
+{
+    bao::State& s = state();
+    if (!s.failed && s.entry) {
+        fprintf(stderr, "error: %s is still waiting on a promise that nothing will settle\n", s.file.c_str());
+        s.failed = true;
+    }
+    bao::finish(s.failed ? 1 : 0);
 }
 
 }

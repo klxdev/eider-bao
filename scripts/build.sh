@@ -20,12 +20,13 @@ flags=(-std=c++23 -O2 -DNDEBUG -fno-exceptions -fno-rtti -fno-strict-aliasing
   -DBUILDING_JSCONLY__ -DSTATICALLY_LINKED_WITH_JavaScriptCore -DSTATICALLY_LINKED_WITH_WTF
   -DSTATICALLY_LINKED_WITH_bmalloc -DPAS_BMALLOC=1
   -isystem "$engine/include" -isystem "$engine/include/JavaScriptCore" -I "$root/host" -I "$out")
-objects=()
+objects=(); jobs=()
 for src in "$root"/host/*.cpp; do
   obj=$out/obj/$(basename "${src%.cpp}").o
-  clang++ "${flags[@]}" -c "$src" -o "$obj"
+  clang++ "${flags[@]}" -c "$src" -o "$obj" & jobs+=($!)
   objects+=("$obj")
 done
+for job in "${jobs[@]}"; do wait "$job"; done
 
 clang++ "${objects[@]}" "$out/libbaocore.a" \
   -Wl,--start-group "$engine"/lib/libJavaScriptCoreObjects.a "$engine"/lib/libJavaScriptCore.a \

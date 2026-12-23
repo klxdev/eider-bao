@@ -2,26 +2,60 @@
 #include "config.h"
 
 #include <JavaScriptCore/JSGlobalObject.h>
+#include <JavaScriptCore/JSPromise.h>
 #include <JavaScriptCore/Strong.h>
+#include <cstdint>
+#include <deque>
 #include <string>
+#include <unordered_map>
 
 namespace bao {
 
 class GlobalObject;
 
-// What the host keeps between the script and the Eider server loop. Main thread only.
+// Something JavaScript asked of the event loop (core/loop.ei, which has the same list).
+struct Op {
+    enum Kind : int32_t {
+        None = 0,
+        TimerStart = 1, // id, number: when, in nanoseconds on the monotonic clock
+        TimerStop = 2, // id
+        TimerRef = 3, // id, number: 1 if the timer keeps the program alive
+        Serve = 4, // number: port
+        Respond = 5, // id, number: status, first: content type, second: body
+        Read = 6, // id, first: path
+    };
+    Kind kind = None;
+    int64_t id = 0;
+    int64_t number = 0;
+    std::string first, second;
+};
+
+// What the host keeps between turns. Main thread only.
 struct State {
     JSC::VM* vm = nullptr;
     GlobalObject* global = nullptr;
-    int port = -1;                        // set by Bao.serve
-    JSC::Strong<JSC::JSObject> dispatch;  // the script's side of Bao.serve
-    std::string result;                   // bao_result: the last answer from Eider
-    std::string body, type;               // a response, waiting for Eider to take it
+    std::string file;                      // the program, as the user named it
+    JSC::Strong<JSC::JSPromise> entry;     // its module's promise, until that is fulfilled
+    JSC::Strong<JSC::JSObject> fire;       // the prelude's function that runs a timer
+    JSC::Strong<JSC::JSObject> dispatch;   // and the one that answers a request
+    std::deque<Op> ops;                    // queued by JavaScript, not yet collected
+    Op op;                                 // the one the loop is looking at
+    std::unordered_map<int64_t, JSC::Strong<JSC::JSPromise>> promises; // by operation id
+    int64_t lastPromise = 0;
+    int64_t engineAt = INT64_MAX;          // when the engine's next timer is due
+    bool failed = false;                   // an error ended the program
+    std::string result;                    // bao_result: the last answer from Eider
 };
 
 State& state();
 GlobalObject* createGlobalObject(JSC::VM&);
 // Prints a thrown or rejected value, with its stack when it has one.
 void printError(JSC::JSGlobalObject*, JSC::JSValue);
+
+// Lets the engine's run loop wake the event loop. Call once, before the VM exists.
+void watchEngine();
+// Loads and evaluates the program's module, as the first turn.
+void start(const char* file);
+[[noreturn]] void finish(int code);
 
 } // namespace bao

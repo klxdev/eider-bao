@@ -1,0 +1,11 @@
+module
+microtask
+no delay
+10 xy
+microtask of 10
+10 again
+30
+3 ticks
+busy: about 60 ms
+hasRef: false true false
+runs after the module has finished

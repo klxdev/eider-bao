@@ -1,6 +1,5 @@
-// The HTTP server. Connections are served by Eider tasks; JavaScript runs only on the
-// thread that called `serve_forever` (the host's main thread), which takes one request at a
-// time from a channel.
+// The HTTP server. Connections are served by Eider tasks; each request goes to the event loop
+// (loop.ei) and its task waits for the reply.
 import core.sys
 import std.chan
 import std.net
@@ -9,66 +8,38 @@ import std.time
 import http
 import http.server
 
-/// Runs the JavaScript handler; answers the status. The body and content type wait in the
-/// host until taken, their lengths left in `lens` as two little-endian u32.
-extern "c" fn bao_dispatch(method: List[u8], target: List[u8], inout lens: List[u8]) -> i32
-extern "c" fn bao_take_body(inout out: List[u8])
-extern "c" fn bao_take_type(inout out: List[u8])
+pub type Call = { method: List[u8], target: List[u8], reply: chan.Channel[http.Response] }
 
-type Call = { method: List[u8], target: List[u8], reply: chan.Channel[http.Response] }
-
-fn zeros(n: usize) -> List[u8] {
+pub fn zeros(n: usize) -> List[u8] {
     let mut out: List[u8] = List.new()
     for i in 0..n { out.push(0) }
     out
 }
 
-fn le32(b: List[u8], at: usize) -> usize {
-    (b[at] as usize) | ((b[at + 1] as usize) << 8) | ((b[at + 2] as usize) << 16) | ((b[at + 3] as usize) << 24)
-}
-
-fn answer(c: Call) uses io, clock, ffi {
-    let mut lens = zeros(8)
-    let status = unsafe { bao_dispatch(c.method, c.target, inout lens) }
-    let mut body = zeros(le32(lens, 0))
-    let mut kind = zeros(le32(lens, 4))
-    unsafe {
-        bao_take_body(inout body)
-        bao_take_type(inout kind)
-    }
+pub fn response(status: i32, kind: List[u8], body: List[u8]) -> http.Response {
     let mut r = http.respond(status, "text/plain", body)
     r.headers = List[http.Header(sys.lit("Content-Type"), kind)]
-    let sent = c.reply.send(r, time.never())
+    r
 }
 
-pub fn serve_forever(port: i32) -> i32 uses io, net, clock, threads, ffi {
-    let calls: chan.Channel[Call] = chan.bounded(1024)
+/// Listens on 127.0.0.1 and serves in a task; `pass` hands a request to the event loop.
+pub fn start(port: i32, pass: fn(Call)) -> Result[Task[()], String] uses io, net, clock, threads {
     let mut cfg = server.config()
     cfg.log = None
     cfg.max_requests = 4294967295
     let srv = match server.listen(net.ipv4(127, 0, 0, 1, port), cfg) {
         Ok(s) => s
-        Err(e) => {
-            print("bao: cannot listen: {e}")
-            return 1
-        }
+        Err(e) => { return Err("{e}") }
     }
     let handler = |q: http.Request| -> http.Response {
         let reply: chan.Channel[http.Response] = chan.bounded(1)
-        let queued = calls.send(Call(q.method, q.target, reply), time.never())
+        pass(Call(q.method, q.target, reply))
         match reply.recv(time.never()) {
             chan.Value(r) => r
             _ => http.text(500, "no response")
         }
     }
-    let running = spawn(|| -> () {
+    Ok(spawn(|| -> () {
         let stats = srv.serve(handler, task.root())
-    })
-    while true {
-        match calls.recv(time.never()) {
-            chan.Value(c) => { answer(c) }
-            _ => { return 0 }
-        }
-    }
-    0
+    }))
 }

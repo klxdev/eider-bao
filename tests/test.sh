@@ -18,10 +18,14 @@ check "es modules" "$(cat "$root/tests/run/esm/expected.out")" "$("$bao" run "$r
 check "a path relative to the working directory" "$(cat "$root/tests/run/esm/expected.out")" \
   "$(cd "$root/tests/run/esm" && "$bao" main.mjs 2>&1)"
 
+for t in timers read engine; do
+  check "event loop: $t" "$(cat "$root/tests/run/loop/$t.out")" "$(timeout 30 "$bao" "$root/tests/run/loop/$t.mjs" 2>&1)"
+done
+
 error() { # name source expected-first-line-fragment
   printf '%s\n' "$2" > "$tmp/case.mjs"
   local out code
-  out=$("$bao" "$tmp/case.mjs" 2>&1); code=$?
+  out=$(timeout 10 "$bao" "$tmp/case.mjs" 2>&1); code=$?
   check "$1: exit code" 1 "$code"
   case $out in
     *"$3"*) ;;
@@ -33,6 +37,10 @@ error "package import" "import 'react';" "package imports are not supported yet"
 error "uncaught error" "throw new Error('boom');" "error: Error: boom"
 error "syntax error" "const = 1;" "SyntaxError"
 error "never settles" "await new Promise(() => {});" "nothing will settle"
+error "never settles, after a timer" "setTimeout(() => {}, 5); await new Promise(() => {});" "nothing will settle"
+error "rejects after a wait" "setInterval(() => {}, 1); await new Promise((_, no) => setTimeout(() => no(new Error('late')), 5));" "error: Error: late"
+error "uncaught error in a timer" "setInterval(() => {}, 1); setTimeout(() => { throw new Error('in a timer'); }, 5);" "error: Error: in a timer"
+error "setTimeout without a function" "setTimeout('code');" "the callback must be a function"
 
 "$bao" "$root/tests/serve/server.mjs" 2>"$tmp/server.log" &
 server=$!
@@ -42,16 +50,25 @@ get() { curl -s -m 5 -w ' [%{http_code}]' "$url$1"; }
 check "GET" "GET /a?b=1 [200]" "$(get '/a?b=1')"
 check "POST" "POST /x" "$(curl -s -m 5 -X POST "$url/x")"
 check "async handler" "async ok [201]" "$(get /async)"
-for path in /throw /reject /never /wrong; do
+for path in /throw /reject /late-reject /wrong; do
   check "$path" "Internal Server Error [500]" "$(get $path)"
 done
+check "a handler that waits for a timer" "slept [200]" "$(get /sleep)"
+check "a handler that waits for a file" "$(wc -c < "$root/tests/serve/server.mjs" | tr -d ' ') [200]" "$(get /read)"
+slow=()
+for _ in $(seq 20); do get /slow > /dev/null & slow+=($!); done
+check "answers while other requests wait" "GET /quick [200]" "$(curl -s -m 0.4 -w ' [%{http_code}]' "$url/quick")"
+start=$(date +%s%N); wait "${slow[@]}"
+[ $(( ($(date +%s%N) - start) / 1000000 )) -lt 2000 ] || check "waiting requests overlap" "under 2 s" "more"
+check "a handler that never answers" " [000]" "$(curl -s -m 0.3 -w ' [%{http_code}]' "$url/never")"
 check "large UTF-8 body" 2000000 "$(curl -s -m 10 "$url/big" | wc -c | tr -d ' ')"
 check "content type" "text/html" "$(curl -s -m 5 -o /dev/null -w '%{content_type}' "$url/html")"
 check "one Content-Type header" 1 "$(curl -s -m 5 -D - -o /dev/null "$url/html" | grep -ci '^content-type:')"
 check "still serving after errors" "GET /last [200]" "$(get /last)"
 
-out=$("$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?
+out=$(timeout 10 "$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?
 check "port in use: exit code" 1 "$code"
+case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" "... cannot listen ..." "$out" ;; esac
 
 [ $failed = 0 ] && echo "all tests passed"
 exit $failed

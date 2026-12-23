@@ -1,0 +1,5 @@
+true true true
+true
+true true
+timers run between reads
+a read alone keeps the program alive: true

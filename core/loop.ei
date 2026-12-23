@@ -1,0 +1,244 @@
+// The event loop. It runs on the host's main thread, the only one that runs JavaScript.
+//
+// JavaScript never calls into the loop: it queues operations with the host (`bao_next`), and
+// the loop collects them after every turn. Work that waits runs in tasks, which send what
+// happened to `events`; the loop hands each event to JavaScript as a turn of its own. The
+// host takes the engine lock for a turn only, so it is free whenever the loop waits.
+import core.sys
+import std.btree
+import std.chan
+import std.fd
+import std.fs
+import std.task
+import std.time
+import http
+import bao_core.serve
+
+/// Makes the oldest queued operation the current one and answers its kind, or 0.
+extern "c" fn bao_next() -> i32
+extern "c" fn bao_op_id() -> i64
+extern "c" fn bao_op_number() -> i64
+/// The size of the current operation's first or second text, and the text itself.
+extern "c" fn bao_op_len(which: i32) -> i64
+extern "c" fn bao_op_text(which: i32, inout out: List[u8])
+
+// Turns of JavaScript.
+extern "c" fn bao_fire(timer: i64)
+extern "c" fn bao_settle(id: i64, ok: bool, data: List[u8])
+extern "c" fn bao_request(id: i64, method: List[u8], target: List[u8])
+
+/// Runs the engine's own timers if any is due at `now`; answers when the next one is, on the
+/// monotonic clock (the largest i64 for never).
+extern "c" fn bao_engine(now: i64) -> i64
+/// Whether the engine has work to run before the loop may wait.
+extern "c" fn bao_engine_ready() -> bool
+/// Whether the engine holds work that will settle a promise, such as a WebAssembly compile.
+extern "c" fn bao_engine_pending() -> bool
+/// A descriptor that becomes readable when another thread gives the engine work.
+extern "c" fn bao_engine_fd() -> i32
+
+extern "c" fn bao_failed() -> bool
+/// Reports an error that ends the program.
+extern "c" fn bao_fail(message: List[u8])
+/// Ends the process, with the exit code the program earned.
+extern "c" fn bao_exit()
+
+// The kinds of operation; host/host.h has the same list.
+const TIMER_START: i32 = 1 // id, number: when, on the monotonic clock
+const TIMER_STOP: i32 = 2 // id
+const TIMER_REF: i32 = 3 // id, number: 1 if the timer keeps the program alive
+const SERVE: i32 = 4 // number: port
+const RESPOND: i32 = 5 // id, number: status, texts: content type and body
+const READ: i32 = 6 // id, text: path
+
+const NEVER: i64 = 9223372036854775807
+
+type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Engine
+
+type Timer = { at: i64, keeps: bool }
+
+type Loop = {
+    events: chan.Channel[Event],
+    timers: Map[i64, Timer],
+    due: btree.BTreeMap[(i64, i64), bool], // (when, id)
+    keeping: i64, // how many timers keep the program alive
+    work: Map[i64, Task[()]], // operations in progress
+    replies: Map[i64, chan.Channel[http.Response]], // requests that wait for an answer
+    requests: i64, // the last request's id
+    servers: List[Task[()]],
+    watcher: List[Task[()]],
+}
+
+fn failed() -> bool uses ffi { unsafe { bao_failed() } }
+fn engine_ready() -> bool uses ffi { unsafe { bao_engine_ready() } }
+fn engine_pending() -> bool uses ffi { unsafe { bao_engine_pending() } }
+
+fn text(which: i32) -> List[u8] uses ffi {
+    let n = unsafe { bao_op_len(which) }
+    let mut out = serve.zeros(n as usize)
+    unsafe { bao_op_text(which, inout out) }
+    out
+}
+
+impl Loop {
+    fn drop_timer(inout self, id: i64) {
+        match self.timers.get(id) {
+            Some(t) => {
+                self.due.remove((t.at, id))
+                self.timers.remove(id)
+                if t.keeps { self.keeping -= 1 }
+            }
+            None => {}
+        }
+    }
+
+    fn add_timer(inout self, id: i64, t: Timer) {
+        self.drop_timer(id)
+        self.timers.insert(id, t)
+        self.due.insert((t.at, id), true)
+        if t.keeps { self.keeping += 1 }
+    }
+
+    /// Starts everything JavaScript has queued.
+    fn collect(inout self) uses io, fs, net, clock, threads, ffi {
+        while true {
+            let kind = unsafe { bao_next() }
+            if kind == 0 { return }
+            let id = unsafe { bao_op_id() }
+            let number = unsafe { bao_op_number() }
+            if kind == TIMER_START {
+                self.add_timer(id, Timer(number, true))
+            } else if kind == TIMER_STOP {
+                self.drop_timer(id)
+            } else if kind == TIMER_REF {
+                match self.timers.get(id) {
+                    Some(t) => { self.add_timer(id, Timer(t.at, number != 0)) }
+                    None => {}
+                }
+            } else if kind == SERVE {
+                let events = self.events
+                match serve.start(number as i32, |c: serve.Call| {
+                    let sent = events.send(Request(c), time.never())
+                }) {
+                    Ok(t) => { self.servers.push(t) }
+                    Err(e) => { unsafe { bao_fail("cannot listen on port {number}: {e}".bytes()) } }
+                }
+            } else if kind == RESPOND {
+                match self.replies.get(id) {
+                    Some(reply) => {
+                        self.replies.remove(id)
+                        let sent = reply.try_send(serve.response(number as i32, text(0), text(1)))
+                    }
+                    None => {}
+                }
+            } else if kind == READ {
+                let events = self.events
+                let path = text(0)
+                self.work.insert(id, spawn(|| -> () {
+                    let sent = events.send(Done(id, fs.read(path)), time.never())
+                }))
+            }
+        }
+    }
+
+    /// Fires the timers due at `now`, each in a turn of its own. A timer set meanwhile is due
+    /// later than `now`, so this ends.
+    fn fire(inout self, now: i64) uses io, fs, net, clock, threads, ffi {
+        while true {
+            match self.due.first() {
+                Some(e) => {
+                    let (at, id) = e.0
+                    if at > now { return }
+                    self.drop_timer(id)
+                    unsafe { bao_fire(id) }
+                    if failed() { return }
+                    self.collect()
+                }
+                None => { return }
+            }
+        }
+    }
+
+    fn handle(inout self, e: Event) uses io, ffi {
+        match e {
+            Request(c) => {
+                self.requests += 1
+                self.replies.insert(self.requests, c.reply)
+                unsafe { bao_request(self.requests, c.method, c.target) }
+            }
+            Done(id, r) => {
+                self.work.remove(id)
+                match r {
+                    Ok(data) => { unsafe { bao_settle(id, true, data) } }
+                    Err(why) => { unsafe { bao_settle(id, false, why.bytes()) } }
+                }
+            }
+            Engine => {}
+        }
+    }
+
+    fn alive(self) -> bool uses ffi {
+        self.keeping > 0 || self.work.len() > 0 || self.servers.len() > 0 || engine_pending()
+    }
+
+    /// Lets the engine's other threads wake the loop. Started before the first wait, so a
+    /// program that never waits does not pay for it.
+    fn watch(inout self) uses io, clock, threads, ffi {
+        if self.watcher.len() > 0 { return }
+        let events = self.events
+        let f = unsafe { bao_engine_fd() }
+        self.watcher.push(spawn(|| -> () {
+            let never = task.root()
+            while true {
+                match never.wait_fd(f, fd.READY_READ, time.never()) {
+                    Ok(ready) => {}
+                    Err(e) => { return }
+                }
+                match fd.read(f, 8) {
+                    Ok(b) => {}
+                    Err(e) => { return }
+                }
+                let sent = events.send(Engine, time.never())
+            }
+        }))
+    }
+}
+
+/// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
+/// may still be waiting, and returning would wait for them.
+pub fn run() uses io, fs, net, clock, threads, ffi {
+    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, Map.new(), Map.new(), 0, List.new(), List.new())
+    while !failed() {
+        l.collect()
+        let now = time.mono_ns()
+        let engine_at = unsafe { bao_engine(now) }
+        l.fire(now)
+        if failed() { break }
+        match l.events.try_recv() {
+            chan.Value(e) => {
+                l.handle(e)
+                continue
+            }
+            _ => {}
+        }
+        // The engine's timers and the last turn may have queued more.
+        l.collect()
+        if engine_ready() { continue }
+        if !l.alive() { break }
+        l.watch()
+        let mut until = engine_at
+        match l.due.first() {
+            Some(e) => {
+                let (at, id) = e.0
+                if at < until { until = at }
+            }
+            None => {}
+        }
+        let dl = if until == NEVER { time.never() } else { time.at_mono_ns(until) }
+        match l.events.recv(dl) {
+            chan.Value(e) => { l.handle(e) }
+            _ => {}
+        }
+    }
+    unsafe { bao_exit() }
+}
