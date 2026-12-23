@@ -259,6 +259,18 @@ const { init: initBody, give: giveBody, check: checkBody, take: takeBody, copy: 
 for (const name of ['init', 'give', 'check', 'take', 'copy']) delete Body[name];
 
 const METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
+// A target that the URL parser would leave as it is: nothing to escape, no `.` or `..` parts.
+const PLAIN_TARGET = /^(?:\/(?!\.)[\w.~-]*)+(?:\?[\w.~&=+-]*)?$/;
+// The origin for a Host header. Most requests have the same one as the request before.
+let lastHost, lastOrigin;
+const originOf = (host) => {
+  if (host !== lastHost) {
+    lastOrigin = __bao_url(`http://${host}/`)?.[1] ?? 'http://localhost';
+    lastHost = host;
+  }
+  return lastOrigin;
+};
+
 class Request extends Body {
   #method = 'GET'; #url; #headers; #raw; #signal; #redirect = 'follow'; #host;
 
@@ -303,10 +315,14 @@ class Request extends Body {
   get method() { return this.#method; }
   get url() {
     if (this.#host !== undefined) {
-      const target = this.#url, host = this.headers.get('host') ?? this.#host;
+      const target = this.#url, raw = this.#raw;
+      const host = raw.startsWith('host\0') ? raw.slice(5, raw.indexOf('\0', 5)) : this.#host;
       this.#host = undefined;
-      const parts = target.startsWith('/') ? __bao_url(`http://${host}${target}`) : __bao_url(target);
-      this.#url = parts?.[0] ?? `http://localhost${target}`;
+      if (PLAIN_TARGET.test(target)) this.#url = originOf(host) + target;
+      else {
+        const parts = target.startsWith('/') ? __bao_url(`http://${host}${target}`) : __bao_url(target);
+        this.#url = parts?.[0] ?? `http://localhost${target}`;
+      }
     }
     return this.#url;
   }
@@ -335,7 +351,9 @@ delete Request.make;
 
 const NO_BODY = [101, 103, 204, 205, 304];
 class Response extends Body {
-  #status; #statusText; #headers; #url = ''; #redirected = false; #type = 'default';
+  #status; #statusText; #url = ''; #redirected = false; #type = 'default';
+  // Made when somebody asks for them: until then, only a content type is there, if any.
+  #headers; #contentType = null;
   constructor(body = null, init = {}) {
     super();
     init ??= {};
@@ -343,19 +361,26 @@ class Response extends Body {
     if (!(status >= 200 && status <= 599) && status !== 101) throw new RangeError(`Response: ${init.status} is not a status from 200 to 599`);
     this.#status = status;
     this.#statusText = String(init.statusText ?? '');
-    this.#headers = new Headers(init.headers);
+    if (init.headers !== undefined && init.headers !== null) this.#headers = new Headers(init.headers);
     if (body !== null) {
       if (NO_BODY.includes(status)) throw new TypeError(`Response: status ${status} cannot have a body`);
       const type = initBody(this, body);
-      if (type && !this.#headers.has('content-type')) this.#headers.set('content-type', type);
+      if (this.#headers === undefined) this.#contentType = type;
+      else if (type && !this.#headers.has('content-type')) this.#headers.set('content-type', type);
     }
+  }
+  // In the host's form.
+  static head(response) {
+    if (response.#headers !== undefined) return joinHeaders(response.#headers);
+    return response.#contentType === null ? '' : `content-type\0${response.#contentType}\0`;
   }
   static json(data, init = {}) {
     const text = JSON.stringify(data);
     if (text === undefined) throw new TypeError('Response.json: the value cannot be written as JSON');
-    const headers = new Headers(init?.headers);
-    if (!headers.has('content-type')) headers.set('content-type', 'application/json');
-    return new Response(text, { ...init, headers });
+    const response = new Response(text, init);
+    if (init?.headers === undefined || init.headers === null) response.#contentType = 'application/json';
+    else if (!new Headers(init.headers).has('content-type')) response.#headers.set('content-type', 'application/json');
+    return response;
   }
   static redirect(url, status = 302) {
     if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`Response.redirect: ${status} is not a redirect`);
@@ -382,7 +407,13 @@ class Response extends Body {
   get status() { return this.#status; }
   get statusText() { return this.#statusText; }
   get ok() { return this.#status >= 200 && this.#status < 300; }
-  get headers() { return this.#headers; }
+  get headers() {
+    if (this.#headers === undefined) {
+      this.#headers = new Headers();
+      if (this.#contentType !== null) this.#headers.set('content-type', this.#contentType);
+    }
+    return this.#headers;
+  }
   get url() { return this.#url; }
   get redirected() { return this.#redirected; }
   get type() { return this.#type; }
@@ -391,7 +422,7 @@ class Response extends Body {
     const copy = new Response();
     copy.#status = this.#status;
     copy.#statusText = this.#statusText;
-    copy.#headers = new Headers(this.#headers);
+    copy.#headers = new Headers(this.headers);
     copy.#url = this.#url;
     copy.#redirected = this.#redirected;
     copy.#type = this.#type;
@@ -400,8 +431,9 @@ class Response extends Body {
   }
   get [Symbol.toStringTag]() { return 'Response'; }
 }
-const makeResponse = Response.make;
+const makeResponse = Response.make, headOf = Response.head;
 delete Response.make;
+delete Response.head;
 const STATUS_TEXT = {
   200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found',
   303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized',

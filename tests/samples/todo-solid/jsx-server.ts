@@ -1,5 +1,5 @@
 // JSX to HTML on the server, with Solid's own functions. The browser's counterpart is
-// @solidjs/h/jsx-runtime; "imports" in package.json chooses between them.
+// jsx-browser.ts; "imports" in package.json chooses between them.
 import { createComponent, ssrElement } from '@solidjs/web';
 import type { JSX as Solid } from '@solidjs/h/jsx-runtime';
 

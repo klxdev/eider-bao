@@ -3,35 +3,42 @@
 A JavaScript and TypeScript runtime in the style of [Bun](https://bun.com), written in
 [Eider](https://github.com/klxdev/eider-lang) on JavaScriptCore. The program is called `bao`.
 
-**Early: phase 0 is done, and the [open issues](https://github.com/klxdev/eider-bao/issues) are the roadmap.** It runs ES modules and has just enough of an HTTP server to measure the
-design. It is not usable for real work yet: no TypeScript, no `fetch`,
-files or most of the web APIs.
+**Early: it runs small programs and services, but it is not ready for real work.** The
+[open issues](https://github.com/klxdev/eider-bao/issues) are the roadmap.
+
+```console
+$ bao add hono          # or `bao install`, for what package.json asks
+$ bao main.ts           # TypeScript and JSX, with no build step
+```
+
+[`tests/samples`](tests/samples) has eight programs that work this way, among them a JSON API
+with Hono and Zod, a site generator, and a todo app whose Solid 2 components run on the server
+and in the browser.
 
 ## What works
 
-```console
-$ bao main.mjs
-$ bao run main.mjs
-```
-
-- ES modules from files: relative and absolute imports, dynamic `import`, top-level `await`,
-  JSON modules, `import.meta.url` and `import.meta.filename`.
-- Installed packages: `node_modules`, `exports` and `imports` in `package.json`, and `paths` in
-  `tsconfig.json`. As in Bun, imports may leave out extensions and `index` files. There is no
-  `bao install` yet, and only packages that are ES modules load.
-- `console.log`, `info`, `debug`, `warn`, `error`.
-- `setTimeout`, `setInterval`, `setImmediate`, their `clear` functions, and `queueMicrotask`.
-- `Bao.serve({ port, fetch })`, listening on 127.0.0.1. `fetch` gets `{ method, url }`, where
-  `url` is the request's path and query, and answers a `Response` of a string body, `status`
-  and a `content-type` header, or a promise of one.
-- The program ends when no timer, operation or server is left. It ends with exit code 1 on an
-  uncaught error, a rejection that nothing handles, or a top-level `await` that nothing will
-  settle. The report has the stack, or the place of a syntax error, and any `cause`.
-
-## What comes next
-
-The seven TypeScript programs in [`tests/samples`](tests/samples) define the end of phase 1:
-`bao install`, then `bao main.ts`, with no build step. CI counts how many work.
+- **TypeScript and JSX.** Types are removed, not checked. Enums, namespaces, parameter
+  properties and `using` work; decorators, `export =` and `import x = require()` do not yet.
+  `jsx`, `jsxImportSource` and `paths` in `tsconfig.json` are followed. `Bao.Transpiler` gives
+  programs the same compiler.
+- **Packages.** `bao install` and `bao add [-d] <package>` put npm packages into `node_modules`
+  and write `bao.lock`; `--frozen-lockfile` is for CI. Archives are checked against the
+  registry's checksums and kept in `~/.bao/cache`. Install scripts are never run. Not there
+  yet: workspaces, `overrides`, git and file dependencies, and private registries.
+- **Modules.** ES modules from files and packages, with `exports` and `imports` in
+  `package.json`, JSON modules, dynamic `import`, top-level `await` and `import.meta`. As in Bun,
+  imports may leave out extensions and `index` files. CommonJS packages do not load yet.
+- **Web APIs.** `fetch`, `Request`, `Response`, `Headers`, `FormData`, `Blob`, `File`, `URL`,
+  `URLSearchParams`, `ReadableStream`, `TextEncoder`, `TextDecoder`, `AbortController`, events,
+  `structuredClone`, `performance`, timers, `console`, and random values from `crypto`. There
+  is no `crypto.subtle`, `WritableStream` or `WebSocket`.
+- **`Bao.serve({ port, hostname, fetch, error })`**, on 127.0.0.1 unless told otherwise. The body
+  of an answer is collected before it is sent, also when it is a stream.
+- **`node:` modules:** `path`, `url`, `process`, `buffer`, `timers` and `fs`, the last two also
+  with `/promises`.
+- **The end of a program.** It ends when no timer, operation or server is left, and with exit
+  code 1 on an uncaught error, a rejection that nothing handles, or a top-level `await` that
+  nothing will settle.
 
 ## Layout
 
@@ -39,7 +46,7 @@ The seven TypeScript programs in [`tests/samples`](tests/samples) define the end
 |---|---|---|
 | `engine/` | shell | Builds JavaScriptCore from a pinned WebKit release |
 | `host/` | C++ | `main`, the module loader, the bridge to Eider |
-| `core/` | Eider | Module resolution and loading, the event loop, the HTTP server |
+| `core/` | Eider | The TypeScript compiler, module resolution, the package installer, the event loop, HTTP |
 | `js/` | JavaScript | The APIs scripts see |
 
 Two rules shape it:

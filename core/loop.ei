@@ -74,7 +74,7 @@ type Loop = {
     // Tasks whose result nobody waits for. They are kept, as dropping one waits for its end.
     abandoned: Map[i64, Task[()]],
     client: List[pool.Client], // for fetch, made when first needed
-    replies: Map[i64, chan.Channel[http.Response]], // requests that wait for an answer
+    replies: Map[i64, chan.Channel[serve.Answer]], // requests that wait for an answer
     requests: i64, // the last request's id
     servers: Map[i64, serve.Server],
     watcher: List[Task[()]],
@@ -141,7 +141,7 @@ impl Loop {
                 match self.replies.get(id) {
                     Some(reply) => {
                         self.replies.remove(id)
-                        let sent = reply.try_send(serve.response(number as i32, text(0), text(1)))
+                        let sent = reply.try_send(serve.Answer(number as i32, text(0), text(1)))
                     }
                     None => {}
                 }

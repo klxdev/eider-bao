@@ -9,7 +9,7 @@ const fail = (id, error) => {
 const answer = (id, response) => {
   try {
     if (!(response instanceof Response)) throw new TypeError('the handler did not answer a Response');
-    const headers = joinHeaders(response.headers), body = takeBody(response);
+    const headers = headOf(response), body = takeBody(response);
     if (body instanceof Promise) body.then((bytes) => __bao_respond(id, response.status, headers, bytes), (error) => fail(id, error));
     else __bao_respond(id, response.status, headers, body ?? undefined);
   } catch (error) { fail(id, error); }

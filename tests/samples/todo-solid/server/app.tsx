@@ -7,10 +7,10 @@ import { Todos, type Filter } from '../todos.tsx';
 import type { Store } from './store.ts';
 
 const root = join(import.meta.dirname, '..');
-const sources = new Set(['/client.tsx', '/todos.tsx', '/api.ts']);
+const sources = new Set(['/client.tsx', '/todos.tsx', '/api.ts', '/jsx-browser.ts']);
 /** Where the browser finds packages: their own ES modules, with no bundler between. */
 export const imports = {
-  '#jsx/jsx-runtime': '/npm/@solidjs/h/jsx-runtime/dist/jsx.js',
+  '#jsx/jsx-runtime': '/jsx-browser.ts',
   '@solidjs/h': '/npm/@solidjs/h/dist/h.js',
   '@solidjs/signals': '/npm/@solidjs/signals/dist/prod/index.js',
   '@solidjs/web': '/npm/@solidjs/web/dist/web.js',

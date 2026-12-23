@@ -23,5 +23,5 @@ GET /?show=done
 <footer><span class="left">2 left</span><nav><a href="?show=all">all</a><a href="?show=open">open</a><a href="?show=done" aria-current="page">done</a></nav></footer>
 </main>
 
-the browser gets /api.ts, /client.tsx, /todos.tsx and solid-js, @solidjs/web, @solidjs/signals, @solidjs/h
+the browser gets /api.ts, /client.tsx, /jsx-browser.ts, /todos.tsx and solid-js, @solidjs/web, @solidjs/signals, @solidjs/h
 outside: 404, a server file: 404

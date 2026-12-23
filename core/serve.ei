@@ -1,5 +1,6 @@
 // The HTTP server. Connections are served by Eider tasks; each request goes to the event loop
 // (loop.ei) and its task waits for the reply.
+import core.sys
 import std.bytes
 import std.chan
 import std.fd
@@ -16,7 +17,10 @@ const NO_LIMIT: u32 = 4294967295
 /// As in Bun.
 const MAX_BODY: usize = 134217728
 
-pub type Call = { server: i64, method: List[u8], target: List[u8], headers: List[u8], body: List[u8], reply: chan.Channel[http.Response] }
+pub type Call = { server: i64, method: List[u8], target: List[u8], headers: List[u8], body: List[u8], reply: chan.Channel[Answer] }
+
+/// What JavaScript answered. `headers` are name, value, name, value, each ended by a NUL.
+pub type Answer = { status: i32, headers: List[u8], body: List[u8] }
 
 /// `stop` makes the task end: no new connections, and the requests in progress are answered.
 pub type Server = { task: Task[()], stop: task.Token }
@@ -27,11 +31,24 @@ pub fn zeros(n: usize) -> List[u8] {
     out
 }
 
-/// `headers` are name, value, name, value, each ended by a NUL.
-pub fn response(status: i32, headers: List[u8], body: List[u8]) -> http.Response {
-    let mut r = http.response(status)
-    r.headers = fetch.pairs(bytes.split(headers, 0), 0)
-    r.body = body
+// The headers for JavaScript, Host before the others, as js/http.js looks for it there.
+fn host_first(headers: List[http.Header]) -> List[u8] {
+    let name = sys.lit("host")
+    let mut sorted: List[http.Header] = List.new()
+    match http.find(headers, name) {
+        Some(value) => { sorted.push(http.Header(name, value)) }
+        None => {}
+    }
+    for h in headers {
+        if !http.eq_ci(h.name, name) { sorted.push(h) }
+    }
+    fetch.joined(sorted)
+}
+
+fn response(a: Answer) -> http.Response {
+    let mut r = http.response(a.status)
+    r.headers = fetch.pairs(bytes.split(a.headers, 0), 0)
+    r.body = a.body
     r
 }
 
@@ -54,10 +71,10 @@ pub fn start(id: i64, listening: i64, pass: fn(Call)) -> Result[Server, String] 
     srv.ls = (listening / 65536) as i32
     srv.addr = net.local_addr(srv.ls)?
     let handler = |q: http.Request| -> http.Response {
-        let reply: chan.Channel[http.Response] = chan.bounded(1)
-        pass(Call(id, q.method, q.target, fetch.joined(q.headers), q.body, reply))
+        let reply: chan.Channel[Answer] = chan.bounded(1)
+        pass(Call(id, q.method, q.target, host_first(q.headers), q.body, reply))
         match reply.recv(time.never()) {
-            chan.Value(r) => r
+            chan.Value(a) => response(a)
             _ => http.text(500, "no response")
         }
     }

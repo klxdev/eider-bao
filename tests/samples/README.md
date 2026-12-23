@@ -1,6 +1,6 @@
 # Samples
 
-Seven TypeScript programs that define "phase 1 works" (issue #16). Each is a small version of
+Eight TypeScript programs that define "phase 1 works" (issue #16). Each is a small version of
 something people really write, and runs in two steps with no build step or configuration:
 
 ```console
@@ -17,6 +17,7 @@ $ bao main.ts
 | `link-check` | A crawler with a limit, timeouts and retries | `fetch`, `AbortSignal`, `URL`; p-limit |
 | `webhooks` | A receiver for signed webhooks | Request bodies and headers, `crypto`, `TextEncoder`; @noble/hashes, nanoid |
 | `orders-api` | A JSON API with an HTML page | `Request` and `Response` in full, TSX; Hono, Zod |
+| `todo-solid` | A todo app: JSON API, and Solid 2 components on the server and in the browser | `Bao.Transpiler`, conditions in `imports`; solid-js |
 
 `run.sh` runs them and compares the output with `expected.out`. `passing` lists those that work;
 CI fails when one of them breaks, and when another starts to work and is not on the list.
@@ -26,3 +27,5 @@ CI fails when one of them breaks, and when another starts to work and is not on 
   `Bao.serve`, to check the samples themselves. `expected.out` was made this way.
 
 A sample's `args` file has its command line, and `exit` its exit code if that is not 0.
+
+`bao main.ts --serve` in `todo-solid` keeps the app running on port 3000, to try in a browser.

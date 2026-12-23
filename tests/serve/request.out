@@ -1,0 +1,18 @@
+/  {"url":"http://127.0.0.1:PORT/","x":null}
+/a/b?x=1&y=a+b  {"url":"http://127.0.0.1:PORT/a/b?x=1&y=a+b","x":null}
+/a//b/  {"url":"http://127.0.0.1:PORT/a//b/","x":null}
+/~a/b.c  {"url":"http://127.0.0.1:PORT/~a/b.c","x":null}
+/.x/..y  {"url":"http://127.0.0.1:PORT/.x/..y","x":null}
+/%7e/%C3%A9?q=%20  {"url":"http://127.0.0.1:PORT/%7e/%C3%A9?q=%20","x":null}
+/?  {"url":"http://127.0.0.1:PORT/?","x":null}
+/it's  {"url":"http://127.0.0.1:PORT/it's","x":null}
+[ 'text/plain;charset=UTF-8', 1 ] [ null, 0 ] [ 'text/html', 1 ] [ null, 0 ] [ 'application/json', 1 ] [ 'a/b', 1 ] [ 'application/json', 2 ] [ 'text/plain;charset=UTF-8', 1 ]
+[ 'text/css', 1 ] [ 'text/css', 1 ]
+const a         = 1; export const b = $jsx("p",{"id":"x","children":(a       )});
+;import{jsx as $jsx,jsxs as $jsxs,Fragment as $Fragment}from"#jsx/jsx-runtime";
+var E;(function(E){ E[E["A"] = 1]="A"; })(E||(E={}));
+SyntaxError Unexpected token
+input.tsx:1:11
+    const a = ;
+              ^
+TypeError Bao.Transpiler: there is no loader css

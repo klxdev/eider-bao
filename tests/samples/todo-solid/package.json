@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "imports": {
-    "#jsx/jsx-runtime": { "browser": "@solidjs/h/jsx-runtime", "default": "./server/jsx-runtime.ts" }
+    "#jsx/jsx-runtime": { "browser": "./jsx-browser.ts", "default": "./jsx-server.ts" }
   },
   "dependencies": { "@solidjs/h": "2.0.3", "@solidjs/web": "2.0.6", "solid-js": "2.0.6" }
 }

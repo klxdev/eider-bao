@@ -33,3 +33,16 @@ JavaScript handler; that split has not been profiled.
 
 These servers do not do equal work: bao's `Request` holds only the method and path, while
 Bun and Node build their full request objects.
+
+## After the full Request and Response (2026-12-23)
+
+A handler that answers `'hello ' + request.url`, 64 connections, all CPUs, in one session with
+the version before it, three runs each. The tables above are from another day.
+
+| Version | Requests per second | Main thread per request |
+|---|---:|---:|
+| Before: only method and path | 151,000 to 210,000 | 4.2 to 4.8 us |
+| Now: headers, body and the real URL | 108,000 to 160,000 | 6.0 to 7.6 us |
+
+The main thread is what limits it. With no JavaScript objects at all, the loop and the bridge
+take about 4.3 us of it.
