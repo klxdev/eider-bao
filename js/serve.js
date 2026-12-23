@@ -46,8 +46,23 @@ class Server {
   [Symbol.asyncDispose]() { return this.stop(); }
 }
 
+// TypeScript and JSX to JavaScript, for sending to browsers for example. Imports stay as written.
+class Transpiler {
+  #loader; #source;
+  constructor({ loader = 'tsx', jsxImportSource = '' } = {}) {
+    if (!['js', 'jsx', 'ts', 'tsx'].includes(loader)) throw new TypeError(`Bao.Transpiler: there is no loader ${loader}`);
+    this.#loader = loader;
+    this.#source = String(jsxImportSource);
+  }
+  transformSync(code, loader = this.#loader) {
+    return __bao_transpile([loader, this.#source, `input.${loader}`, ''].join('\0'), typeof code === 'string' ? code : viewOf(code));
+  }
+  async transform(code, loader) { return this.transformSync(code, loader); }
+}
+
 expose({
   Bao: {
+    Transpiler,
     version: VERSIONS.bao,
     argv: process.argv, env,
     serve(options) {

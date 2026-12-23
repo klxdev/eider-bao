@@ -24,6 +24,9 @@ export fn file(op: i32) -> i32 uses io, fs, ffi {
     }
 }
 
+/// TypeScript or JSX to JavaScript: the host has the settings and the text, as for `file`.
+export fn transpile() -> i32 uses ffi { resolve.transpile(loop.text(0), loop.text(1)) }
+
 /// Listens on an address: the socket times 65536 plus the port, or -1 and why not.
 export fn listen(host: str, port: i32) -> i64 uses io, net, ffi {
     match serve.listen(sys.lit(host), port) {

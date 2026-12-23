@@ -4,4 +4,5 @@ job-queue
 link-check
 orders-api
 rules
+todo-solid
 webhooks

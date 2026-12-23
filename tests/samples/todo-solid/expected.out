@@ -1,0 +1,27 @@
+added { id: 4, title: 'Sleep', done: false }
+changed { id: 1, title: 'Water the plants', done: true }
+left 1 done, 2, 4
+ApiError 422: a todo needs a title
+ApiError 404: there is no todo 99
+ApiError 404: there is no todo 3
+
+GET /
+<main><h1>Todos</h1>
+<form><input name="title" placeholder="What needs doing?" aria-label="New todo" /><button>Add</button></form><ul>
+<li class="done"><input type="checkbox" aria-label="Done" checked /><span>Water the plants</span><button type="button" class="remove">Remove</button></li>
+<li class="open"><input type="checkbox" aria-label="Done" /><span>Read &lt;Solid> &amp; JSX</span><button type="button" class="remove">Remove</button></li>
+<li class="open"><input type="checkbox" aria-label="Done" /><span>Sleep</span><button type="button" class="remove">Remove</button></li>
+</ul>
+<footer><span class="left">2 left</span><nav><a href="?show=all" aria-current="page">all</a><a href="?show=open">open</a><a href="?show=done">done</a></nav></footer>
+</main>
+
+GET /?show=done
+<main><h1>Todos</h1>
+<form><input name="title" placeholder="What needs doing?" aria-label="New todo" /><button>Add</button></form><ul>
+<li class="done"><input type="checkbox" aria-label="Done" checked /><span>Water the plants</span><button type="button" class="remove">Remove</button></li>
+</ul>
+<footer><span class="left">2 left</span><nav><a href="?show=all">all</a><a href="?show=open">open</a><a href="?show=done" aria-current="page">done</a></nav></footer>
+</main>
+
+the browser gets /api.ts, /client.tsx, /todos.tsx and solid-js, @solidjs/web, @solidjs/signals, @solidjs/h
+outside: 404, a server file: 404

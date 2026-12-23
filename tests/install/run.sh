@@ -22,7 +22,7 @@ publish() {
   meta "$name" "$version" "$json" "$dir/$version.tgz"
 }
 meta() { # name version fields archive
-  local sum; sum=$(sha512sum "$4" | cut -d' ' -f1 | perl -ne 'print pack "H*", $_' | base64 -w0)
+  local sum; sum=$(sha512sum "$4" | cut -d' ' -f1 | perl -ne 'chomp; print pack "H*", $_' | base64 -w0)
   echo "\"$2\": { $3, \"dist\": { \"tarball\": \"REGISTRY/$1/$2.tgz\", \"integrity\": \"sha512-$sum\" } }" >> "$tmp/registry/$1/versions"
   echo "{ \"dist-tags\": { \"latest\": \"${latest:-$2}\", \"old\": \"1.0.0\" }, \"versions\": { $(paste -sd, "$tmp/registry/$1/versions") } }" > "$tmp/registry/$1/meta.json"
 }

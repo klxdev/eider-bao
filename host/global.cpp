@@ -434,6 +434,21 @@ JSC_DEFINE_HOST_FUNCTION(file, (JSGlobalObject* globalObject, CallFrame* callFra
     RELEASE_AND_RETURN(scope, JSValue::encode(bytesValue(globalObject, state().result)));
 }
 
+// __bao_transpile(settings, text): JavaScript, see core/resolve.ei
+JSC_DEFINE_HOST_FUNCTION(transpile, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    state().op.first = bytesOf(globalObject, callFrame->argument(0));
+    RETURN_IF_EXCEPTION(scope, { });
+    state().op.second = bytesOf(globalObject, callFrame->argument(1));
+    RETURN_IF_EXCEPTION(scope, { });
+    if (eider_transpile()) {
+        throwException(globalObject, scope, createSyntaxError(globalObject, fromUTF8(state().result)));
+        return { };
+    }
+    return JSValue::encode(jsString(globalObject->vm(), fromUTF8(state().result)));
+}
+
 // __bao_serve(id, host, port, dispatch): the real port. `dispatch(request, server, method,
 // target, headers, body)` runs for each request; there is one for all servers.
 JSC_DEFINE_HOST_FUNCTION(serve, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -717,6 +732,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_exit"_s, exitNow, 1);
     add("__bao_exit_code"_s, setExitCode, 1);
     add("__bao_at_exit"_s, atExit, 1);
+    add("__bao_transpile"_s, transpile, 2);
     add("__bao_serve"_s, serve, 4);
     add("__bao_respond"_s, respond, 4);
 }

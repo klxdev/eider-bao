@@ -68,6 +68,20 @@ pub fn load(file: List[u8]) -> i32 uses fs, ffi {
     }
 }
 
+/// `Bao.Transpiler`: `settings` is the kind of file ("tsx"), the module that JSX imports from,
+/// and a name for the text in errors, each ended by a NUL.
+pub fn transpile(settings: List[u8], text: List[u8]) -> i32 uses ffi {
+    let parts = bytes.split(settings, 0)
+    let mut options = typescript.options()
+    options.ts = bytes.starts_with(parts[0], sys.lit("ts"))
+    options.jsx = bytes.ends_with(parts[0], sys.lit("x"))
+    if parts[1].len() > 0 { options.source = parts[1] }
+    match typescript.compile(text, options) {
+        Ok(js) => done(0, js)
+        Err(e) => done(2, place(parts[2], text, e))
+    }
+}
+
 // The error, then file:line:column and the source line with a mark, as host/global.cpp
 // writes it for the errors the engine finds.
 fn place(file: List[u8], text: List[u8], e: typescript.Fail) -> List[u8] {
