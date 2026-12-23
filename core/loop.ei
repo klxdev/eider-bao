@@ -50,6 +50,7 @@ const TIMER_REF: i32 = 3 // id, number: 1 if the timer keeps the program alive
 const SERVE: i32 = 4 // number: port
 const RESPOND: i32 = 5 // id, number: status, texts: content type and body
 const READ: i32 = 6 // id, text: path
+const IMMEDIATE: i32 = 7 // id
 
 const NEVER: i64 = 9223372036854775807
 
@@ -62,6 +63,7 @@ type Loop = {
     timers: Map[i64, Timer],
     due: btree.BTreeMap[(i64, i64), bool], // (when, id)
     keeping: i64, // how many timers keep the program alive
+    immediates: List[i64], // to fire before the loop waits again
     work: Map[i64, Task[()]], // operations in progress
     replies: Map[i64, chan.Channel[http.Response]], // requests that wait for an answer
     requests: i64, // the last request's id
@@ -131,6 +133,8 @@ impl Loop {
                     }
                     None => {}
                 }
+            } else if kind == IMMEDIATE {
+                self.immediates.push(id)
             } else if kind == READ {
                 let events = self.events
                 let path = text(0)
@@ -159,6 +163,16 @@ impl Loop {
         }
     }
 
+    /// Fires the immediates there are; one that sets another leaves it for the next round.
+    fn fire_immediates(inout self) uses io, fs, net, clock, threads, ffi {
+        let ids = self.immediates.take()
+        for id in ids {
+            unsafe { bao_fire(id) }
+            if failed() { return }
+            self.collect()
+        }
+    }
+
     fn handle(inout self, e: Event) uses io, ffi {
         match e {
             Request(c) => {
@@ -178,7 +192,7 @@ impl Loop {
     }
 
     fn alive(self) -> bool uses ffi {
-        self.keeping > 0 || self.work.len() > 0 || self.servers.len() > 0 || engine_pending()
+        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > 0 || self.servers.len() > 0 || engine_pending()
     }
 
     /// Lets the engine's other threads wake the loop. Started before the first wait, so a
@@ -207,22 +221,29 @@ impl Loop {
 /// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
 /// may still be waiting, and returning would wait for them.
 pub fn run() uses io, fs, net, clock, threads, ffi {
-    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, Map.new(), Map.new(), 0, List.new(), List.new())
+    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), 0, List.new(), List.new())
     while !failed() {
         l.collect()
         let now = time.mono_ns()
         let engine_at = unsafe { bao_engine(now) }
         l.fire(now)
         if failed() { break }
+        // One event per round, then the immediates, so that neither holds up the other.
+        let mut busy = false
         match l.events.try_recv() {
             chan.Value(e) => {
                 l.handle(e)
-                continue
+                busy = true
             }
             _ => {}
         }
-        // The engine's timers and the last turn may have queued more.
         l.collect()
+        if failed() { break }
+        if l.immediates.len() > 0 {
+            l.fire_immediates()
+            busy = true
+        }
+        if busy { continue }
         if engine_ready() { continue }
         if !l.alive() { break }
         l.watch()

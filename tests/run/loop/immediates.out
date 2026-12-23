@@ -1,0 +1,9 @@
+module
+microtask
+immediate 1
+its microtask
+immediate 2
+set by an immediate
+others got a turn: true
+refresh runs it again, unless cleared: 2
+an immediate keeps the program alive

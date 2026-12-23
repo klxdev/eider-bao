@@ -18,7 +18,7 @@ check "es modules" "$(cat "$root/tests/run/esm/expected.out")" "$("$bao" run "$r
 check "a path relative to the working directory" "$(cat "$root/tests/run/esm/expected.out")" \
   "$(cd "$root/tests/run/esm" && "$bao" main.mjs 2>&1)"
 
-for t in timers read engine; do
+for t in timers immediates read engine; do
   check "event loop: $t" "$(cat "$root/tests/run/loop/$t.out")" "$(timeout 30 "$bao" "$root/tests/run/loop/$t.mjs" 2>&1)"
 done
 
@@ -35,7 +35,27 @@ error() { # name source expected-first-line-fragment
 error "missing file" "import './nope.mjs';" "Cannot import \"./nope.mjs\""
 error "package import" "import 'react';" "package imports are not supported yet"
 error "uncaught error" "throw new Error('boom');" "error: Error: boom"
-error "syntax error" "const = 1;" "SyntaxError"
+error "syntax error" "let a;
+  a = = 1;" "case.mjs:2:7
+      a = = 1;
+          ^"
+printf 'let x = 1;\nlet é = 2, = 3;\n' > "$tmp/bad.mjs"
+error "syntax error in an import" "import './bad.mjs';" "/bad.mjs:2:12"
+printf '{"a" 1}' > "$tmp/bad.json"
+error "bad JSON module" "import x from './bad.json' with { type: 'json' };" "/bad.json"
+error "unhandled rejection" "Promise.reject(new Error('nobody')); setInterval(() => {}, 1);" "error: Error: nobody"
+error "unhandled rejection, later" "setTimeout(async () => { throw new Error('nobody'); }, 5); setInterval(() => {}, 1);" "error: Error: nobody"
+error "unhandled rejection of a host call" "globalThis.__bao_read('/no/such/file'); setInterval(() => {}, 1);" "/no/such/file"
+error "uncaught error in a microtask" "queueMicrotask(() => { throw new Error('micro'); }); setInterval(() => {}, 1);" "error: Error: micro"
+error "uncaught error in an immediate" "setImmediate(() => { throw new Error('soon'); }); setInterval(() => {}, 1);" "error: Error: soon"
+error "cause" "throw new Error('outer', { cause: new TypeError('inner', { cause: 'text' }) });" "caused by: TypeError: inner"
+error "cause of a cause" "throw new Error('outer', { cause: new TypeError('inner', { cause: 'text' }) });" "caused by: text"
+error "aggregate" "await Promise.any([Promise.reject(new Error('one')), Promise.reject(new Error('two'))]);" "error: Error: two"
+error "circular cause" "const e = new Error('loop'); e.cause = e; throw e;" "an error printed above"
+error "a thrown value without text" "throw Object.create(null);" "cannot be converted to text"
+error "a thrown symbol" "throw Symbol('s');" "Symbol(s)"
+printf "%s\n" "const p = Promise.reject(new Error('x')); await null; p.catch(() => console.log('handled'));" > "$tmp/ok.mjs"
+check "a rejection handled in the same turn" handled "$(timeout 10 "$bao" "$tmp/ok.mjs" 2>&1)"
 error "never settles" "await new Promise(() => {});" "nothing will settle"
 error "never settles, after a timer" "setTimeout(() => {}, 5); await new Promise(() => {});" "nothing will settle"
 error "rejects after a wait" "setInterval(() => {}, 1); await new Promise((_, no) => setTimeout(() => no(new Error('late')), 5));" "error: Error: late"

@@ -43,10 +43,17 @@ void finish(int code)
     _exit(code);
 }
 
-// A rejected module ends the program, whatever else is pending.
-static void checkEntry()
+// After a turn. A rejected module ends the program, whatever else is pending, and so does a
+// rejection that nothing handled before the microtasks ran out.
+static void checkRejections()
 {
     State& s = state();
+    for (auto& rejection : std::exchange(s.rejected, { })) {
+        if (rejection->isHandled())
+            continue;
+        s.failed = true;
+        printError(global(), rejection->result());
+    }
     auto* promise = s.entry.get();
     if (!promise || promise->status() == JSPromise::Status::Pending)
         return;
@@ -75,7 +82,7 @@ template<typename Work> static void turn(const Work& work)
         return;
     }
     vm.drainMicrotasks();
-    checkEntry();
+    checkRejections();
 }
 
 void start(const char* file)
@@ -224,7 +231,7 @@ int64_t bao_engine(int64_t now)
     if (bao::engineWoken.exchange(false) || s.engineAt <= now) {
         RunLoop::cycle(); // its timers take the engine lock themselves
         JSLockHolder lock(*s.vm);
-        bao::checkEntry();
+        bao::checkRejections();
         s.engineAt = bao::nextEngineTimer(*s.vm, now);
     }
     return s.engineAt;

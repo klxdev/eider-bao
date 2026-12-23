@@ -17,12 +17,13 @@ $ bao run main.mjs
 - ES modules from files: relative and absolute imports, dynamic `import`, top-level `await`,
   JSON modules, `import.meta.url` and `import.meta.filename`.
 - `console.log`, `info`, `debug`, `warn`, `error`.
-- `setTimeout`, `setInterval` and their `clear` functions, with `ref()` and `unref()`.
+- `setTimeout`, `setInterval`, `setImmediate`, their `clear` functions, and `queueMicrotask`.
 - `Bao.serve({ port, fetch })`, listening on 127.0.0.1. `fetch` gets `{ method, url }`, where
   `url` is the request's path and query, and answers a `Response` of a string body, `status`
   and a `content-type` header, or a promise of one.
-- The program ends when no timer, operation or server is left, and with exit code 1 on an
-  uncaught error or a top-level `await` that nothing will settle.
+- The program ends when no timer, operation or server is left. It ends with exit code 1 on an
+  uncaught error, a rejection that nothing handles, or a top-level `await` that nothing will
+  settle. The report has the stack, or the place of a syntax error, and any `cause`.
 
 ## Layout
 

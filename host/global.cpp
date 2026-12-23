@@ -5,12 +5,16 @@
 #include <JavaScriptCore/CallFrame.h>
 #include <JavaScriptCore/Completion.h>
 #include <JavaScriptCore/Error.h>
+#include <JavaScriptCore/ErrorInstance.h>
 #include <JavaScriptCore/GlobalObjectMethodTable.h>
+#include <JavaScriptCore/JSArray.h>
 #include <JavaScriptCore/JSCInlines.h>
+#include <JavaScriptCore/JSONObject.h>
 #include <JavaScriptCore/JSPromise.h>
 #include <JavaScriptCore/JSSourceCode.h>
 #include <JavaScriptCore/JSString.h>
 #include <JavaScriptCore/ObjectConstructor.h>
+#include <JavaScriptCore/ParserError.h>
 #include <JavaScriptCore/SourceCode.h>
 #include <JavaScriptCore/TopExceptionScope.h>
 #include <wtf/FileSystem.h>
@@ -54,6 +58,7 @@ private:
     static JSPromise* importModule(JSGlobalObject*, JSModuleLoader*, JSString*, RefPtr<ScriptFetchParameters>, const SourceOrigin&, bool deferred);
     static Identifier resolve(JSGlobalObject*, JSModuleLoader*, JSValue, JSValue, RefPtr<ScriptFetcher>, bool useImportMap);
     static JSPromise* fetch(JSGlobalObject*, JSModuleLoader*, JSValue, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
+    static void trackRejection(JSGlobalObject*, JSPromise*, JSPromiseRejectionOperation);
     static void uncaughtException(JSGlobalObject*, Exception*);
     static JSObject* importMeta(JSGlobalObject*, JSModuleLoader*, JSValue, JSModuleRecord*, RefPtr<ScriptFetcher>);
 };
@@ -75,7 +80,7 @@ const GlobalObjectMethodTable* GlobalObject::methodTable()
         &fetch,
         &importMeta,
         nullptr, // moduleLoaderEvaluate
-        &promiseRejectionTracker,
+        &trackRejection,
         &uncaughtException,
         &currentScriptExecutionOwner,
         &scriptExecutionStatus,
@@ -153,6 +158,22 @@ Identifier GlobalObject::resolve(JSGlobalObject* globalObject, JSModuleLoader*, 
     return Identifier::fromString(vm, URL::fileURLWithFileSystemPath(String::fromUTF8(state().result.c_str())).string());
 }
 
+// What is wrong with a JSON text, or a null string.
+static String jsonError(JSGlobalObject* globalObject, const String& source)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject->vm());
+    JSONParseWithException(globalObject, source);
+    auto* exception = scope.exception();
+    if (!exception)
+        return { };
+    JSValue error = exception->value();
+    scope.clearException();
+    auto* instance = dynamicDowncast<ErrorInstance>(error);
+    String message = instance ? instance->sanitizedMessageString(globalObject) : String();
+    scope.clearException();
+    return message.isNull() ? "JSON Parse error"_str : message;
+}
+
 JSPromise* GlobalObject::fetch(JSGlobalObject* globalObject, JSModuleLoader*, JSValue key, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher>)
 {
     VM& vm = globalObject->vm();
@@ -172,6 +193,14 @@ JSPromise* GlobalObject::fetch(JSGlobalObject* globalObject, JSModuleLoader*, JS
     const std::string& bytes = state().result;
     String source = String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(bytes.data()), bytes.size() });
     bool json = parameters && parameters->type() == ScriptFetchParameters::Type::JSON;
+    if (json) {
+        // The engine's own error does not say which file.
+        String wrong = jsonError(globalObject, source);
+        if (!wrong.isNull()) {
+            promise->reject(vm, createSyntaxError(globalObject, makeString(wrong, " in "_s, String::fromUTF8(path.c_str()))));
+            return promise;
+        }
+    }
     auto code = makeSource(source, SourceOrigin { url }, SourceTaintedOrigin::Untainted, String::fromUTF8(path.c_str()), TextPosition(),
         json ? SourceProviderSourceType::JSON : SourceProviderSourceType::Module);
     auto* sourceCode = JSSourceCode::create(vm, WTF::move(code));
@@ -191,6 +220,13 @@ JSObject* GlobalObject::importMeta(JSGlobalObject* globalObject, JSModuleLoader*
     meta->putDirect(vm, Identifier::fromString(vm, "url"_s), key);
     meta->putDirect(vm, Identifier::fromString(vm, "filename"_s), jsString(vm, String::fromUTF8(pathOf(moduleKey).c_str())));
     return meta;
+}
+
+// A promise that gets a handler later in the turn is found handled when the turn ends.
+void GlobalObject::trackRejection(JSGlobalObject* globalObject, JSPromise* promise, JSPromiseRejectionOperation operation)
+{
+    if (operation == JSPromiseRejectionOperation::Reject)
+        state().rejected.emplace_back(globalObject->vm(), promise);
 }
 
 // From work the engine ran on its own run loop, such as a FinalizationRegistry callback.
@@ -256,6 +292,20 @@ JSC_DEFINE_HOST_FUNCTION(timerRef, (JSGlobalObject*, CallFrame* callFrame))
     return JSValue::encode(jsUndefined());
 }
 
+// __bao_immediate(id): runs `fire(id)` once the events that are ready now have had a chance
+JSC_DEFINE_HOST_FUNCTION(immediate, (JSGlobalObject*, CallFrame* callFrame))
+{
+    queue({ .kind = Op::Immediate, .id = callFrame->argument(0).asAnyInt() });
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_uncaught(value): ends the program at once
+JSC_DEFINE_HOST_FUNCTION(uncaught, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    printError(globalObject, callFrame->argument(0));
+    finish(1);
+}
+
 // __bao_read(path): a promise of the file's bytes
 JSC_DEFINE_HOST_FUNCTION(read, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -318,6 +368,8 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_timer"_s, timer, 2);
     add("__bao_timer_stop"_s, timerStop, 1);
     add("__bao_timer_ref"_s, timerRef, 2);
+    add("__bao_immediate"_s, immediate, 1);
+    add("__bao_uncaught"_s, uncaught, 1);
     add("__bao_read"_s, read, 1);
     add("__bao_serve"_s, serve, 2);
     add("__bao_respond"_s, respond, 4);
@@ -328,18 +380,98 @@ GlobalObject* createGlobalObject(VM& vm)
     return GlobalObject::create(vm, GlobalObject::createStructure(vm, jsNull()));
 }
 
-void printError(JSGlobalObject* globalObject, JSValue value)
+// Where a syntax error is, as file:line:column, and the source line with a mark under the
+// column. The error itself has no column, so the file is parsed again to find it.
+static std::string syntaxErrorPlace(JSGlobalObject* globalObject, const String& file, int line)
+{
+    std::string path = pathOf(file);
+    std::string place = path + ":" + std::to_string(line);
+    if (eider_load_module(path.c_str()))
+        return place;
+    const std::string& bytes = state().result;
+    String source = String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(bytes.data()), bytes.size() });
+    ParserError error;
+    checkModuleSyntax(globalObject, makeSource(source, SourceOrigin { }, SourceTaintedOrigin::Untainted), error);
+    const JSTextPosition& at = error.token().m_startPosition;
+    if (!error.isValid() || error.line() != line || at.line != line || at.column() < 0 || at.offset > static_cast<int>(source.length()))
+        return place;
+    unsigned end = at.lineStartOffset;
+    while (end < source.length() && source[end] != '\n' && source[end] != '\r')
+        end++;
+    String text = source.substring(at.lineStartOffset, end - at.lineStartOffset);
+    place += ":" + std::to_string(at.column() + 1);
+    if (text.length() > 200) // minified code
+        return place;
+    std::string mark;
+    for (int i = 0; i < at.column(); i++)
+        mark += text[i] == '\t' ? '\t' : ' ';
+    return place + "\n    " + utf8(text) + "\n    " + mark + "^";
+}
+
+static std::string describeError(JSGlobalObject* globalObject, JSValue value, Vector<JSObject*>& seen)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    std::string text = utf8(value.toWTFString(globalObject));
-    if (value.isObject()) {
-        JSValue stack = asObject(value)->get(globalObject, Identifier::fromString(vm, "stack"_s));
-        if (!scope.exception() && stack.isString())
-            text += "\n" + utf8(stack.toWTFString(globalObject));
+    std::string text = value.isSymbol() ? utf8(asSymbol(value)->tryGetDescriptiveString().value_or("Symbol()"_s)) : utf8(value.toWTFString(globalObject));
+    if (scope.exception()) {
+        scope.clearException();
+        text = "a value that cannot be converted to text";
     }
-    scope.clearException();
-    fprintf(stderr, "error: %s\n", text.c_str());
+    if (!value.isObject())
+        return text;
+
+    JSObject* object = asObject(value);
+    seen.append(object);
+    auto get = [&](ASCIILiteral name) -> JSValue {
+        JSValue v = object->get(globalObject, Identifier::fromString(vm, name));
+        if (scope.exception()) {
+            scope.clearException();
+            return jsUndefined();
+        }
+        return v;
+    };
+    if (JSValue stack = get("stack"_s); stack.isString()) {
+        std::string lines = utf8(asString(stack)->value(globalObject));
+        if (!lines.empty())
+            text += "\n" + lines;
+    } else if (object->inherits<ErrorInstance>()) {
+        JSValue file = get("sourceURL"_s), line = get("line"_s);
+        if (file.isString() && line.isInt32())
+            text += "\n" + syntaxErrorPlace(globalObject, asString(file)->value(globalObject), line.asInt32());
+    }
+
+    if (!object->inherits<ErrorInstance>())
+        return text;
+    auto nested = [&](const char* label, JSValue inner) {
+        std::string lines = inner.isObject() && seen.contains(asObject(inner)) ? "an error printed above" : describeError(globalObject, inner, seen);
+        text += std::string("\n  ") + label + ": ";
+        for (char c : lines) {
+            text += c;
+            if (c == '\n')
+                text += "  ";
+        }
+    };
+    if (seen.size() > 20) // a chain without end
+        return text;
+    if (JSValue errors = get("errors"_s); auto* array = dynamicDowncast<JSArray>(errors)) {
+        for (unsigned i = 0; i < array->length() && i < 20; i++) {
+            JSValue inner = array->getIndex(globalObject, i);
+            if (scope.exception()) {
+                scope.clearException();
+                break;
+            }
+            nested("error", inner);
+        }
+    }
+    if (JSValue cause = get("cause"_s); !cause.isUndefined())
+        nested("caused by", cause);
+    return text;
+}
+
+void printError(JSGlobalObject* globalObject, JSValue value)
+{
+    Vector<JSObject*> seen;
+    fprintf(stderr, "error: %s\n", describeError(globalObject, value, seen).c_str());
 }
 
 } // namespace bao

@@ -8,6 +8,7 @@
 #include <deque>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace bao {
 
@@ -23,6 +24,7 @@ struct Op {
         Serve = 4, // number: port
         Respond = 5, // id, number: status, first: content type, second: body
         Read = 6, // id, first: path
+        Immediate = 7, // id
     };
     Kind kind = None;
     int64_t id = 0;
@@ -42,6 +44,7 @@ struct State {
     Op op;                                 // the one the loop is looking at
     std::unordered_map<int64_t, JSC::Strong<JSC::JSPromise>> promises; // by operation id
     int64_t lastPromise = 0;
+    std::vector<JSC::Strong<JSC::JSPromise>> rejected; // in this turn, with no handler yet
     int64_t engineAt = INT64_MAX;          // when the engine's next timer is due
     bool failed = false;                   // an error ended the program
     std::string result;                    // bao_result: the last answer from Eider
@@ -49,7 +52,8 @@ struct State {
 
 State& state();
 GlobalObject* createGlobalObject(JSC::VM&);
-// Prints a thrown or rejected value, with its stack when it has one.
+// Prints a thrown or rejected value: its stack, or where it is for a syntax error, and the
+// errors it was caused by or holds.
 void printError(JSC::JSGlobalObject*, JSC::JSValue);
 
 // Lets the engine's run loop wake the event loop. Call once, before the VM exists.
