@@ -1,0 +1,997 @@
+// `bao install` and `bao add`: npm packages into node_modules.
+//
+// The tree is laid out as npm does it: a package goes as far up as it can without hiding another
+// version from something that needs it. bao.lock records the tree with the checksum of each
+// archive; while package.json asks for the same things, the next install follows it and asks
+// the registry nothing. Archives are kept in ~/.bao/cache under their checksum. Packages'
+// install scripts are not run.
+import core.sys
+import std.bytes
+import std.chan
+import std.encoding
+import std.env
+import std.fs
+import std.io as stdio
+import std.sort
+import std.time
+import compression
+import compression.gzip
+import crypto
+import http.pool
+import json
+import bao_core.fetch
+import bao_core.semver
+import bao_core.tar
+
+const NOWHERE: usize = 18446744073709551615
+
+type Need = { name: List[u8], range: List[u8], optional: bool }
+
+/// A package in the tree. Node 0 is the project itself.
+type Node = {
+    name: List[u8], // the directory's name; with an alias, not the package's own
+    package: List[u8],
+    version: List[u8],
+    url: List[u8],
+    integrity: List[u8],
+    parent: usize,
+    children: Map[List[u8], usize],
+    bins: List[(List[u8], List[u8])], // command, file
+    scripts: bool, // whether it has install scripts, which bao does not run
+    optional: bool,
+}
+
+/// `from` uses `name` and got `to`, so nothing that hides `to` may come between them.
+type Edge = { from: usize, name: List[u8], to: usize }
+
+type Todo = { node: usize, need: Need }
+
+type Tree = { nodes: List[Node], edges: List[Edge] }
+
+pub type Failure = List[u8]
+
+fn b(s: str) -> List[u8] { sys.lit(s) }
+
+fn say(parts: List[List[u8]]) -> List[u8] { bytes.join(parts, List.new()) }
+
+fn log(text: List[u8]) uses io { stdio.errln(text) }
+
+// ---- What a package asks for
+
+fn string_field(d: json.Doc, id: u32, key: str) -> Option[List[u8]] {
+    match json.field(d, id, key) {
+        Some(v) => json.as_str(d, v)
+        None => None
+    }
+}
+
+/// The keys and string values of an object.
+fn pairs(d: json.Doc, id: u32, key: str) -> List[(List[u8], List[u8])] {
+    let mut out: List[(List[u8], List[u8])] = List.new()
+    match json.field(d, id, key) {
+        Some(o) => {
+            if json.kind(d, o) == json.OBJECT {
+                for i in 0..json.len(d, o) {
+                    match json.as_str(d, json.val_at(d, o, i).unwrap()) {
+                        Some(v) => { out.push((json.as_str(d, json.key_at(d, o, i).unwrap()).unwrap(), v)) }
+                        None => {}
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+fn has(list: List[Need], name: List[u8]) -> bool {
+    for n in list {
+        if bytes.eq(n.name, name) { return true }
+    }
+    false
+}
+
+fn needs(d: json.Doc, id: u32, development: bool) -> List[Need] {
+    let mut out: List[Need] = List.new()
+    // An optional dependency is often listed as an ordinary one too.
+    for (name, range) in pairs(d, id, "optionalDependencies") { out.push(Need(name, range, true)) }
+    for (name, range) in pairs(d, id, "dependencies") {
+        if !has(out, name) { out.push(Need(name, range, false)) }
+    }
+    if development {
+        for (name, range) in pairs(d, id, "devDependencies") {
+            if !has(out, name) { out.push(Need(name, range, false)) }
+        }
+    }
+    out
+}
+
+fn peers(d: json.Doc, id: u32) -> List[Need] {
+    let mut out: List[Need] = List.new()
+    for (name, range) in pairs(d, id, "peerDependencies") {
+        let mut optional = false
+        match json.field(d, id, "peerDependenciesMeta") {
+            Some(meta) => {
+                match json.get(d, meta, name) {
+                    Some(m) => {
+                        match json.field(d, m, "optional") {
+                            Some(v) => { optional = json.as_bool(d, v).unwrap_or(false) }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        if !optional { out.push(Need(name, range, false)) }
+    }
+    out
+}
+
+/// Names become directories, so they must not lead anywhere else.
+fn valid_name(name: List[u8]) -> bool {
+    let parts = bytes.split(name, 47)
+    if parts.len() > 2 || (parts.len() == 2) != (name.len() > 0 && name[0] == 64) { return false }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let p = if i == 0 && parts.len() == 2 { bytes.slice(part, 1, part.len()) } else { part }
+        if p.len() == 0 || p[0] == 46 || bytes.eq(p, b("node_modules")) { return false }
+        for c in p {
+            if !bytes.is_ident(c) && c != 45 && c != 46 && c != 126 { return false }
+        }
+    }
+    true
+}
+
+/// Whether a list such as ["linux", "darwin"] or ["!win32"] lets `here` in.
+fn allows(d: json.Doc, id: u32, key: str, here: str) -> bool {
+    let list = match json.field(d, id, key) {
+        Some(l) => l
+        None => { return true }
+    }
+    if json.kind(d, list) != json.ARRAY || json.len(d, list) == 0 { return true }
+    let mut named = false
+    let mut positive = false
+    for i in 0..json.len(d, list) {
+        match json.as_str(d, json.at(d, list, i).unwrap()) {
+            Some(s) => {
+                if s.len() > 0 && s[0] == 33 {
+                    if bytes.eq(bytes.slice(s, 1, s.len()), b(here)) { return false }
+                } else {
+                    positive = true
+                    if bytes.eq(s, b(here)) || bytes.eq(s, b("any")) { named = true }
+                }
+            }
+            None => {}
+        }
+    }
+    named || !positive
+}
+
+// ---- The registry
+
+type Registry = { url: List[u8], client: pool.Client, known: Map[List[u8], Result[json.Doc, Failure]] }
+
+fn registry() -> List[u8] uses io, fs {
+    let mut url = env.get(b("NPM_CONFIG_REGISTRY")).unwrap_or(env.get(b("npm_config_registry")).unwrap_or(List.new()))
+    if url.len() == 0 {
+        let home = env.get(b("HOME")).unwrap_or(b("/"))
+        for file in List[b(".npmrc"), fs.join(home, b(".npmrc"))] {
+            if url.len() == 0 && fs.exists(file) {
+                for line in bytes.lines(fs.read(file).unwrap_or(List.new())) {
+                    match bytes.find_byte(line, 61, 0) {
+                        Some(eq) => {
+                            if bytes.eq(bytes.trim(bytes.slice(line, 0, eq)), b("registry")) { url = bytes.trim(bytes.slice(line, eq + 1, line.len())) }
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    if url.len() == 0 { url = b("https://registry.npmjs.org") }
+    while url.len() > 0 && url[url.len() - 1] == 47 { url = bytes.slice(url, 0, url.len() - 1) }
+    url
+}
+
+fn get(client: pool.Client, url: List[u8], accept: str) -> Result[List[u8], Failure] uses net, io, clock, threads {
+    let mut wait: i64 = 200
+    let mut problem: List[u8] = List.new()
+    for attempt in 0..3 {
+        if attempt > 0 {
+            time.sleep_ms(wait)
+            wait *= 4
+        }
+        match client.send(pool.call("GET", url).with_header("Accept", b(accept)).with_header("User-Agent", b("bao"))) {
+            Ok(r) => {
+                if r.status == 200 { return Ok(r.body) }
+                problem = "the registry answered {r.status}".bytes()
+                if r.status < 500 && r.status != 429 { return Err(if r.status == 404 { b("not found in the registry") } else { problem }) }
+            }
+            Err(e) => { problem = e.bytes() }
+        }
+    }
+    Err(problem)
+}
+
+/// Runs `f` on each item in tasks, at most 24 at once, and answers in the order of the items.
+fn all[A, B](items: List[A], f: fn(A) -> B) -> List[B] uses io, clock, threads {
+    let slots: chan.Channel[bool] = chan.bounded(24)
+    let mut tasks: List[Task[B]] = List.new()
+    for item in items {
+        let sent = slots.send(true, time.never())
+        tasks.push(spawn(|| -> B {
+            let result = f(item)
+            let free = slots.recv(time.never())
+            result
+        }))
+    }
+    let mut out: List[B] = List.new()
+    for t in tasks { out.push(t.join()) }
+    out
+}
+
+/// What to look for in the registry: the package's own name and a range or tag.
+fn target(need: Need) -> Result[(List[u8], List[u8]), Failure] {
+    let mut name = need.name.copy()
+    let mut range = need.range.copy()
+    if bytes.starts_with(range, b("npm:")) {
+        let alias = bytes.slice(range, 4, range.len())
+        match bytes.rfind_byte(alias, 64) {
+            Some(i) => {
+                name = if i == 0 { alias } else { bytes.slice(alias, 0, i) }
+                range = if i == 0 { b("*") } else { bytes.slice(alias, i + 1, alias.len()) }
+            }
+            None => {
+                name = alias
+                range = b("*")
+            }
+        }
+    }
+    if !valid_name(name) || !valid_name(need.name) { return Err(say(List[need.name, b(" is not a package name")])) }
+    if bytes.find_byte(range, 58, 0).is_some() || bytes.find_byte(range, 47, 0).is_some() {
+        return Err(say(List[need.name, b("@"), range, b(": only packages from a registry can be installed yet")]))
+    }
+    Ok((name, range))
+}
+
+impl Registry {
+    /// Asks for all the packages that are needed next, at once.
+    fn learn(inout self, todo: List[Todo]) uses net, io, clock, threads {
+        let mut names: List[List[u8]] = List.new()
+        let mut asked: Map[List[u8], bool] = Map.new()
+        for t in todo {
+            match target(t.need) {
+                Ok((name, _)) => {
+                    if self.known.get(name).is_none() && asked.get(name).is_none() {
+                        asked.insert(name, true)
+                        names.push(name)
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        let client = self.client
+        let base = self.url
+        let docs = all(names, |name: List[u8]| -> Result[json.Doc, Failure] {
+            let mut path: List[u8] = List.new()
+            for c in name {
+                if c == 47 { bytes.append(inout path, b("%2f")) } else { path.push(c) }
+            }
+            match json.parse(get(client, say(List[base, b("/"), path]), "application/vnd.npm.install-v1+json")?) {
+                Ok(d) => Ok(d)
+                Err(e) => Err(say(List[b("the registry's answer is not valid: "), json.error_text(e)]))
+            }
+        })
+        for i in 0..names.len() { self.known.insert(names[i], docs[i]) }
+    }
+
+    /// The version to use: the one that `latest` names if it fits, else the newest that fits,
+    /// and one that is not deprecated if there is any. `locked` is preferred to all.
+    fn pick(self, need: Need, locked: Option[List[u8]]) -> Result[(json.Doc, u32, List[u8]), Failure] {
+        let (name, range) = target(need)?
+        let d = match self.known.get(name) {
+            Some(Ok(d)) => d
+            Some(Err(e)) => { return Err(say(List[name, b(": "), e])) }
+            None => { return Err(say(List[name, b(": not asked for")])) }
+        }
+        let missing = say(List[name, b(": no version fits "), range])
+        let versions = match json.field(d, d.root, "versions") {
+            Some(v) => v
+            None => { return Err(missing) }
+        }
+        let tags = json.field(d, d.root, "dist-tags")
+        let tag = |t: List[u8]| -> Option[List[u8]] {
+            match tags {
+                Some(o) => {
+                    match json.get(d, o, t) {
+                        Some(v) => json.as_str(d, v)
+                        None => None
+                    }
+                }
+                None => None
+            }
+        }
+        let wanted = match semver.range(range) {
+            Some(r) => r
+            None => {
+                match tag(range) {
+                    Some(version) => {
+                        match json.get(d, versions, version) {
+                            Some(v) => { return Ok((d, v, version)) }
+                            None => { return Err(missing) }
+                        }
+                    }
+                    None => { return Err(missing) }
+                }
+            }
+        }
+        let fits = |text: List[u8]| -> bool {
+            match semver.parse(text) {
+                Some(v) => semver.satisfies(v, wanted)
+                None => false
+            }
+        }
+        for first in List[locked, tag(b("latest"))] {
+            match first {
+                Some(version) => {
+                    match json.get(d, versions, version) {
+                        Some(v) => { if fits(version) { return Ok((d, v, version)) } }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        let mut best: Option[(semver.Version, bool, u32, List[u8])] = None
+        for i in 0..json.len(d, versions) {
+            let text = json.as_str(d, json.key_at(d, versions, i).unwrap()).unwrap()
+            match semver.parse(text) {
+                Some(v) => {
+                    if semver.satisfies(v, wanted) {
+                        let at = json.val_at(d, versions, i).unwrap()
+                        let good = json.field(d, at, "deprecated").is_none()
+                        let better = match best {
+                            Some(old) => if good != old.1 { good } else { semver.compare(v, old.0) > 0 }
+                            None => true
+                        }
+                        if better { best = Some((v, good, at, text)) }
+                    }
+                }
+                None => {}
+            }
+        }
+        match best {
+            Some(found) => Ok((d, found.2, found.3))
+            None => Err(missing)
+        }
+    }
+}
+
+// ---- The tree
+
+fn project() -> Node { Node(List.new(), List.new(), List.new(), List.new(), List.new(), NOWHERE, Map.new(), List.new(), false, false) }
+
+/// The commands a package gives, from its `bin`.
+fn bins_of(d: json.Doc, id: u32, package: List[u8]) -> List[(List[u8], List[u8])] {
+    let own = match bytes.find_byte(package, 47, 0) {
+        Some(i) => bytes.slice(package, i + 1, package.len())
+        None => package
+    }
+    let mut out: List[(List[u8], List[u8])] = List.new()
+    let all = match string_field(d, id, "bin") {
+        Some(file) => List[(own, file)]
+        None => pairs(d, id, "bin")
+    }
+    for (name, file) in all {
+        let mut good = name.len() > 0 && name[0] != 46 && bytes.find_byte(name, 47, 0).is_none() && bytes.find_byte(name, 0, 0).is_none()
+        for part in bytes.split(file, 47) {
+            if bytes.eq(part, b("..")) { good = false }
+        }
+        if good { out.push((name, file)) }
+    }
+    out
+}
+
+impl Tree {
+    /// What `import name` finds from a package: the nearest one on the way up.
+    fn find(self, from: usize, name: List[u8]) -> Option[usize] {
+        let mut at = from
+        while at != NOWHERE {
+            match self.nodes[at].children.get(name) {
+                Some(n) => { return Some(n) }
+                None => { at = self.nodes[at].parent }
+            }
+        }
+        None
+    }
+
+    fn is_inside(self, node: usize, above: usize) -> bool {
+        let mut at = node
+        while at != NOWHERE {
+            if at == above { return true }
+            at = self.nodes[at].parent
+        }
+        false
+    }
+
+    /// The highest place for `name` that `from` sees, where it hides no other from anybody.
+    fn place(self, from: usize, name: List[u8]) -> usize {
+        let mut best = from
+        let mut at = from
+        while at != NOWHERE {
+            if self.nodes[at].children.get(name).is_some() { return best }
+            let mut free = true
+            for e in self.edges {
+                if bytes.eq(e.name, name) && self.is_inside(e.from, at) && !self.is_inside(self.nodes[e.to].parent, at) { free = false }
+            }
+            if free { best = at }
+            at = self.nodes[at].parent
+        }
+        best
+    }
+
+    /// "node_modules/a/node_modules/b"
+    fn path(self, node: usize) -> List[u8] {
+        let mut out: List[u8] = List.new()
+        let mut at = node
+        while at != 0 {
+            let part = say(List[b("node_modules/"), self.nodes[at].name])
+            out = if out.len() == 0 { part } else { say(List[part, b("/"), out]) }
+            at = self.nodes[at].parent
+        }
+        out
+    }
+}
+
+/// Decides on every package. `locked` has the versions of the last time, by path and by name.
+fn resolve(root: List[Need], inout reg: Registry, locked: Map[List[u8], List[u8]]) -> Result[Tree, Failure] uses net, io, clock, threads {
+    let mut t = Tree(List[project()], List.new())
+    let mut todo: List[Todo] = List.new()
+    for need in root { todo.push(Todo(0, need)) }
+    let mut later: List[Todo] = List.new() // peers, once everything else has its place
+    while todo.len() > 0 || later.len() > 0 {
+        let peer = todo.len() == 0
+        let now = if peer { later.take() } else { todo.take() }
+        reg.learn(now)
+        for task in now {
+            let need = task.need
+            // A peer is shared with whoever uses the package.
+            let from = if peer { t.nodes[task.node].parent } else { task.node }
+            match t.find(from, need.name) {
+                Some(there) => {
+                    let fits = match (semver.parse(t.nodes[there].version), semver.range(target(need)?.1)) {
+                        (Some(v), Some(r)) => semver.satisfies(v, r) && bytes.eq(t.nodes[there].package, target(need)?.0)
+                        _ => false
+                    }
+                    if fits || peer {
+                        if !fits {
+                            log(say(List[b("warning: "), t.nodes[task.node].name, b(" wants "), need.name, b(" "), need.range, b(", but the project has "), t.nodes[there].version]))
+                        }
+                        t.edges.push(Edge(task.node, need.name, there))
+                        continue
+                    }
+                }
+                None => {}
+            }
+            let (d, id, version) = match reg.pick(need, locked.get(need.name)) {
+                Ok(p) => p
+                Err(e) => {
+                    if need.optional { continue }
+                    return Err(if from == 0 { e } else { say(List[e, b(" (for "), t.nodes[task.node].name, b(")")]) })
+                }
+            }
+            if !allows(d, id, "os", "linux") || !allows(d, id, "cpu", "x64") || !allows(d, id, "libc", "glibc") {
+                if need.optional { continue }
+                return Err(say(List[need.name, b(" does not run on Linux x64")]))
+            }
+            let dist = match json.field(d, id, "dist") {
+                Some(x) => x
+                None => { return Err(say(List[need.name, b(": the registry names no archive")])) }
+            }
+            let place = t.place(from, need.name)
+            let scripts = match json.field(d, id, "hasInstallScript") {
+                Some(v) => json.as_bool(d, v).unwrap_or(false)
+                None => false
+            }
+            let package = target(need)?.0
+            let node = t.nodes.len()
+            t.nodes.push(Node(need.name, package, version, string_field(d, dist, "tarball").unwrap_or(List.new()), string_field(d, dist, "integrity").unwrap_or(List.new()),
+                place, Map.new(), bins_of(d, id, package), scripts, need.optional))
+            t.nodes[place].children.insert(need.name, node)
+            t.edges.push(Edge(task.node, need.name, node))
+            for n in needs(d, id, false) { todo.push(Todo(node, n)) }
+            for n in peers(d, id) { later.push(Todo(node, n)) }
+        }
+    }
+    Ok(t)
+}
+
+// ---- bao.lock
+
+/// JSON with two spaces of indentation, as npm writes package.json.
+fn pretty(d: json.Doc, id: u32, indent: usize, inout out: List[u8]) {
+    let kind = json.kind(d, id)
+    if (kind != json.OBJECT && kind != json.ARRAY) || json.len(d, id) == 0 {
+        json.write_into(inout out, d, id)
+        return
+    }
+    let object = kind == json.OBJECT
+    out.push(if object { 123 } else { 91 })
+    for i in 0..json.len(d, id) {
+        if i > 0 { out.push(44) }
+        out.push(10)
+        for j in 0..indent + 1 { bytes.append(inout out, b("  ")) }
+        if object {
+            json.write_into(inout out, d, json.key_at(d, id, i).unwrap())
+            bytes.append(inout out, b(": "))
+        }
+        pretty(d, if object { json.val_at(d, id, i).unwrap() } else { json.at(d, id, i).unwrap() }, indent + 1, inout out)
+    }
+    out.push(10)
+    for j in 0..indent { bytes.append(inout out, b("  ")) }
+    out.push(if object { 125 } else { 93 })
+}
+
+fn put_object(inout d: json.Doc, list: List[(List[u8], List[u8])]) -> u32 {
+    let mut keys: List[List[u8]] = List.new()
+    let mut values: List[u32] = List.new()
+    for (k, v) in list {
+        keys.push(k)
+        values.push(json.new_string(inout d, v))
+    }
+    json.new_object(inout d, keys, values)
+}
+
+fn asked(root: List[Need]) -> List[(List[u8], List[u8])] {
+    let mut out: List[(List[u8], List[u8])] = List.new()
+    for n in root {
+        let range = if n.optional { say(List[n.range, b(" (optional)")]) } else { n.range }
+        out.push((n.name, range))
+    }
+    sorted(out)
+}
+
+fn sorted(list: List[(List[u8], List[u8])]) -> List[(List[u8], List[u8])] {
+    sort.sort_by_key(list, |x: (List[u8], List[u8])| -> List[u8] { x.0 })
+}
+
+fn write_lock(t: Tree, root: List[Need]) -> List[u8] {
+    let mut d = json.new_doc()
+    let mut keys: List[(List[u8], List[u8])] = List.new()
+    for i in 1..t.nodes.len() { keys.push((t.path(i), bytes.from_u64(i as u64))) }
+    let mut names: List[List[u8]] = List.new()
+    let mut values: List[u32] = List.new()
+    for (path, index) in sorted(keys) {
+        let n = t.nodes[bytes.parse_u64(index).unwrap() as usize]
+        let mut fields: List[List[u8]] = List.new()
+        let mut parts: List[u32] = List.new()
+        if !bytes.eq(n.name, n.package) {
+            fields.push(b("name"))
+            parts.push(json.new_string(inout d, n.package))
+        }
+        for (k, v) in List[(b("version"), n.version), (b("resolved"), n.url), (b("integrity"), n.integrity)] {
+            fields.push(k)
+            parts.push(json.new_string(inout d, v))
+        }
+        if n.bins.len() > 0 {
+            fields.push(b("bin"))
+            parts.push(put_object(inout d, n.bins))
+        }
+        if n.optional {
+            fields.push(b("optional"))
+            parts.push(json.new_bool(inout d, true))
+        }
+        if n.scripts {
+            fields.push(b("hasInstallScript"))
+            parts.push(json.new_bool(inout d, true))
+        }
+        names.push(path)
+        values.push(json.new_object(inout d, fields, parts))
+    }
+    let version = json.new_int(inout d, 1)
+    let dependencies = put_object(inout d, asked(root))
+    let packages = json.new_object(inout d, names, values)
+    let top = json.new_object(inout d, List[b("lockfileVersion"), b("dependencies"), b("packages")], List[version, dependencies, packages])
+    let mut out: List[u8] = List.new()
+    pretty(d, top, 0, inout out)
+    out.push(10)
+    out
+}
+
+/// The tree of a lock file.
+fn read_lock(d: json.Doc) -> Result[Tree, Failure] {
+    let bad = |what: List[u8]| -> Failure { say(List[b("bao.lock is not valid ("), what, b("): delete it to make a new one")]) }
+    match json.field(d, d.root, "lockfileVersion") {
+        Some(v) => { if json.as_int(d, v).unwrap_or(0) != 1 { return Err(b("bao.lock was written by another version of bao")) } }
+        None => { return Err(bad(b("no version"))) }
+    }
+    let mut t = Tree(List[project()], List.new())
+    let all = match json.field(d, d.root, "packages") {
+        Some(p) => p
+        None => { return Err(bad(b("no packages"))) }
+    }
+    let mut at: Map[List[u8], usize] = Map.new()
+    at.insert(List.new(), 0)
+    for i in 0..json.len(d, all) {
+        let path = json.as_str(d, json.key_at(d, all, i).unwrap()).unwrap()
+        let p = json.val_at(d, all, i).unwrap()
+        // The last "node_modules/" splits the path into its parent's and its name.
+        let marker = b("node_modules/")
+        let mut from: usize = NOWHERE
+        let mut next: usize = 0
+        while true {
+            match bytes.find(path, marker, next) {
+                Some(k) => {
+                    from = k
+                    next = k + 1
+                }
+                None => { break }
+            }
+        }
+        if from == NOWHERE { return Err(bad(path)) }
+        let name = bytes.slice(path, from + marker.len(), path.len())
+        // Sorted, a parent comes before its children.
+        let parent = match at.get(if from == 0 { List.new() } else { bytes.slice(path, 0, from - 1) }) {
+            Some(n) => n
+            None => { return Err(bad(path)) }
+        }
+        let version = string_field(d, p, "version").unwrap_or(List.new())
+        if !valid_name(name) || semver.parse(version).is_none() { return Err(bad(path)) }
+        let package = string_field(d, p, "name").unwrap_or(name)
+        let node = t.nodes.len()
+        t.nodes.push(Node(name, package, version, string_field(d, p, "resolved").unwrap_or(List.new()), string_field(d, p, "integrity").unwrap_or(List.new()),
+            parent, Map.new(), bins_of(d, p, package), json.field(d, p, "hasInstallScript").is_some(), json.field(d, p, "optional").is_some()))
+        t.nodes[parent].children.insert(name, node)
+        at.insert(path, node)
+    }
+    Ok(t)
+}
+
+fn read_json(file: List[u8]) -> Result[Option[json.Doc], Failure] uses fs {
+    if !fs.exists(file) { return Ok(None) }
+    match fs.read(file) {
+        Ok(text) => {
+            match json.parse(text) {
+                Ok(d) => Ok(Some(d))
+                Err(e) => Err(say(List[file, b(" is not valid: "), json.error_text(e)]))
+            }
+        }
+        Err(e) => Err(e.bytes())
+    }
+}
+
+fn same(d: json.Doc, root: List[Need]) -> bool {
+    let old = pairs(d, d.root, "dependencies")
+    let new = asked(root)
+    if old.len() != new.len() { return false }
+    for i in 0..old.len() {
+        if !bytes.eq(old[i].0, new[i].0) || !bytes.eq(old[i].1, new[i].1) { return false }
+    }
+    true
+}
+
+// ---- Archives
+
+/// The SHA-512 in an `integrity`, which may list several checksums.
+fn checksum(integrity: List[u8]) -> Option[List[u8]] {
+    for part in bytes.split(integrity, 32) {
+        if bytes.starts_with(part, b("sha512-")) {
+            match encoding.unbase64(bytes.slice(part, 7, part.len())) {
+                Ok(sum) => { return Some(sum) }
+                Err(_) => {}
+            }
+        }
+    }
+    None
+}
+
+fn sha512(data: List[u8]) -> Result[List[u8], Failure] {
+    match crypto.digest(crypto.Sha512, data) {
+        Ok(sum) => Ok(sum)
+        Err(_) => Err(b("cannot compute a checksum"))
+    }
+}
+
+/// The package's archive, from the cache or the registry, with its checksum tested.
+fn archive(client: pool.Client, cache: List[u8], n: Node) -> Result[(List[u8], List[u8]), Failure] uses net, io, fs, clock, threads {
+    let wanted = checksum(n.integrity)
+    match wanted {
+        Some(sum) => {
+            match fs.read(fs.join(cache, say(List[bytes.hex(sum), b(".tgz")]))) {
+                Ok(data) => { if bytes.eq(sha512(data)?, sum) { return Ok((data, n.integrity)) } }
+                Err(_) => {}
+            }
+        }
+        None => {}
+    }
+    let data = get(client, n.url, "*/*")?
+    let sum = sha512(data)?
+    match wanted {
+        Some(w) => { if !bytes.eq(sum, w) { return Err(b("the archive does not have the checksum that the registry gave")) } }
+        None => {}
+    }
+    // Written beside its place and moved there, so that another install never sees half of it.
+    // Without a cache the install works all the same.
+    let name = fs.join(cache, say(List[bytes.hex(sum), b(".tgz")]))
+    let part = say(List[name, b("."), bytes.from_i64(time.mono_ns())])
+    match fs.write(part, data) {
+        Ok(_) => { let moved = fs.rename(part, name) }
+        Err(_) => {}
+    }
+    Ok((data, say(List[b("sha512-"), encoding.base64(sum).bytes()])))
+}
+
+fn unpack(data: List[u8], dir: List[u8]) -> Result[(), Failure] uses fs {
+    let mut limits = compression.limits()
+    limits.max_output = 1073741824
+    let tar_bytes = match gzip.decompress_with(data, limits) {
+        Ok(t) => t
+        Err(_) => { return Err(b("the archive cannot be decompressed")) }
+    }
+    let files = match tar.files(tar_bytes) {
+        Ok(f) => f
+        Err(e) => { return Err(e.bytes()) }
+    }
+    let mut made: Map[List[u8], bool] = Map.new()
+    for f in files {
+        let to = fs.join(dir, f.path)
+        let above = fs.dirname(to)
+        if made.get(above).is_none() {
+            done(fs.mkdir_all(above))?
+            made.insert(above, true)
+        }
+        done(fs.write_mode(to, f.data, if f.executable { 493 } else { 420 }))?
+    }
+    Ok(())
+}
+
+fn done(r: Result[bool, String]) -> Result[(), Failure] {
+    match r {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.bytes())
+    }
+}
+
+// ---- node_modules
+
+/// Links in node_modules/.bin to the commands of the packages at one level.
+fn link_bins(t: Tree, above: usize) -> Result[(), Failure] uses fs {
+    let modules = fs.join(if above == 0 { b(".") } else { t.path(above) }, b("node_modules"))
+    let bin = fs.join(modules, b(".bin"))
+    done(fs.remove_all(bin))?
+    let mut made = false
+    for n in t.nodes[above].children.values() {
+        let node = t.nodes[n]
+        for (command, file) in node.bins {
+            let real = fs.normalize(fs.join(fs.join(modules, node.name), file))
+            if fs.exists(real) && !fs.is_dir(real) {
+                if !made { done(fs.mkdir_all(bin))? }
+                made = true
+                let to = fs.join(bin, command)
+                done(fs.remove_all(to))?
+                done(fs.symlink(fs.normalize(fs.join(fs.join(b(".."), node.name), file)), to))?
+                done(fs.chmod(real, 493))?
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Makes node_modules what the tree says. `.bao` in it records what is there, so that only
+/// what changed is replaced. Answers how many packages were written.
+fn write_modules(inout t: Tree, client: pool.Client) -> Result[usize, Failure] uses net, io, fs, clock, threads {
+    let record = b("node_modules/.bao")
+    let mut there: Map[List[u8], List[u8]] = Map.new()
+    for line in bytes.lines(fs.read(record).unwrap_or(List.new())) {
+        let parts = bytes.split(line, 9)
+        if parts.len() == 2 { there.insert(parts[0], parts[1]) }
+    }
+    let mut fresh: List[usize] = List.new()
+    let mut wanted: Map[List[u8], bool] = Map.new()
+    let mut is_new: Map[usize, bool] = Map.new()
+    // Parents come before their children in the list.
+    for i in 1..t.nodes.len() {
+        let path = t.path(i)
+        wanted.insert(path, true)
+        let kept = match there.get(path) {
+            Some(old) => bytes.eq(old, t.nodes[i].integrity) && t.nodes[i].integrity.len() > 0 && fs.exists(fs.join(path, b("package.json")))
+            None => false
+        }
+        // Replacing a package takes away what is inside it.
+        if !kept || is_new.get(t.nodes[i].parent).is_some() {
+            is_new.insert(i, true)
+            fresh.push(i)
+        }
+    }
+    let home = env.get(b("BAO_CACHE")).unwrap_or(fs.join(env.get(b("HOME")).unwrap_or(b("/tmp")), b(".bao/cache")))
+    let made = fs.mkdir_all(home)
+    // Everything is fetched before anything is changed.
+    let nodes = t.nodes
+    let archives = all(fresh, |i: usize| -> Result[(List[u8], List[u8]), Failure] { archive(client, home, nodes[i]) })
+    for k in 0..fresh.len() {
+        let i = fresh[k]
+        match archives[k] {
+            Ok(a) => { t.nodes[i].integrity = a.1 }
+            Err(e) => { return Err(say(List[t.nodes[i].name, b("@"), t.nodes[i].version, b(": "), e])) }
+        }
+    }
+    let gone = fs.remove_all(record) // until it is true again
+    for path in there.keys() {
+        if wanted.get(path).is_none() { done(fs.remove_all(path))? }
+    }
+    for i in fresh { done(fs.remove_all(t.path(i)))? }
+    let mut order: List[usize] = List.new()
+    for k in 0..fresh.len() { order.push(k) }
+    let tree = t
+    let unpacked = all(order, |k: usize| -> Result[(), Failure] { unpack(archives[k].unwrap_or((List.new(), List.new())).0, tree.path(fresh[k])) })
+    for k in 0..unpacked.len() {
+        match unpacked[k] {
+            Ok(_) => {}
+            Err(e) => { return Err(say(List[t.nodes[fresh[k]].name, b("@"), t.nodes[fresh[k]].version, b(": "), e])) }
+        }
+    }
+    let mut lines: List[u8] = List.new()
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].children.len() > 0 { link_bins(t, i)? }
+        if i > 0 { bytes.append(inout lines, say(List[t.path(i), b("\t"), t.nodes[i].integrity, b("\n")])) }
+    }
+    if t.nodes.len() > 1 { done(fs.write(record, lines))? }
+    Ok(fresh.len())
+}
+
+// ---- The commands
+
+/// Adds what `bao add` was given to package.json, which has `dev` or not.
+fn add_to(d: json.Doc, names: List[Need], dev: bool) -> List[u8] {
+    let mut doc = d.copy()
+    let section = if dev { "devDependencies" } else { "dependencies" }
+    let other = if dev { "dependencies" } else { "devDependencies" }
+    let mut list: List[(List[u8], List[u8])] = List.new()
+    for (name, range) in pairs(d, d.root, section) {
+        if !has(names, name) { list.push((name, range)) }
+    }
+    for n in names { list.push((n.name, n.range)) }
+    let mut keys: List[List[u8]] = List.new()
+    let mut values: List[u32] = List.new()
+    let new = put_object(inout doc, sorted(list))
+    let mut placed = false
+    for i in 0..json.len(d, d.root) {
+        let key = json.as_str(d, json.key_at(d, d.root, i).unwrap()).unwrap()
+        let mut value = json.val_at(d, d.root, i).unwrap()
+        if bytes.eq(key, b(section)) {
+            value = new
+            placed = true
+        } else if bytes.eq(key, b(other)) {
+            let mut rest: List[(List[u8], List[u8])] = List.new()
+            for (name, range) in pairs(d, d.root, other) {
+                if !has(names, name) { rest.push((name, range)) }
+            }
+            value = put_object(inout doc, rest)
+        }
+        keys.push(key)
+        values.push(value)
+    }
+    if !placed {
+        keys.push(b(section))
+        values.push(new)
+    }
+    let top = json.new_object(inout doc, keys, values)
+    let mut out: List[u8] = List.new()
+    pretty(doc, top, 0, inout out)
+    out.push(10)
+    out
+}
+
+/// "name", "name@range" or "@scope/name@range"; without a range, an empty one.
+fn split_name(text: List[u8]) -> Need {
+    match bytes.rfind_byte(text, 64) {
+        Some(i) => if i > 0 { Need(bytes.slice(text, 0, i), bytes.slice(text, i + 1, text.len()), false) } else { Need(text, List.new(), false) }
+        None => Need(text, List.new(), false)
+    }
+}
+
+fn install(arguments: List[List[u8]], client: pool.Client) -> Result[(), Failure] uses net, io, fs, clock, threads {
+    let start = time.mono_ns()
+    let mut names: List[Need] = List.new()
+    let mut dev = false
+    let mut frozen = false
+    for a in arguments {
+        if bytes.eq(a, b("-d")) || bytes.eq(a, b("-D")) || bytes.eq(a, b("--dev")) {
+            dev = true
+        } else if bytes.eq(a, b("--frozen-lockfile")) {
+            frozen = true
+        } else if a.len() > 0 && a[0] == 45 {
+            return Err(say(List[b("there is no option "), a]))
+        } else {
+            names.push(split_name(a))
+        }
+    }
+    let mut manifest = read_json(b("package.json"))?
+    if manifest.is_none() {
+        if names.len() == 0 { return Err(b("there is no package.json here")) }
+        manifest = Some(json.parse(b(r"{}")).unwrap_or(json.new_doc()))
+    }
+    let mut d = manifest.unwrap()
+    if json.kind(d, d.root) != json.OBJECT { return Err(b("package.json is not an object")) }
+    for ignored in List["workspaces", "overrides", "resolutions"] {
+        if json.field(d, d.root, ignored).is_some() { log(say(List[b("warning: bao does not know "), b(ignored), b(" in package.json yet")])) }
+    }
+    let mut reg = Registry(registry(), client, Map.new())
+
+    let mut changed: Option[List[u8]] = None
+    if names.len() > 0 {
+        let mut ask: List[Todo] = List.new()
+        for n in names { ask.push(Todo(0, n)) }
+        reg.learn(ask)
+        let mut exact: List[Need] = List.new()
+        for n in names {
+            // Without a range: the newest version, and those compatible with it.
+            let tag = Need(n.name, if n.range.len() == 0 { b("latest") } else { n.range }, false)
+            let version = reg.pick(tag, None)?.2
+            exact.push(Need(n.name, if n.range.len() == 0 || (semver.range(n.range).is_none() && !bytes.starts_with(n.range, b("npm:"))) { say(List[b("^"), version]) } else { n.range }, false))
+        }
+        let text = add_to(d, exact, dev)
+        changed = Some(text)
+        d = json.parse(text).unwrap_or(d)
+    }
+
+    let root = needs(d, d.root, true)
+    let mut locked: Map[List[u8], List[u8]] = Map.new()
+    let lock = read_json(b("bao.lock"))?
+    let mut tree: Option[Tree] = None
+    match lock {
+        Some(l) => {
+            let old = read_lock(l)?
+            if same(l, root) {
+                tree = Some(old)
+            } else {
+                for n in old.nodes[0].children.values() { locked.insert(old.nodes[n].name, old.nodes[n].version) }
+            }
+        }
+        None => {}
+    }
+    let known = tree.is_some()
+    if !known && frozen { return Err(b("bao.lock does not match package.json")) }
+    let mut t = match tree {
+        Some(x) => x
+        None => resolve(root, inout reg, locked)?
+    }
+    let written = write_modules(inout t, reg.client)?
+    if !known { done(fs.write(b("bao.lock"), write_lock(t, root)))? }
+    match changed {
+        Some(text) => { done(fs.write(b("package.json"), text))? }
+        None => {}
+    }
+
+    if !known {
+        for (name, _) in asked(root) {
+            match t.nodes[0].children.get(name) {
+                Some(n) => { log(say(List[b("+ "), name, b(" "), t.nodes[n].version])) }
+                None => { log(say(List[b("- "), name, b(" (optional, not installed)")])) }
+            }
+        }
+    }
+    for n in t.nodes {
+        if n.scripts { log(say(List[b("note: the install script of "), n.name, b(" was not run")])) }
+    }
+    let ms = (time.mono_ns() - start) / 1000000
+    let count = t.nodes.len() - 1
+    let s = if count == 1 { "" } else { "s" }
+    log("{count} package{s}, {written} written, in {ms} ms".bytes())
+    Ok(())
+}
+
+/// Ends the process. It does not return, as letting go of the client waits for connections that
+/// the registry keeps open.
+pub fn run(arguments: List[List[u8]]) uses net, io, fs, clock, threads {
+    let client = fetch.client()
+    match install(arguments, client) {
+        Ok(_) => { env.exit(0) }
+        Err(e) => {
+            log(say(List[b("error: "), e]))
+            env.exit(1)
+        }
+    }
+}

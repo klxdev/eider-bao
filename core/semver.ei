@@ -1,0 +1,251 @@
+// Versions and ranges, as npm's `semver` reads them.
+import core.sys
+import std.bytes
+
+pub type Version = { major: u64, minor: u64, patch: u64, pre: List[List[u8]] }
+
+const LT: i32 = 1
+const LE: i32 = 2
+const EQ: i32 = 3
+const GE: i32 = 4
+const GT: i32 = 5
+
+type Bound = { op: i32, v: Version }
+
+/// Any of the lists; all of a list's bounds.
+pub type Range = { any: List[List[Bound]] }
+
+/// A version of which only the first `parts` numbers were written.
+type Partial = { v: Version, parts: i32 }
+
+fn at(major: u64, minor: u64, patch: u64) -> Version { Version(major, minor, patch, List.new()) }
+
+/// Before every prerelease of that version.
+fn before(major: u64, minor: u64, patch: u64) -> Version { Version(major, minor, patch, List["0".bytes()]) }
+
+fn number(s: List[u8]) -> Option[u64] {
+    if s.len() == 0 || s.len() > 15 || (s.len() > 1 && s[0] == 48) { return None }
+    bytes.parse_u64(s)
+}
+
+fn identifiers(s: List[u8], numbers: bool) -> Option[List[List[u8]]] {
+    let parts = bytes.split(s, 46)
+    for p in parts {
+        if p.len() == 0 { return None }
+        let mut digits = true
+        for b in p {
+            if !bytes.is_digit(b) {
+                digits = false
+                if !bytes.is_alpha(b) && b != 45 { return None }
+            }
+        }
+        if digits && numbers && p.len() > 1 && p[0] == 48 { return None }
+    }
+    Some(parts)
+}
+
+/// "1.2.3-pre+build", or with parts that are missing, "x" or "*".
+fn partial(text: List[u8]) -> Option[Partial] {
+    let mut s = text.copy()
+    while s.len() > 0 && (s[0] == 118 || s[0] == 61) { s = bytes.slice(s, 1, s.len()) }
+    match bytes.find_byte(s, 43, 0) {
+        Some(plus) => {
+            match identifiers(bytes.slice(s, plus + 1, s.len()), false) {
+                Some(_) => {}
+                None => { return None }
+            }
+            s = bytes.slice(s, 0, plus)
+        }
+        None => {}
+    }
+    let mut pre: List[List[u8]] = List.new()
+    match bytes.find_byte(s, 45, 0) {
+        Some(dash) => {
+            match identifiers(bytes.slice(s, dash + 1, s.len()), true) {
+                Some(ids) => { pre = ids }
+                None => { return None }
+            }
+            s = bytes.slice(s, 0, dash)
+        }
+        None => {}
+    }
+    let mut n: List[u64] = List[0, 0, 0]
+    let mut parts: i32 = 0
+    let mut wild = false
+    if s.len() > 0 {
+        let fields = bytes.split(s, 46)
+        if fields.len() > 3 { return None }
+        for f in fields {
+            if f.len() == 1 && (f[0] == 120 || f[0] == 88 || f[0] == 42) {
+                wild = true
+            } else {
+                match number(f) {
+                    Some(value) => {
+                        if wild { return None }
+                        n[parts as usize] = value
+                        parts += 1
+                    }
+                    None => { return None }
+                }
+            }
+        }
+    }
+    if parts < 3 { pre = List.new() }
+    Some(Partial(Version(n[0], n[1], n[2], pre), parts))
+}
+
+pub fn parse(text: List[u8]) -> Option[Version] {
+    match partial(bytes.trim(text)) {
+        Some(p) => if p.parts == 3 { Some(p.v) } else { None }
+        None => None
+    }
+}
+
+fn order(a: u64, b: u64) -> i32 { if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+pub fn compare(a: Version, b: Version) -> i32 {
+    if a.major != b.major { return order(a.major, b.major) }
+    if a.minor != b.minor { return order(a.minor, b.minor) }
+    if a.patch != b.patch { return order(a.patch, b.patch) }
+    // A version comes after its prereleases.
+    if a.pre.len() == 0 || b.pre.len() == 0 { return order(b.pre.len() as u64, a.pre.len() as u64) }
+    let mut i: usize = 0
+    while i < a.pre.len() && i < b.pre.len() {
+        let (x, y) = (a.pre[i], b.pre[i])
+        let c = match (bytes.parse_u64(x), bytes.parse_u64(y)) {
+            (Some(m), Some(n)) => order(m, n)
+            (Some(_), None) => -1
+            (None, Some(_)) => 1
+            _ => bytes.compare(x, y)
+        }
+        if c != 0 { return c }
+        i += 1
+    }
+    order(a.pre.len() as u64, b.pre.len() as u64)
+}
+
+/// The first version after everything the partial version covers.
+fn after(p: Partial) -> Version {
+    if p.parts == 1 { before(p.v.major + 1, 0, 0) } else { before(p.v.major, p.v.minor + 1, 0) }
+}
+
+fn is_operator(b: u8) -> bool { b == 60 || b == 61 || b == 62 || b == 94 || b == 126 }
+
+fn add(op: List[u8], p: Partial, inout out: List[Bound]) -> bool {
+    let v = p.v
+    if op.len() == 0 || bytes.eq(op, "=".bytes()) {
+        if p.parts == 3 {
+            out.push(Bound(EQ, v))
+        } else if p.parts > 0 {
+            out.push(Bound(GE, v))
+            out.push(Bound(LT, after(p)))
+        }
+    } else if op[0] == 94 {
+        if p.parts == 0 { return true }
+        out.push(Bound(GE, v))
+        out.push(Bound(LT, if v.major > 0 || p.parts == 1 {
+            before(v.major + 1, 0, 0)
+        } else if v.minor > 0 || p.parts == 2 {
+            before(0, v.minor + 1, 0)
+        } else {
+            before(0, 0, v.patch + 1)
+        }))
+    } else if op[0] == 126 {
+        if p.parts == 0 { return true }
+        out.push(Bound(GE, v))
+        out.push(Bound(LT, if p.parts == 1 { after(p) } else { before(v.major, v.minor + 1, 0) }))
+    } else if bytes.eq(op, ">=".bytes()) {
+        if p.parts > 0 { out.push(Bound(GE, v)) }
+    } else if bytes.eq(op, ">".bytes()) {
+        if p.parts == 3 {
+            out.push(Bound(GT, v))
+        } else if p.parts == 0 {
+            out.push(Bound(LT, before(0, 0, 0)))
+        } else {
+            let next = after(p)
+            out.push(Bound(GE, at(next.major, next.minor, 0)))
+        }
+    } else if bytes.eq(op, "<".bytes()) {
+        out.push(Bound(LT, if p.parts == 3 { v } else { before(v.major, v.minor, 0) }))
+    } else if bytes.eq(op, "<=".bytes()) {
+        if p.parts == 3 {
+            out.push(Bound(LE, v))
+        } else if p.parts > 0 {
+            out.push(Bound(LT, after(p)))
+        }
+    } else {
+        return false
+    }
+    true
+}
+
+/// The bounds in one alternative of a range.
+fn bounds(text: List[u8]) -> Option[List[Bound]] {
+    let mut out: List[Bound] = List.new()
+    match bytes.find(text, " - ".bytes(), 0) {
+        Some(i) => {
+            match (partial(bytes.trim(bytes.slice(text, 0, i))), partial(bytes.trim(bytes.slice(text, i + 3, text.len())))) {
+                (Some(low), Some(high)) => {
+                    let a = add(">=".bytes(), low, inout out)
+                    let b = add("<=".bytes(), high, inout out)
+                    return Some(out)
+                }
+                _ => { return None }
+            }
+        }
+        None => {}
+    }
+    let mut i: usize = 0
+    while i < text.len() {
+        if bytes.is_space(text[i]) {
+            i += 1
+            continue
+        }
+        let mut op: List[u8] = List.new()
+        while i < text.len() && (is_operator(text[i]) || bytes.is_space(text[i])) {
+            if !bytes.is_space(text[i]) { op.push(text[i]) }
+            i += 1
+        }
+        if i == text.len() { return None }
+        if bytes.eq(op, "~>".bytes()) { op = "~".bytes() }
+        let from = i
+        while i < text.len() && !bytes.is_space(text[i]) { i += 1 }
+        match partial(bytes.slice(text, from, i)) {
+            Some(p) => { if !add(op, p, inout out) { return None } }
+            None => { return None }
+        }
+    }
+    Some(out)
+}
+
+/// None if it is not a range, but perhaps a tag such as "latest".
+pub fn range(text: List[u8]) -> Option[Range] {
+    let mut any: List[List[Bound]] = List.new()
+    let mut from: usize = 0
+    while true {
+        let end = bytes.find(text, "||".bytes(), from).unwrap_or(text.len())
+        match bounds(bytes.trim(bytes.slice(text, from, end))) {
+            Some(all) => { any.push(all) }
+            None => { return None }
+        }
+        if end >= text.len() { return Some(Range(any)) }
+        from = end + 2
+    }
+    None
+}
+
+pub fn satisfies(v: Version, r: Range) -> bool {
+    for all in r.any {
+        let mut fits = true
+        // A prerelease fits only a range that names a prerelease of the same version.
+        let mut named = v.pre.len() == 0
+        for b in all {
+            let c = compare(v, b.v)
+            let holds = if b.op == LT { c < 0 } else if b.op == LE { c <= 0 } else if b.op == EQ { c == 0 } else if b.op == GE { c >= 0 } else { c > 0 }
+            if !holds { fits = false }
+            if b.v.pre.len() > 0 && b.v.major == v.major && b.v.minor == v.minor && b.v.patch == v.patch { named = true }
+        }
+        if fits && named { return true }
+    }
+    false
+}

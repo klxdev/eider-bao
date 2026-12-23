@@ -1,0 +1,18 @@
+// For tests/install: reads lines "version<TAB>range" and prints 1, 0 or "invalid" for each.
+import std.bytes
+import std.env
+import std.fs
+import bao_core.semver
+
+fn main() uses io, fs {
+    for line in bytes.lines(fs.read(env.args()[1]).unwrap()) {
+        let f = bytes.split(line, 9)
+        if f.len() == 2 {
+            match (semver.parse(f[0]), semver.range(f[1])) {
+                (Some(v), Some(r)) => { print(if semver.satisfies(v, r) { "1" } else { "0" }) }
+                (None, _) => { print("not a version") }
+                _ => { print("not a range") }
+            }
+        }
+    }
+}

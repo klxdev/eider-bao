@@ -25,6 +25,11 @@ git = "https://github.com/klxdev/eider-compression.git"
 version = "0.10.0"
 uses = ["io", "clock"]
 
+# packages' checksums; TLS uses it too
+[deps.crypto]
+toolchain = true
+uses = ["io"]
+
 [deps.json]
 git = "https://github.com/klxdev/eider-json.git"
 version = "0.10.0"

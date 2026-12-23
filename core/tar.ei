@@ -1,0 +1,108 @@
+// The files in a package's archive (a tar as npm makes them).
+import core.sys
+import std.bytes
+
+pub type File = { path: List[u8], data: List[u8], executable: bool }
+
+fn text_at(s: List[u8], from: usize, max: usize) -> List[u8] {
+    let mut end = from
+    while end < from + max && s[end] != 0 { end += 1 }
+    bytes.slice(s, from, end)
+}
+
+fn octal(s: List[u8], from: usize, max: usize) -> Option[usize] {
+    let mut n: usize = 0
+    for b in bytes.trim(text_at(s, from, max)) {
+        if b < 48 || b > 55 || n > 1099511627776 { return None }
+        n = n * 8 + (b - 48) as usize
+    }
+    Some(n)
+}
+
+/// A value of a pax header: lines of "<length> <key>=<value>\n".
+fn pax(data: List[u8], key: str) -> Option[List[u8]] {
+    let mut i: usize = 0
+    let mut found: Option[List[u8]] = None
+    while i < data.len() {
+        let space = match bytes.find_byte(data, 32, i) {
+            Some(n) => n
+            None => { return found }
+        }
+        let n = bytes.parse_u64(bytes.slice(data, i, space)).unwrap_or(0) as usize
+        if n <= space - i + 1 || i + n > data.len() { return found }
+        let line = bytes.slice(data, space + 1, i + n - 1)
+        match bytes.find_byte(line, 61, 0) {
+            Some(eq) => {
+                if bytes.eq(bytes.slice(line, 0, eq), key.bytes()) { found = Some(bytes.slice(line, eq + 1, line.len())) }
+            }
+            None => {}
+        }
+        i += n
+    }
+    found
+}
+
+/// The path without its first directory, which is "package" for most. None if it would leave
+/// the package's own directory.
+fn inside(path: List[u8]) -> Option[List[u8]] {
+    let mut parts: List[List[u8]] = List.new()
+    for p in bytes.split(path, 47) {
+        if bytes.eq(p, "..".bytes()) || bytes.find_byte(p, 0, 0).is_some() { return None }
+        if p.len() > 0 && !bytes.eq(p, ".".bytes()) { parts.push(p) }
+    }
+    if parts.len() < 2 { return None }
+    let mut rest: List[List[u8]] = List.new()
+    for i in 1..parts.len() { rest.push(parts[i]) }
+    Some(bytes.join(rest, "/".bytes()))
+}
+
+/// Only regular files: npm leaves links out too, and directories follow from the files.
+pub fn files(tar: List[u8]) -> Result[List[File], String] {
+    let mut out: List[File] = List.new()
+    let mut at: usize = 0
+    let mut long: Option[List[u8]] = None
+    let mut long_size: Option[usize] = None
+    while at + 512 <= tar.len() && tar[at] != 0 {
+        let written = match octal(tar, at + 124, 12) {
+            Some(n) => n
+            None => { return Err(String.from("an entry of the archive has a bad size")) }
+        }
+        let size = long_size.unwrap_or(written)
+        let kind = tar[at + 156]
+        let from = at + 512
+        if from + size > tar.len() { return Err(String.from("the archive is cut short")) }
+        if kind == 120 {
+            let data = bytes.slice(tar, from, from + size)
+            match pax(data, "path") {
+                Some(p) => { long = Some(p) }
+                None => {}
+            }
+            match pax(data, "size") {
+                Some(n) => { long_size = Some(bytes.parse_u64(n).unwrap_or(0) as usize) }
+                None => {}
+            }
+        } else if kind == 76 {
+            long = Some(text_at(tar, from, size))
+        } else {
+            if kind == 48 || kind == 0 || kind == 55 {
+                let name = text_at(tar, at, 100)
+                let prefix = if bytes.eq(bytes.slice(tar, at + 257, at + 262), "ustar".bytes()) { text_at(tar, at + 345, 155) } else { List.new() }
+                let path = match long {
+                    Some(p) => p
+                    None => if prefix.len() > 0 { bytes.join(List[prefix, name], "/".bytes()) } else { name }
+                }
+                match inside(path) {
+                    Some(p) => { out.push(File(p, bytes.slice(tar, from, from + size), (octal(tar, at + 100, 8).unwrap_or(0) & 73) != 0)) }
+                    None => { return Err("the archive has a file outside the package: {sys.to_string(path)}") }
+                }
+            }
+            if kind != 103 {
+                long = None
+                long_size = None
+            }
+        }
+        at = from + (size + 511) / 512 * 512
+    }
+    if out.len() == 0 { return Err(String.from("the archive has no files")) }
+    Ok(out)
+}

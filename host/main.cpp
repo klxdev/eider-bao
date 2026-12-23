@@ -1,4 +1,4 @@
-// `bao`: evaluate a JavaScript module, then hand the main thread to the event loop.
+// `bao`: install packages, or evaluate a JavaScript module, then hand the main thread to the event loop.
 #include "host.h"
 
 #include <JavaScriptCore/Completion.h>
@@ -44,8 +44,21 @@ int main(int argc, char** argv)
     if (argc > first && !strcmp(argv[first], "run"))
         first++;
     if (argc <= first) {
-        fprintf(stderr, "usage: bao [run] <file.ts|file.tsx|file.js> [arguments]\n");
+        fprintf(stderr, "usage: bao [run] <file.ts|file.tsx|file.js> [arguments]\n"
+            "       bao install [--frozen-lockfile]\n"
+            "       bao add [-d] <package>[@<version>]...\n");
         bao::finish(2);
+    }
+
+    std::string command = argc > 1 ? argv[1] : "";
+    if (command == "install" || command == "i" || command == "add") {
+        if (command == "add" && argc == 2) {
+            fprintf(stderr, "usage: bao add [-d] <package>[@<version>]...\n");
+            bao::finish(2);
+        }
+        for (int i = 2; i < argc; i++)
+            bao::state().op.first.append(argv[i]).push_back('\0');
+        eider_install(); // ends the process
     }
 
     WTF::initializeMainThread();

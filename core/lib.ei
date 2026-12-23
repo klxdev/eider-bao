@@ -1,6 +1,8 @@
 // What the C++ host calls.
 import core.sys
+import std.bytes
 import bao_core.files
+import bao_core.install as installer
 import bao_core.loop
 import bao_core.resolve
 import bao_core.serve
@@ -31,6 +33,14 @@ export fn listen(host: str, port: i32) -> i64 uses io, net, ffi {
             -1
         }
     }
+}
+
+/// `bao install`, `bao add`: the host has the arguments, each ended by a NUL. Ends the process.
+export fn install() uses io, fs, net, clock, threads, ffi {
+    let text = loop.text(0)
+    let mut arguments = bytes.split(text, 0)
+    let last = arguments.pop()
+    installer.run(arguments)
 }
 
 /// Does not return: the loop ends the process.
