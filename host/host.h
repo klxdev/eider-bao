@@ -21,10 +21,13 @@ struct Op {
         TimerStart = 1, // id, number: when, in nanoseconds on the monotonic clock
         TimerStop = 2, // id
         TimerRef = 3, // id, number: 1 if the timer keeps the program alive
-        Serve = 4, // number: port
-        Respond = 5, // id, number: status, first: content type, second: body
-        Read = 6, // id, first: path
+        Serve = 4, // id, number: what eider_listen answered
+        Respond = 5, // id, number: status, first: headers, second: body
+        File = 6, // id, number: which operation (core/files.ei), first: path, second: data
         Immediate = 7, // id
+        Fetch = 8, // id, first: head (core/fetch.ei), second: body
+        Abort = 9, // id of a fetch
+        Stop = 10, // id, number: server, first: "now" to leave its requests unanswered
     };
     Kind kind = None;
     int64_t id = 0;
@@ -37,16 +40,18 @@ struct State {
     JSC::VM* vm = nullptr;
     GlobalObject* global = nullptr;
     std::string file;                      // the program, as the user named it
+    std::vector<std::string> arguments;    // its command line
     JSC::Strong<JSC::JSPromise> entry;     // its module's promise, until that is fulfilled
     JSC::Strong<JSC::JSObject> fire;       // the prelude's function that runs a timer
-    JSC::Strong<JSC::JSObject> dispatch;   // and the one that answers a request
+    JSC::Strong<JSC::JSObject> dispatch;   // the one that answers a request
+    JSC::Strong<JSC::JSObject> atExit;     // and the one that runs when nothing is left to do
     std::deque<Op> ops;                    // queued by JavaScript, not yet collected
     Op op;                                 // the one the loop is looking at
     std::unordered_map<int64_t, JSC::Strong<JSC::JSPromise>> promises; // by operation id
-    int64_t lastPromise = 0;
     std::vector<JSC::Strong<JSC::JSPromise>> rejected; // in this turn, with no handler yet
     int64_t engineAt = INT64_MAX;          // when the engine's next timer is due
     bool failed = false;                   // an error ended the program
+    int exitCode = 0;                      // process.exitCode
     std::string result;                    // bao_result: the last answer from Eider
 };
 

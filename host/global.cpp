@@ -8,21 +8,32 @@
 #include <JavaScriptCore/ErrorInstance.h>
 #include <JavaScriptCore/GlobalObjectMethodTable.h>
 #include <JavaScriptCore/JSArray.h>
+#include <JavaScriptCore/JSArrayBuffer.h>
+#include <JavaScriptCore/JSArrayBufferView.h>
 #include <JavaScriptCore/JSCInlines.h>
+#include <JavaScriptCore/JSGenericTypedArrayViewInlines.h>
 #include <JavaScriptCore/JSONObject.h>
 #include <JavaScriptCore/JSPromise.h>
 #include <JavaScriptCore/JSSourceCode.h>
 #include <JavaScriptCore/JSString.h>
+#include <JavaScriptCore/JSTypedArrays.h>
 #include <JavaScriptCore/ObjectConstructor.h>
 #include <JavaScriptCore/ParserError.h>
 #include <JavaScriptCore/SourceCode.h>
 #include <JavaScriptCore/TopExceptionScope.h>
 #include <wtf/FileSystem.h>
+#include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/URL.h>
+#include <wtf/text/StringToIntegerConversion.h>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 #include "baocore.h"
+#include "prelude.h"
 
 using namespace JSC;
 
@@ -109,6 +120,16 @@ static std::string pathOf(const String& key)
     return utf8(url.protocolIsFile() ? url.fileSystemPath() : key);
 }
 
+// The source of a `node:` module that bao has, by its name without the prefix.
+static const char* builtinModule(const std::string& name)
+{
+    for (auto& module : kModules) {
+        if (name == module.name)
+            return module.source;
+    }
+    return nullptr;
+}
+
 JSPromise* GlobalObject::importModule(JSGlobalObject* globalObject, JSModuleLoader*, JSString* name, RefPtr<ScriptFetchParameters> parameters, const SourceOrigin& origin, bool deferred)
 {
     VM& vm = globalObject->vm();
@@ -147,6 +168,12 @@ Identifier GlobalObject::resolve(JSGlobalObject* globalObject, JSModuleLoader*, 
             referrer = pathOf(String(id.impl()));
     }
 
+    // As in Node, these come before a package of the same name, with the prefix or without.
+    bool node = specifier.starts_with("node:");
+    std::string builtin = node ? specifier.substr(5) : specifier;
+    if (builtinModule(builtin))
+        return Identifier::fromString(vm, String::fromUTF8(("node:" + builtin).c_str()));
+
     // The core takes C strings, so a NUL would cut the name short.
     bool nul = specifier.find('\0') != std::string::npos;
     if (nul || eider_resolve_module(specifier.c_str(), referrer.c_str())) {
@@ -184,6 +211,16 @@ JSPromise* GlobalObject::fetch(JSGlobalObject* globalObject, JSModuleLoader*, JS
     RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
     URL url({ }, moduleKey);
     std::string path = pathOf(moduleKey);
+    if (path.starts_with("node:")) {
+        const char* source = builtinModule(path.substr(5));
+        if (!source) // bao does not import by these names itself
+            source = "";
+        auto code = makeSource(String::fromUTF8(source), SourceOrigin { url }, SourceTaintedOrigin::Untainted, moduleKey, TextPosition(), SourceProviderSourceType::Module);
+        auto* sourceCode = JSSourceCode::create(vm, WTF::move(code));
+        scope.release();
+        promise->resolve(globalObject, vm, sourceCode);
+        return promise;
+    }
     if (int failed = eider_load_module(path.c_str())) {
         if (failed == 2) { // TypeScript that is not valid; the text says where
             promise->reject(vm, createSyntaxError(globalObject, String::fromUTF8(state().result.c_str())));
@@ -244,16 +281,57 @@ void GlobalObject::uncaughtException(JSGlobalObject* globalObject, Exception* ex
     printError(globalObject, exception->value());
 }
 
-// __bao_print(fd, text)
-JSC_DEFINE_HOST_FUNCTION(print, (JSGlobalObject* globalObject, CallFrame* callFrame))
+// The bytes of a string, an ArrayBuffer or a view of one; nothing for undefined.
+static std::string bytesOf(JSGlobalObject* globalObject, JSValue value)
+{
+    if (value.isUndefinedOrNull())
+        return { };
+    if (auto* view = dynamicDowncast<JSArrayBufferView>(value)) {
+        auto span = view->span();
+        return std::string(reinterpret_cast<const char*>(span.data()), span.size());
+    }
+    if (auto* buffer = dynamicDowncast<JSArrayBuffer>(value)) {
+        auto span = buffer->impl()->span();
+        return std::string(reinterpret_cast<const char*>(span.data()), span.size());
+    }
+    return utf8(value.toWTFString(globalObject));
+}
+
+static JSValue bytesValue(JSGlobalObject* globalObject, const std::string& bytes)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto buffer = ArrayBuffer::tryCreate(std::span { reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size() });
+    if (!buffer) {
+        throwOutOfMemoryError(globalObject, scope);
+        return { };
+    }
+    RELEASE_AND_RETURN(scope, JSUint8Array::create(globalObject, globalObject->typedArrayStructure(TypeUint8, false), WTF::move(buffer), 0, bytes.size()));
+}
+
+static JSValue textArray(JSGlobalObject* globalObject, const std::vector<String>& texts)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    MarkedArgumentBuffer values;
+    for (auto& text : texts)
+        values.append(jsString(vm, text));
+    RELEASE_AND_RETURN(scope, constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), values));
+}
+
+static String fromUTF8(const std::string& s)
+{
+    return String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(s.data()), s.size() });
+}
+
+// __bao_write(fd, text or bytes)
+JSC_DEFINE_HOST_FUNCTION(write, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     FILE* out = callFrame->argument(0).asNumber() == 2 ? stderr : stdout;
-    String text = callFrame->argument(1).toWTFString(globalObject);
+    std::string bytes = bytesOf(globalObject, callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
-    std::string bytes = utf8(text);
     fwrite(bytes.data(), 1, bytes.size(), out);
-    fputc('\n', out);
     return JSValue::encode(jsUndefined());
 }
 
@@ -314,51 +392,297 @@ JSC_DEFINE_HOST_FUNCTION(uncaught, (JSGlobalObject* globalObject, CallFrame* cal
     finish(1);
 }
 
-// __bao_read(path): a promise of the file's bytes
-JSC_DEFINE_HOST_FUNCTION(read, (JSGlobalObject* globalObject, CallFrame* callFrame))
+// __bao_op(id, kind, number, first, second): a promise of the operation's result, as bytes.
+// The ids are the caller's.
+JSC_DEFINE_HOST_FUNCTION(operation, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    String path = callFrame->argument(0).toWTFString(globalObject);
+    int64_t id = callFrame->argument(0).asAnyInt();
+    std::string first = bytesOf(globalObject, callFrame->argument(3));
+    RETURN_IF_EXCEPTION(scope, { });
+    std::string second = bytesOf(globalObject, callFrame->argument(4));
     RETURN_IF_EXCEPTION(scope, { });
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
-    int64_t id = ++state().lastPromise;
     state().promises.try_emplace(id, vm, promise);
-    queue({ .kind = Op::Read, .id = id, .first = utf8(path) });
+    queue({ .kind = static_cast<Op::Kind>(callFrame->argument(1).asInt32()), .id = id, .number = callFrame->argument(2).asAnyInt(),
+        .first = std::move(first), .second = std::move(second) });
     return JSValue::encode(promise);
 }
 
-// __bao_serve(port, dispatch): `dispatch(id, method, target)` runs for each request
+// __bao_abort(id): nobody waits for this operation any more
+JSC_DEFINE_HOST_FUNCTION(abort, (JSGlobalObject*, CallFrame* callFrame))
+{
+    int64_t id = callFrame->argument(0).asAnyInt();
+    if (state().promises.erase(id))
+        queue({ .kind = Op::Abort, .id = id });
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_file(operation, path, data): does it now, and answers its result as bytes
+JSC_DEFINE_HOST_FUNCTION(file, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    state().op.first = bytesOf(globalObject, callFrame->argument(1));
+    RETURN_IF_EXCEPTION(scope, { });
+    state().op.second = bytesOf(globalObject, callFrame->argument(2));
+    RETURN_IF_EXCEPTION(scope, { });
+    if (eider_file(callFrame->argument(0).asInt32())) {
+        throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
+        return { };
+    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(bytesValue(globalObject, state().result)));
+}
+
+// __bao_serve(id, host, port, dispatch): the real port. `dispatch(request, server, method,
+// target, headers, body)` runs for each request; there is one for all servers.
 JSC_DEFINE_HOST_FUNCTION(serve, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue port = callFrame->argument(0);
-    JSValue dispatch = callFrame->argument(1);
-    if (state().dispatch) {
-        throwTypeError(globalObject, scope, "Bao.serve: only one server is supported yet"_s);
+    std::string host = bytesOf(globalObject, callFrame->argument(1));
+    RETURN_IF_EXCEPTION(scope, { });
+    int64_t listening = eider_listen(host.c_str(), callFrame->argument(2).asInt32());
+    if (listening < 0) {
+        throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
         return { };
     }
-    if (!port.isInt32() || port.asInt32() < 0 || port.asInt32() > 65535 || !dispatch.isObject()) {
-        throwTypeError(globalObject, scope, "Bao.serve: port must be an integer from 0 to 65535 and fetch a function"_s);
-        return { };
-    }
-    state().dispatch.set(vm, asObject(dispatch));
-    queue({ .kind = Op::Serve, .number = port.asInt32() });
-    return JSValue::encode(jsUndefined());
+    state().dispatch.set(vm, asObject(callFrame->argument(3)));
+    queue({ .kind = Op::Serve, .id = callFrame->argument(0).asAnyInt(), .number = listening });
+    return JSValue::encode(jsNumber(listening % 65536));
 }
 
-// __bao_respond(id, status, contentType, body)
+// __bao_respond(request, status, headers, body): headers as name, NUL, value, NUL
 JSC_DEFINE_HOST_FUNCTION(respond, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    int status = callFrame->argument(1).toInt32(globalObject);
+    std::string headers = bytesOf(globalObject, callFrame->argument(2));
     RETURN_IF_EXCEPTION(scope, { });
-    String type = callFrame->argument(2).toWTFString(globalObject);
+    std::string body = bytesOf(globalObject, callFrame->argument(3));
     RETURN_IF_EXCEPTION(scope, { });
-    String body = callFrame->argument(3).toWTFString(globalObject);
+    queue({ .kind = Op::Respond, .id = callFrame->argument(0).asAnyInt(), .number = callFrame->argument(1).asInt32(),
+        .first = std::move(headers), .second = std::move(body) });
+    return JSValue::encode(jsUndefined());
+}
+
+// A URL's parts, in the order js/url.js has them.
+static JSValue urlParts(JSGlobalObject* globalObject, const URL& url)
+{
+    auto part = [](StringView s) { return s.isNull() ? emptyString() : s.toString(); };
+    bool web = url.protocolIsInHTTPFamily() || url.protocolIs("ws"_s) || url.protocolIs("wss"_s) || url.protocolIs("ftp"_s);
+    String origin = web ? url.protocolHostAndPort() : "null"_str;
+    if (url.protocolIs("blob"_s)) {
+        URL inner({ }, url.path().toString());
+        origin = inner.protocolIsInHTTPFamily() ? inner.protocolHostAndPort() : "null"_str;
+    }
+    StringView query = url.query(), fragment = url.fragmentIdentifier();
+    return textArray(globalObject, { url.string(), origin, makeString(url.protocol(), ':'), part(url.encodedUser()), part(url.encodedPassword()),
+        url.hostAndPort(), part(url.host()), url.port() ? String::number(*url.port()) : emptyString(), part(url.path()),
+        query.isEmpty() ? emptyString() : makeString('?', query), fragment.isEmpty() ? emptyString() : makeString('#', fragment) });
+}
+
+// __bao_url(text, base): the parts, or null if it is not a URL
+JSC_DEFINE_HOST_FUNCTION(parseURL, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    String text = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
-    queue({ .kind = Op::Respond, .id = callFrame->argument(0).asAnyInt(), .number = status, .first = utf8(type), .second = utf8(body) });
+    URL base;
+    if (!callFrame->argument(1).isUndefined()) {
+        String baseText = callFrame->argument(1).toWTFString(globalObject);
+        RETURN_IF_EXCEPTION(scope, { });
+        base = URL({ }, baseText);
+        if (!base.isValid())
+            return JSValue::encode(jsNull());
+    }
+    URL url(base, text);
+    if (!url.isValid())
+        return JSValue::encode(jsNull());
+    RELEASE_AND_RETURN(scope, JSValue::encode(urlParts(globalObject, url)));
+}
+
+// __bao_url_set(href, part, value): the parts after setting one, numbered as in urlParts. As
+// WebKit's URLDecomposition does it.
+JSC_DEFINE_HOST_FUNCTION(setURL, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    String href = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    String value = callFrame->argument(2).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    URL url({ }, href);
+    bool opaque = url.hasOpaquePath();
+    bool hasHost = !opaque && !url.protocolIsFile() && !url.host().isEmpty();
+    auto portOf = [&](StringView digits) -> std::optional<uint16_t> {
+        size_t end = 0;
+        while (end < digits.length() && isASCIIDigit(digits[end]))
+            end++;
+        auto port = parseInteger<uint16_t>(digits.left(end));
+        return port && isDefaultPortForProtocol(*port, url.protocol()) ? std::nullopt : port;
+    };
+    switch (callFrame->argument(1).asInt32()) {
+    case 2:
+        url.setProtocol(value);
+        break;
+    case 3:
+        if (hasHost)
+            url.setUser(value);
+        break;
+    case 4:
+        if (hasHost)
+            url.setPassword(value);
+        break;
+    case 5:
+    case 6: {
+        if (opaque)
+            break;
+        StringView host = value;
+        if (size_t end = host.find([](char16_t c) { return c == '/' || c == '?' || c == '#' || c == '\\'; }); end != notFound)
+            host = host.left(end);
+        size_t colon = host.startsWith('[') ? host.find(':', std::min<size_t>(host.find(']'), host.length())) : host.find(':');
+        if (!colon || (host.isEmpty() && !url.protocolIsFile() && url.hasSpecialScheme()))
+            break;
+        if (colon == notFound)
+            url.setHost(host);
+        else if (callFrame->argument(1).asInt32() == 5) {
+            url.setHost(host.left(colon));
+            if (colon + 1 < host.length() && isASCIIDigit(host[colon + 1]))
+                url.setPort(portOf(host.substring(colon + 1)));
+        }
+        break;
+    }
+    case 7:
+        if (hasHost && (value.isEmpty() || isASCIIDigit(value[0])))
+            url.setPort(portOf(value));
+        break;
+    case 8:
+        if (!opaque)
+            url.setPath(value.startsWith('/') || (url.hasSpecialScheme() && value.startsWith('\\')) ? value : makeString('/', value));
+        break;
+    case 9:
+        url.setQuery(value.isEmpty() ? StringView() : StringView(value));
+        break;
+    case 10:
+        if (value.startsWith('#'))
+            value = value.substring(1);
+        if (value.isEmpty())
+            url.removeFragmentIdentifier();
+        else
+            url.setFragmentIdentifier(value);
+        break;
+    }
+    if (!url.isValid())
+        url = URL({ }, href);
+    RELEASE_AND_RETURN(scope, JSValue::encode(urlParts(globalObject, url)));
+}
+
+// __bao_encode(text): its UTF-8
+JSC_DEFINE_HOST_FUNCTION(encode, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    std::string bytes = bytesOf(globalObject, callFrame->argument(0));
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, JSValue::encode(bytesValue(globalObject, bytes)));
+}
+
+// __bao_decode(bytes, fatal): the text of UTF-8 bytes; null if `fatal` and they are not valid
+JSC_DEFINE_HOST_FUNCTION(decode, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    if (!view)
+        return JSValue::encode(jsNull());
+    auto bytes = view->span();
+    std::span text { reinterpret_cast<const char8_t*>(bytes.data()), bytes.size() };
+    String result = callFrame->argument(1).isTrue() ? String::fromUTF8(text) : String::fromUTF8ReplacingInvalidSequences(text);
+    if (result.isNull() && !text.empty())
+        return JSValue::encode(jsNull());
+    return JSValue::encode(jsString(globalObject->vm(), result.isNull() ? emptyString() : result));
+}
+
+// __bao_random(view): fills it from the system's source
+JSC_DEFINE_HOST_FUNCTION(randomBytes, (JSGlobalObject*, CallFrame* callFrame))
+{
+    if (auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0)))
+        cryptographicallyRandomValues(std::span { static_cast<uint8_t*>(view->vector()), view->byteLength() });
+    return callFrame->argument(0).isUndefined() ? JSValue::encode(jsUndefined()) : JSValue::encode(callFrame->argument(0));
+}
+
+// __bao_now(): milliseconds on the monotonic clock
+JSC_DEFINE_HOST_FUNCTION(now, (JSGlobalObject*, CallFrame*))
+{
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return JSValue::encode(jsNumber(t.tv_sec * 1e3 + t.tv_nsec / 1e6));
+}
+
+// __bao_arguments(): [this executable, the program's file, its arguments...]
+JSC_DEFINE_HOST_FUNCTION(arguments, (JSGlobalObject* globalObject, CallFrame*))
+{
+    std::vector<String> texts;
+    char path[4096];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path);
+    texts.push_back(n > 0 ? fromUTF8(std::string(path, n)) : "bao"_str);
+    std::string file = state().file;
+    if (!file.starts_with('/') && getcwd(path, sizeof path))
+        file = std::string(path) + "/" + file;
+    texts.push_back(fromUTF8(std::filesystem::path(file).lexically_normal().string()));
+    for (auto& argument : state().arguments)
+        texts.push_back(fromUTF8(argument));
+    return JSValue::encode(textArray(globalObject, texts));
+}
+
+// __bao_env(): "NAME=value" for each variable
+JSC_DEFINE_HOST_FUNCTION(environment, (JSGlobalObject* globalObject, CallFrame*))
+{
+    std::vector<String> texts;
+    for (char** entry = environ; *entry; entry++)
+        texts.push_back(fromUTF8(*entry));
+    return JSValue::encode(textArray(globalObject, texts));
+}
+
+// __bao_system(name): facts about the process that have no better place
+JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String name = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    char path[4096];
+    if (name == "cwd"_s)
+        return JSValue::encode(jsString(vm, fromUTF8(getcwd(path, sizeof path) ? path : "/")));
+    if (name == "pid"_s)
+        return JSValue::encode(jsNumber(getpid()));
+    if (name == "tty1"_s || name == "tty2"_s)
+        return JSValue::encode(jsBoolean(isatty(name == "tty1"_s ? 1 : 2)));
+    if (name == "columns"_s) {
+        winsize size;
+        return JSValue::encode(!ioctl(1, TIOCGWINSZ, &size) && size.ws_col ? jsNumber(size.ws_col) : jsUndefined());
+    }
+    if (name == "rss"_s) {
+        rusage usage;
+        getrusage(RUSAGE_SELF, &usage);
+        return JSValue::encode(jsNumber(usage.ru_maxrss * 1024.0));
+    }
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_exit(code)
+JSC_DEFINE_HOST_FUNCTION(exitNow, (JSGlobalObject*, CallFrame* callFrame))
+{
+    finish(callFrame->argument(0).asInt32());
+}
+
+// __bao_exit_code(code): what to end with when nothing is left to do
+JSC_DEFINE_HOST_FUNCTION(setExitCode, (JSGlobalObject*, CallFrame* callFrame))
+{
+    state().exitCode = callFrame->argument(0).asInt32();
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_at_exit(run): `run()` runs when nothing is left to do
+JSC_DEFINE_HOST_FUNCTION(atExit, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    state().atExit.set(globalObject->vm(), asObject(callFrame->argument(0)));
     return JSValue::encode(jsUndefined());
 }
 
@@ -370,7 +694,7 @@ void GlobalObject::finishCreation(VM& vm)
         putDirectNativeFunction(vm, this, Identifier::fromString(vm, name), arity, function,
             ImplementationVisibility::Public, NoIntrinsic, static_cast<unsigned>(PropertyAttribute::DontEnum));
     };
-    add("__bao_print"_s, print, 2);
+    add("__bao_write"_s, write, 2);
     add("__bao_error"_s, error, 1);
     add("__bao_on_timer"_s, onTimer, 1);
     add("__bao_timer"_s, timer, 2);
@@ -378,8 +702,22 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_timer_ref"_s, timerRef, 2);
     add("__bao_immediate"_s, immediate, 1);
     add("__bao_uncaught"_s, uncaught, 1);
-    add("__bao_read"_s, read, 1);
-    add("__bao_serve"_s, serve, 2);
+    add("__bao_op"_s, operation, 5);
+    add("__bao_abort"_s, abort, 1);
+    add("__bao_file"_s, file, 3);
+    add("__bao_url"_s, parseURL, 2);
+    add("__bao_url_set"_s, setURL, 3);
+    add("__bao_encode"_s, encode, 1);
+    add("__bao_decode"_s, decode, 2);
+    add("__bao_random"_s, randomBytes, 1);
+    add("__bao_now"_s, now, 0);
+    add("__bao_arguments"_s, arguments, 0);
+    add("__bao_env"_s, environment, 0);
+    add("__bao_system"_s, systemFact, 1);
+    add("__bao_exit"_s, exitNow, 1);
+    add("__bao_exit_code"_s, setExitCode, 1);
+    add("__bao_at_exit"_s, atExit, 1);
+    add("__bao_serve"_s, serve, 4);
     add("__bao_respond"_s, respond, 4);
 }
 

@@ -1,0 +1,36 @@
+é1
+ c3a9310a bhi true
+DIR/x undefined undefined
+EEXIST EEXIST: file already exists, mkdir 'DIR/w' mkdir DIR/w
+ENOENT ENOENT: no such file or directory, mkdir 'DIR/no/w' mkdir DIR/no/w
+ENOENT ENOENT: no such file or directory, open 'DIR/no' open DIR/no
+EISDIR EISDIR: illegal operation on a directory, read read undefined
+ENOENT ENOENT: no such file or directory, scandir 'DIR/no' scandir DIR/no
+ENOTDIR ENOTDIR: not a directory, scandir 'DIR/a.txt' scandir DIR/a.txt
+ENOENT ENOENT: no such file or directory, stat 'DIR/no' stat DIR/no
+ENOENT ENOENT: no such file or directory, access 'DIR/no' access DIR/no
+ENOENT ENOENT: no such file or directory, lstat 'DIR/no' lstat DIR/no
+ERR_FS_EISDIR true rm DIR/x
+ENOTEMPTY ENOTEMPTY: directory not empty, rmdir 'DIR/x' rmdir DIR/x
+ENOENT ENOENT: no such file or directory, unlink 'DIR/no' unlink DIR/no
+ERR_INVALID_ARG_TYPE true undefined undefined
+ERR_INVALID_ARG_VALUE true undefined undefined
+EEXIST EEXIST: file already exists, open 'DIR/a.txt' open DIR/a.txt
+4 true false 600 true true true DIR/a.txt
+[ 'a.txt', 'link', 'w', 'x', 'x2' ] [
+  'a.txt',     'link',
+  'w',         'x',
+  'x/copy',    'x/y',
+  'x/y/moved', 'x/y/z',
+  'x2',        'x2/copy',
+  'x2/y',      'x2/y/moved',
+  'x2/y/z'
+] [ 'w', 'x', 'x2' ]
+true false undefined [ 'copy', 'y' ]
+ENOENT ENOENT: no such file or directory, open 'DIR/no' open DIR/no
+sync
+null sync
+ENOENT undefined
+19900
+false
+exit code 0

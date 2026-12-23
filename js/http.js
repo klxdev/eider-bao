@@ -1,0 +1,451 @@
+// Blob, FormData, Headers, Request, Response and fetch.
+class Blob {
+  #bytes; #type;
+  constructor(parts = [], { type = '' } = {}) {
+    this.#bytes = concat([...parts].map((part) => (part instanceof Blob ? part.#bytes : isObject(part) ? viewOf(part) : __bao_encode(String(part)))));
+    this.#type = /^[\x20-\x7e]*$/.test(type) ? String(type).toLowerCase() : '';
+  }
+  static bytes(blob) { return blob.#bytes; }
+  get size() { return this.#bytes.length; }
+  get type() { return this.#type; }
+  slice(start, end, type) { return new Blob([this.#bytes.slice(start, end)], { type }); }
+  async text() { return __bao_decode(this.#bytes, false); }
+  async bytes() { return this.#bytes.slice(); }
+  async arrayBuffer() { return this.#bytes.slice().buffer; }
+  stream() { return streamOf(this.#bytes.slice()); }
+  get [Symbol.toStringTag]() { return 'Blob'; }
+}
+const blobBytes = Blob.bytes;
+delete Blob.bytes;
+
+class File extends Blob {
+  #name; #modified;
+  constructor(parts, name, options = {}) {
+    super(parts, options);
+    this.#name = String(name);
+    this.#modified = options.lastModified ?? Date.now();
+  }
+  get name() { return this.#name; }
+  get lastModified() { return this.#modified; }
+  get [Symbol.toStringTag]() { return 'File'; }
+}
+
+class FormData {
+  #list = [];
+  #entry(name, value, filename) {
+    if (value instanceof Blob && (!(value instanceof File) || filename !== undefined)) value = new File([value], filename ?? 'blob', { type: value.type });
+    return [String(name), value instanceof Blob ? value : String(value)];
+  }
+  append(name, value, filename) { this.#list.push(this.#entry(name, value, filename)); }
+  set(name, value, filename) {
+    const at = this.#list.findIndex(([n]) => n === String(name));
+    if (at < 0) return this.append(name, value, filename);
+    this.#list[at] = this.#entry(name, value, filename);
+    this.#list = this.#list.filter(([n], i) => i <= at || n !== String(name));
+  }
+  get(name) { return this.#list.find(([n]) => n === String(name))?.[1] ?? null; }
+  getAll(name) { return this.#list.filter(([n]) => n === String(name)).map(([, v]) => v); }
+  has(name) { return this.#list.some(([n]) => n === String(name)); }
+  delete(name) { this.#list = this.#list.filter(([n]) => n !== String(name)); }
+  forEach(callback, self) { for (const [name, value] of this.#list) callback.call(self, value, name, this); }
+  *entries() { for (const entry of this.#list) yield [...entry]; }
+  *keys() { for (const [name] of this.#list) yield name; }
+  *values() { for (const [, value] of this.#list) yield value; }
+  get [Symbol.toStringTag]() { return 'FormData'; }
+}
+Object.defineProperty(FormData.prototype, Symbol.iterator, { value: FormData.prototype.entries, writable: true, configurable: true });
+
+const quoteName = (name) => name.replace(/\r\n|\r|\n/g, '%0D%0A').replaceAll('"', '%22');
+const formBytes = (form, boundary) => concat([...form].flatMap(([name, value]) => {
+  const head = `--${boundary}\r\nContent-Disposition: form-data; name="${quoteName(name)}"`;
+  return typeof value === 'string'
+    ? [__bao_encode(`${head}\r\n\r\n${value.replace(/\r\n|\r|\n/g, '\r\n')}\r\n`)]
+    : [__bao_encode(`${head}; filename="${quoteName(value.name)}"\r\nContent-Type: ${value.type || 'application/octet-stream'}\r\n\r\n`), blobBytes(value), __bao_encode('\r\n')];
+}).concat(__bao_encode(`--${boundary}--\r\n`)));
+const parseForm = (bytes, boundary) => {
+  // As Latin-1, one character is one byte, so text searches find places in the bytes.
+  const text = latin1(bytes), form = new FormData(), mark = `--${boundary}`;
+  const decode = (s) => __bao_decode(Uint8Array.from(s, (c) => c.charCodeAt(0)), false);
+  let at = text.indexOf(mark);
+  if (at < 0) throw new TypeError('formData: the body has no such boundary');
+  while (text.slice(at + mark.length, at + mark.length + 2) !== '--') {
+    const start = at + mark.length + 2, end = text.indexOf('\r\n\r\n', start), next = text.indexOf(`\r\n${mark}`, Math.max(start - 2, end));
+    if (end < 0 || next < 0) throw new TypeError('formData: the body is cut short');
+    const head = text.slice(start, end);
+    const field = (name) => new RegExp(`[; ]${name}="([^"]*)"`, 'i').exec(head)?.[1];
+    const name = field('name'), file = field('filename');
+    if (name === undefined) throw new TypeError('formData: a part has no name');
+    const plain = (s) => decode(s).replaceAll('%22', '"').replaceAll('%0D%0A', '\r\n');
+    const type = /^content-type: *(.*)$/im.exec(head)?.[1] ?? 'text/plain';
+    const body = bytes.slice(end + 4, next);
+    form.append(plain(name), file === undefined ? __bao_decode(body, false) : new File([body], plain(file), { type }));
+    at = next + 2;
+  }
+  return form;
+};
+
+const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const checkName = (name) => {
+  name = String(name);
+  if (!TOKEN.test(name)) throw new TypeError(`Headers: ${JSON.stringify(name)} is not a header name`);
+  return name.toLowerCase();
+};
+const checkValue = (value) => {
+  value = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+  if (/[\0\r\n]|[^\0-\xff]/.test(value)) throw new TypeError(`Headers: ${JSON.stringify(value)} is not a header value`);
+  return value;
+};
+class Headers {
+  #map = new Map(); #cookies = [];
+  constructor(init) {
+    if (init === undefined || init === null) return;
+    if (!isObject(init)) throw new TypeError('Headers: expected an object or a list of pairs');
+    if (init instanceof Headers) {
+      this.#map = new Map(init.#map);
+      this.#cookies = [...init.#cookies];
+    } else if (init[Symbol.iterator] != null) {
+      for (const pair of init) {
+        const entry = [...pair];
+        if (entry.length !== 2) throw new TypeError('Headers: each entry must have a name and a value');
+        this.append(...entry);
+      }
+    } else {
+      for (const key of Reflect.ownKeys(init)) {
+        if (Object.getOwnPropertyDescriptor(init, key)?.enumerable) this.append(key, init[key]);
+      }
+    }
+  }
+  // From the host's form: name, NUL, value, NUL.
+  static parse(text) {
+    const headers = new Headers(), parts = text.split('\0');
+    for (let i = 0; i + 1 < parts.length; i += 2) headers.#add(parts[i].toLowerCase(), parts[i + 1]);
+    return headers;
+  }
+  static join(headers) {
+    let out = '';
+    for (const [name, value] of headers.#map) out += `${name}\0${value}\0`;
+    for (const value of headers.#cookies) out += `set-cookie\0${value}\0`;
+    return /[^\0-\x7f]/.test(out) ? Uint8Array.from(out, (c) => c.charCodeAt(0)) : out;
+  }
+  #add(name, value) {
+    if (name === 'set-cookie') { this.#cookies.push(value); return; }
+    const old = this.#map.get(name);
+    this.#map.set(name, old === undefined ? value : `${old}${name === 'cookie' ? '; ' : ', '}${value}`);
+  }
+  append(name, value) { this.#add(checkName(name), checkValue(value)); }
+  delete(name) { name = checkName(name); this.#map.delete(name); if (name === 'set-cookie') this.#cookies = []; }
+  get(name) {
+    name = checkName(name);
+    if (name === 'set-cookie') return this.#cookies.length ? this.#cookies.join(', ') : null;
+    return this.#map.get(name) ?? null;
+  }
+  getSetCookie() { return [...this.#cookies]; }
+  has(name) { name = checkName(name); return name === 'set-cookie' ? this.#cookies.length > 0 : this.#map.has(name); }
+  set(name, value) {
+    name = checkName(name);
+    value = checkValue(value);
+    if (name === 'set-cookie') this.#cookies = [value];
+    else this.#map.set(name, value);
+  }
+  forEach(callback, self) { for (const [name, value] of this) callback.call(self, value, name, this); }
+  *entries() {
+    const all = [...this.#map, ...this.#cookies.map((value) => ['set-cookie', value])];
+    yield* all.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+  *keys() { for (const [name] of this.entries()) yield name; }
+  *values() { for (const [, value] of this.entries()) yield value; }
+  get [Symbol.toStringTag]() { return 'Headers'; }
+}
+Object.defineProperty(Headers.prototype, Symbol.iterator, { value: Headers.prototype.entries, writable: true, configurable: true });
+const parseHeaders = Headers.parse, joinHeaders = Headers.join;
+delete Headers.parse;
+delete Headers.join;
+
+const streamOf = (bytes) => new ReadableStream({
+  pull(c) { if (bytes.length) c.enqueue(bytes); c.close(); },
+}, { highWaterMark: 0 });
+const readAll = async (stream) => {
+  const parts = [], reader = stream.getReader(); // which is kept: a body is read once
+  for (let r = await reader.read(); !r.done; r = await reader.read()) {
+    if (!isObject(r.value)) throw new TypeError('the body stream must give bytes');
+    parts.push(viewOf(r.value));
+  }
+  return parts.length === 1 ? parts[0] : concat(parts);
+};
+
+// What Request and Response share. The data is null, a string, bytes or a stream; a string or
+// bytes become a stream only when a program asks for one.
+class Body {
+  #data = null; #used = false;
+  static init(body, data) {
+    let type = null;
+    if (data === undefined || data === null) data = null;
+    else if (data instanceof ReadableStream) {
+      if (data.locked) throw new TypeError('the body stream is locked');
+    } else if (data instanceof Blob) {
+      type = data.type || null;
+      data = blobBytes(data);
+    } else if (data instanceof URLSearchParams) {
+      type = 'application/x-www-form-urlencoded;charset=UTF-8';
+      data = data.toString();
+    } else if (data instanceof FormData) {
+      const boundary = `----bao${__bao_random(new Uint8Array(12)).toHex()}`;
+      type = `multipart/form-data; boundary=${boundary}`;
+      data = formBytes(data, boundary);
+    } else if (ArrayBuffer.isView(data) || data instanceof ArrayBuffer) {
+      data = viewOf(data).slice();
+    } else {
+      type = 'text/plain;charset=UTF-8';
+      data = String(data);
+    }
+    body.#data = data;
+    return type;
+  }
+  // For a body that nobody else has: no copy, no type.
+  static give(body, bytes) { body.#data = bytes; }
+  static check(body) {
+    if (body.bodyUsed || (body.#data instanceof ReadableStream && body.#data.locked)) throw new TypeError('the body has been read already');
+  }
+  // The data for sending: null, a string or bytes, or a promise of bytes.
+  static take(body) {
+    checkBody(body);
+    const data = body.#data;
+    if (data === null) return null;
+    body.#used = true;
+    return data instanceof ReadableStream ? readAll(data) : data;
+  }
+  static copy(from, to) {
+    checkBody(from);
+    if (from.#data instanceof ReadableStream) [from.#data, to.#data] = from.#data.tee();
+    else to.#data = from.#data;
+  }
+
+  get body() {
+    if (this.#data !== null && !(this.#data instanceof ReadableStream)) {
+      this.#data = streamOf(typeof this.#data === 'string' ? __bao_encode(this.#data) : this.#data);
+      if (this.#used) this.#data.getReader();
+    }
+    return this.#data;
+  }
+  get bodyUsed() { return this.#used; }
+  async bytes() {
+    const data = await takeBody(this);
+    return data === null ? new Uint8Array(0) : typeof data === 'string' ? __bao_encode(data) : data;
+  }
+  async arrayBuffer() {
+    const bytes = await this.bytes();
+    return bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+  }
+  async text() {
+    const data = await takeBody(this);
+    const text = data === null ? '' : typeof data === 'string' ? data : __bao_decode(data, false);
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  }
+  async json() { return JSON.parse(await this.text()); }
+  async blob() { return new Blob([await this.bytes()], { type: this.headers.get('content-type') ?? '' }); }
+  async formData() {
+    const type = this.headers.get('content-type') ?? '';
+    if (/^application\/x-www-form-urlencoded/i.test(type)) {
+      const form = new FormData();
+      for (const [name, value] of new URLSearchParams(await this.text())) form.append(name, value);
+      return form;
+    }
+    const boundary = /^multipart\/form-data.*;\s*boundary="?([^";]+)"?/i.exec(type)?.[1];
+    if (!boundary) throw new TypeError('formData: the body is not a form');
+    return parseForm(await this.bytes(), boundary);
+  }
+}
+const { init: initBody, give: giveBody, check: checkBody, take: takeBody, copy: copyBody } = Body;
+for (const name of ['init', 'give', 'check', 'take', 'copy']) delete Body[name];
+
+const METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
+class Request extends Body {
+  #method = 'GET'; #url; #headers; #raw; #signal; #redirect = 'follow'; #host;
+
+  constructor(input, init = {}) {
+    super();
+    init ??= {};
+    if (input === making) return; // Request.make
+    const from = input instanceof Request ? input : null;
+    this.#url = from ? from.url : new URL(input).href;
+    const url = from ? null : new URL(this.#url);
+    if (url && (url.username || url.password)) throw new TypeError('Request: the URL has a user name or password');
+    const method = String(init.method ?? from?.method ?? 'GET');
+    if (!TOKEN.test(method) || /^(connect|trace|track)$/i.test(method)) throw new TypeError(`Request: ${JSON.stringify(method)} is not allowed as a method`);
+    this.#method = METHODS.includes(method.toUpperCase()) ? method.toUpperCase() : method;
+    this.#headers = new Headers(init.headers ?? from?.headers);
+    this.#signal = init.signal === undefined ? from?.signal : init.signal ?? undefined;
+    if (this.#signal !== undefined && !(this.#signal instanceof AbortSignal)) throw new TypeError('Request: signal must be an AbortSignal');
+    this.#redirect = String(init.redirect ?? from?.redirect ?? 'follow');
+    if (init.body !== undefined && init.body !== null) {
+      if (this.#method === 'GET' || this.#method === 'HEAD') throw new TypeError(`Request: a ${this.#method} request cannot have a body`);
+      const type = initBody(this, init.body);
+      if (type && !this.#headers.has('content-type')) this.#headers.set('content-type', type);
+    } else if (from) {
+      const data = takeBody(from);
+      if (data instanceof Promise) initBody(this, new ReadableStream({ async pull(c) { c.enqueue(await data); c.close(); } }));
+      else giveBody(this, data);
+    }
+  }
+  // A request that the server received. The URL and headers are made when they are asked for.
+  static make(method, target, headers, body, host) {
+    making = {};
+    try {
+      const request = new Request(making);
+      request.#method = method;
+      request.#url = target;
+      request.#raw = headers;
+      request.#host = host;
+      if (body) giveBody(request, body);
+      return request;
+    } finally { making = false; }
+  }
+  get method() { return this.#method; }
+  get url() {
+    if (this.#host !== undefined) {
+      const target = this.#url, host = this.headers.get('host') ?? this.#host;
+      this.#host = undefined;
+      const parts = target.startsWith('/') ? __bao_url(`http://${host}${target}`) : __bao_url(target);
+      this.#url = parts?.[0] ?? `http://localhost${target}`;
+    }
+    return this.#url;
+  }
+  get headers() { return (this.#headers ??= parseHeaders(this.#raw)); }
+  get signal() { return (this.#signal ??= makeSignal()); }
+  get redirect() { return this.#redirect; }
+  get cache() { return 'default'; }
+  get credentials() { return 'same-origin'; }
+  get mode() { return 'cors'; }
+  get referrer() { return 'about:client'; }
+  get referrerPolicy() { return ''; }
+  get integrity() { return ''; }
+  get keepalive() { return false; }
+  get destination() { return ''; }
+  get duplex() { return 'half'; }
+  clone() {
+    checkBody(this);
+    const copy = new Request(this.url, { method: this.method, headers: this.headers, signal: this.#signal, redirect: this.#redirect });
+    copyBody(this, copy);
+    return copy;
+  }
+  get [Symbol.toStringTag]() { return 'Request'; }
+}
+const makeRequest = Request.make;
+delete Request.make;
+
+const NO_BODY = [101, 103, 204, 205, 304];
+class Response extends Body {
+  #status; #statusText; #headers; #url = ''; #redirected = false; #type = 'default';
+  constructor(body = null, init = {}) {
+    super();
+    init ??= {};
+    const status = init.status === undefined ? 200 : Math.trunc(Number(init.status));
+    if (!(status >= 200 && status <= 599) && status !== 101) throw new RangeError(`Response: ${init.status} is not a status from 200 to 599`);
+    this.#status = status;
+    this.#statusText = String(init.statusText ?? '');
+    this.#headers = new Headers(init.headers);
+    if (body !== null) {
+      if (NO_BODY.includes(status)) throw new TypeError(`Response: status ${status} cannot have a body`);
+      const type = initBody(this, body);
+      if (type && !this.#headers.has('content-type')) this.#headers.set('content-type', type);
+    }
+  }
+  static json(data, init = {}) {
+    const text = JSON.stringify(data);
+    if (text === undefined) throw new TypeError('Response.json: the value cannot be written as JSON');
+    const headers = new Headers(init?.headers);
+    if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+    return new Response(text, { ...init, headers });
+  }
+  static redirect(url, status = 302) {
+    if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError(`Response.redirect: ${status} is not a redirect`);
+    return new Response(null, { status, headers: { location: new URL(url).href } });
+  }
+  static error() {
+    const response = new Response();
+    response.#status = 0;
+    response.#type = 'error';
+    return response;
+  }
+  // What `fetch` got.
+  static make(status, url, headers, bytes, redirected) {
+    const response = new Response();
+    response.#status = status;
+    response.#statusText = STATUS_TEXT[status] ?? '';
+    response.#headers = headers;
+    response.#url = url;
+    response.#redirected = redirected;
+    response.#type = 'basic';
+    if (!NO_BODY.includes(status)) giveBody(response, bytes);
+    return response;
+  }
+  get status() { return this.#status; }
+  get statusText() { return this.#statusText; }
+  get ok() { return this.#status >= 200 && this.#status < 300; }
+  get headers() { return this.#headers; }
+  get url() { return this.#url; }
+  get redirected() { return this.#redirected; }
+  get type() { return this.#type; }
+  clone() {
+    checkBody(this);
+    const copy = new Response();
+    copy.#status = this.#status;
+    copy.#statusText = this.#statusText;
+    copy.#headers = new Headers(this.#headers);
+    copy.#url = this.#url;
+    copy.#redirected = this.#redirected;
+    copy.#type = this.#type;
+    copyBody(this, copy);
+    return copy;
+  }
+  get [Symbol.toStringTag]() { return 'Response'; }
+}
+const makeResponse = Response.make;
+delete Response.make;
+const STATUS_TEXT = {
+  200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found',
+  303: 'See Other', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized',
+  403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed', 406: 'Not Acceptable', 408: 'Request Timeout', 409: 'Conflict',
+  410: 'Gone', 413: 'Content Too Large', 415: 'Unsupported Media Type', 418: "I'm a Teapot", 422: 'Unprocessable Content',
+  429: 'Too Many Requests', 500: 'Internal Server Error', 501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+};
+
+const fetch = async (input, init) => {
+  const request = new Request(input, init), url = new URL(request.url), { signal, redirect } = request;
+  signal.throwIfAborted();
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new TypeError('fetch failed', { cause: new Error(`the scheme ${url.protocol} is not supported`) });
+  }
+  url.hash = '';
+  const { headers } = request;
+  if (!headers.has('accept')) headers.set('accept', '*/*');
+  if (!headers.has('user-agent')) headers.set('user-agent', 'bao');
+  const body = await takeBody(request);
+  signal.throwIfAborted();
+  const joined = joinHeaders(headers);
+  const start = `${request.method}\0${url.href}\0${redirect === 'follow' ? 20 : 0}\0`;
+  const head = typeof joined === 'string' ? start + joined : concat([__bao_encode(start), joined]);
+
+  const id = ++lastOperation, answer = __bao_op(id, FETCH, 0, head, body ?? undefined);
+  let bytes;
+  const aborted = Promise.withResolvers();
+  const stop = () => { __bao_abort(id); aborted.reject(signal.reason); };
+  signal.addEventListener('abort', stop);
+  try {
+    bytes = await Promise.race([answer, aborted.promise]);
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    throw new TypeError('fetch failed', { cause: Object.assign(error, { code: codeOf(error.message) }) });
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+  const length = new DataView(bytes.buffer).getUint32(0, true);
+  const text = latin1(bytes.subarray(4, 4 + length)), first = text.indexOf('\0'), second = text.indexOf('\0', first + 1);
+  const status = Number(text.slice(0, first)), finalUrl = text.slice(first + 1, second);
+  if (redirect === 'error' && status >= 300 && status < 400 && status !== 304) {
+    throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+  }
+  return makeResponse(status, finalUrl, parseHeaders(text.slice(second + 1)), bytes.slice(4 + length), finalUrl !== url.href);
+};
+expose({ Blob, File, FormData, Headers, Request, Response, fetch });

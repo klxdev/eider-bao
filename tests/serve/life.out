@@ -1,0 +1,23 @@
+true 127.0.0.1 true
+200 false /a?b=%20 {"method":"GET","port":true,"path":"/a?b=%20","type":null,"x":"é","length":0,"sum":0}
+200 false / {"method":"PUT","port":true,"path":"/","type":"text/plain;charset=UTF-8","x":null,"length":7,"sum":849}
+200 false / {"method":"PUT","port":true,"path":"/","type":null,"x":null,"length":3,"sum":256}
+200 false / {"method":"PUT","port":true,"path":"/","type":"application/x-www-form-urlencoded;charset=UTF-8","x":null,"length":3,"sum":256}
+200 false / {"method":"PUT","port":true,"path":"/","type":"a/b","x":null,"length":1,"sum":120}
+200 false / {"method":"PUT","port":true,"path":"/","type":null,"x":null,"length":3000000,"sum":3000000}
+204 1 [ 'a=1', 'b=2' ] é null
+200 true /there?x=1 {"method":"GET","port":true,"path":"/there?x=1","type":null,"x":null,"length":0,"sum":0}
+200 true /there?x=1 {"method":"GET","port":true,"path":"/there?x=1","type":null,"x":null,"length":0,"sum":0}
+200 true /there?x=1 {"method":"POST","port":true,"path":"/there?x=1","type":"text/plain;charset=UTF-8","x":null,"length":4,"sum":410}
+302 true
+TypeError fetch failed true
+TypeError fetch failed true
+200 false /stream part part part  500 false /throw error: expected
+other true
+EADDRINUSE true
+Bao.serve: fetch must be a function
+Bao.serve: port must be an integer from 0 to 65535
+ECONNREFUSED
+200 false /slow slow but done
+TimeoutError
+stopped, and the program ends

@@ -12,6 +12,9 @@ import std.fs
 import std.task
 import std.time
 import http
+import http.pool
+import bao_core.fetch
+import bao_core.files
 import bao_core.serve
 
 /// Makes the oldest queued operation the current one and answers its kind, or 0.
@@ -25,7 +28,7 @@ extern "c" fn bao_op_text(which: i32, inout out: List[u8])
 // Turns of JavaScript.
 extern "c" fn bao_fire(timer: i64)
 extern "c" fn bao_settle(id: i64, ok: bool, data: List[u8])
-extern "c" fn bao_request(id: i64, method: List[u8], target: List[u8])
+extern "c" fn bao_request(id: i64, server: i64, method: List[u8], target: List[u8], headers: List[u8], body: List[u8])
 
 /// Runs the engine's own timers if any is due at `now`; answers when the next one is, on the
 /// monotonic clock (the largest i64 for never).
@@ -47,10 +50,13 @@ extern "c" fn bao_exit()
 const TIMER_START: i32 = 1 // id, number: when, on the monotonic clock
 const TIMER_STOP: i32 = 2 // id
 const TIMER_REF: i32 = 3 // id, number: 1 if the timer keeps the program alive
-const SERVE: i32 = 4 // number: port
-const RESPOND: i32 = 5 // id, number: status, texts: content type and body
-const READ: i32 = 6 // id, text: path
+const SERVE: i32 = 4 // id, number: what serve.listen answered
+const RESPOND: i32 = 5 // id, number: status, texts: headers and body
+const FILE: i32 = 6 // id, number: which operation (files.ei), texts: path and data
 const IMMEDIATE: i32 = 7 // id
+const FETCH: i32 = 8 // id, texts: head (fetch.ei) and body
+const ABORT: i32 = 9 // id of a fetch
+const STOP: i32 = 10 // id, number: server, text: "now" to leave its requests unanswered
 
 const NEVER: i64 = 9223372036854775807
 
@@ -65,9 +71,12 @@ type Loop = {
     keeping: i64, // how many timers keep the program alive
     immediates: List[i64], // to fire before the loop waits again
     work: Map[i64, Task[()]], // operations in progress
+    // Tasks whose result nobody waits for. They are kept, as dropping one waits for its end.
+    abandoned: Map[i64, Task[()]],
+    client: List[pool.Client], // for fetch, made when first needed
     replies: Map[i64, chan.Channel[http.Response]], // requests that wait for an answer
     requests: i64, // the last request's id
-    servers: List[Task[()]],
+    servers: Map[i64, serve.Server],
     watcher: List[Task[()]],
 }
 
@@ -75,7 +84,8 @@ fn failed() -> bool uses ffi { unsafe { bao_failed() } }
 fn engine_ready() -> bool uses ffi { unsafe { bao_engine_ready() } }
 fn engine_pending() -> bool uses ffi { unsafe { bao_engine_pending() } }
 
-fn text(which: i32) -> List[u8] uses ffi {
+/// The current operation's first or second text.
+pub fn text(which: i32) -> List[u8] uses ffi {
     let n = unsafe { bao_op_len(which) }
     let mut out = serve.zeros(n as usize)
     unsafe { bao_op_text(which, inout out) }
@@ -119,12 +129,14 @@ impl Loop {
                 }
             } else if kind == SERVE {
                 let events = self.events
-                match serve.start(number as i32, |c: serve.Call| {
+                match serve.start(id, number, |c: serve.Call| {
                     let sent = events.send(Request(c), time.never())
                 }) {
-                    Ok(t) => { self.servers.push(t) }
-                    Err(e) => { unsafe { bao_fail("cannot listen on port {number}: {e}".bytes()) } }
+                    Ok(server) => { self.servers.insert(id, server) }
+                    Err(e) => { unsafe { bao_fail("cannot start the server: {e}".bytes()) } }
                 }
+            } else if kind == STOP {
+                self.stop(id, number, text(0).len() > 0)
             } else if kind == RESPOND {
                 match self.replies.get(id) {
                     Some(reply) => {
@@ -135,14 +147,57 @@ impl Loop {
                 }
             } else if kind == IMMEDIATE {
                 self.immediates.push(id)
-            } else if kind == READ {
+            } else if kind == FILE {
                 let events = self.events
-                let path = text(0)
+                let (path, data) = (text(0), text(1))
                 self.work.insert(id, spawn(|| -> () {
-                    let sent = events.send(Done(id, fs.read(path)), time.never())
+                    let sent = events.send(Done(id, files.run(number as i32, path, data)), time.never())
                 }))
+            } else if kind == FETCH {
+                if self.client.len() == 0 { self.client.push(fetch.client()) }
+                let events = self.events
+                let client = self.client[0]
+                let (head, body) = (text(0), text(1))
+                self.work.insert(id, spawn(|| -> () {
+                    let sent = events.send(Done(id, fetch.run(client, head, body)), time.never())
+                }))
+            } else if kind == ABORT {
+                // The connection stays until the server answers or the client's own limit.
+                match self.work.get(id) {
+                    Some(t) => {
+                        self.abandoned.insert(id, t)
+                        self.work.remove(id)
+                    }
+                    None => {}
+                }
             }
         }
+    }
+
+    /// Stops the server `number`, and settles `id` when its last request is answered.
+    fn stop(inout self, id: i64, number: i64, now: bool) uses io, clock, threads {
+        let events = self.events
+        match self.servers.get(number) {
+            Some(server) => {
+                self.servers.remove(number)
+                server.stop.cancel()
+                if now {
+                    self.abandoned.insert(-id, server.task) // for good: `id` is this operation's own
+                } else {
+                    let t = server.task
+                    self.work.insert(id, spawn(|| -> () {
+                        t.join()
+                        let sent = events.send(Done(id, Ok(List.new())), time.never())
+                    }))
+                    return
+                }
+            }
+            None => {}
+        }
+        // From a task, as this one must not wait for room in the channel.
+        self.work.insert(id, spawn(|| -> () {
+            let sent = events.send(Done(id, Ok(List.new())), time.never())
+        }))
     }
 
     /// Fires the timers due at `now`, each in a turn of its own. A timer set meanwhile is due
@@ -178,10 +233,11 @@ impl Loop {
             Request(c) => {
                 self.requests += 1
                 self.replies.insert(self.requests, c.reply)
-                unsafe { bao_request(self.requests, c.method, c.target) }
+                unsafe { bao_request(self.requests, c.server, c.method, c.target, c.headers, c.body) }
             }
             Done(id, r) => {
                 self.work.remove(id)
+                self.abandoned.remove(id)
                 match r {
                     Ok(data) => { unsafe { bao_settle(id, true, data) } }
                     Err(why) => { unsafe { bao_settle(id, false, why.bytes()) } }
@@ -221,7 +277,7 @@ impl Loop {
 /// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
 /// may still be waiting, and returning would wait for them.
 pub fn run() uses io, fs, net, clock, threads, ffi {
-    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), 0, List.new(), List.new())
+    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new())
     while !failed() {
         l.collect()
         let now = time.mono_ns()

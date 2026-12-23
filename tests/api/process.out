@@ -1,0 +1,45 @@
+[ 'one', 'two three' ] process.mjs true true value undefined true api true
+number linux true undefined bigint 2 true
+slept true soon true
+true
+no newline;!
+join [ 'a', '', '../b/', './c' ] b/c
+join [] .
+normalize [ '/../a//b/./..' ] /a
+normalize [ './' ] ./
+resolve [ '/a', 'b', '../c' ] /a/c
+resolve [ '/a', '/b/' ] /b
+dirname [ '/a/b/' ] /a
+dirname [ 'a' ] .
+dirname [ '/a' ] /
+dirname [ '//a' ] //
+basename [ '/a/b.html', '.html' ] b
+basename [ '.html', '.html' ] 
+basename [ '/' ] 
+extname [ 'a.b.c' ] .c
+extname [ '.a' ] 
+extname [ 'a.' ] .
+extname [ '..' ] 
+relative [ '/a/b', '/a/b/c' ] c
+relative [ '/a/b', '/a/b' ] 
+relative [ '/a/bc', '/a/b' ] ../b
+parse [ '/home/x.tar.gz' ] {
+  root: '/',
+  dir: '/home',
+  base: 'x.tar.gz',
+  ext: '.gz',
+  name: 'x.tar'
+}
+parse [ 'x' ] { root: '', dir: '', base: 'x', ext: '', name: 'x' }
+parse [ '/' ] { root: '/', dir: '/', base: '', ext: '', name: '' }
+parse [ './a/b' ] { root: '', dir: './a', base: 'b', ext: '', name: 'b' }
+format [ { dir: '/a', name: 'b', ext: 'c' } ] /a/b.c
+format [ { root: '/', base: 'b' } ] /b
+isAbsolute [ 'a' ] false
+TypeError ERR_INVALID_ARG_TYPE
+true / :
+tick 1
+last timer
+exit 4 4
+once
+exit code 9

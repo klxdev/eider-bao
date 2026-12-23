@@ -596,7 +596,7 @@ fn config_of(referrer: List[u8]) -> Option[List[u8]] uses fs {
 
 /// A specifier that is not a path, imported by the file `referrer`.
 pub fn resolve(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
-    if starts(specifier, "node:") { return Err(sys.lit("there are no node: modules yet")) }
+    if starts(specifier, "node:") { return Err(sys.lit("bao does not have this module yet")) }
     match config_of(referrer) {
         Some(file) => {
             match mapped(specifier, file, 0)? {

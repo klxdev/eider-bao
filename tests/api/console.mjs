@@ -1,0 +1,13 @@
+console.log(Array.from({ length: 120 }, (_, i) => i));
+console.log(['apple', 'banana', 'kiwi', 'fig', 'grape', 'melon', 'plum', 'pear']);
+console.log({ a: { b: { c: {} } } }, { a: { b: { c: { d: 1 } } } }, [[[[1]]]], [[[[[1]]]]]);
+console.log({ id: 1, name: 'a longer name here', tags: ['x', 'y', 'zed'], nested: { ok: true, when: null, list: [1, 2, 3] } });
+console.log([{ id: 1, title: 'first' }, { id: 2, title: 'second' }, { id: 3, title: 'third', done: false }]);
+class P { #x = 1; y = 2; get z() { return 1; } } console.log(new P(), [new P()], Object.create(null), Object.assign(Object.create({}), { a: 1 }), new (class Foo extends Map {})([[1, 2]]));
+const c = { name: 'c' }; c.self = c; console.log(c); console.log([1.5, -2, 3e21], ['a\nb', "it's", `"'`], { 'a b': 1, [Symbol('s')]: 2 });
+console.log(new Set(), new Map(), [], {}, function () {}, () => {}, class {}, async () => {}, function* g() {}, null, undefined, true, 'str', ['str']);
+console.log(Object.assign(() => {}, { a: 1 }), Object.assign([1, 2], { extra: true }), new Date(NaN), [new Date(0)], new Uint8Array(0), new Float32Array([1.5]));
+console.log('%i %f %j %% %s %s %O', '42.9', '1.5', { a: [1] }, Symbol('q'), { a: { b: {} } }, { deep: 1 }, 'x', { y: 1 }); console.log('100%', 5); console.log('%s'); console.log(new String('abc'), new Number(5), Object(1n) instanceof BigInt);
+console.log(Array(3), [1, , , 4], [undefined, null], { u: undefined }, Array.from({ length: 7 }, (_, i) => 'word'.repeat(i + 1)), Array.from({ length: 30 }, (_, i) => ({ i })));
+console.group('G'); console.log('in\nside'); console.group(); console.log('x'); console.groupEnd(); console.groupEnd(); console.log('out'); console.count(); console.count(); console.table([{ a: 1, b: 'x' }, { a: 2, c: true }]); console.table([1, 2]); console.dir({ a: { b: { c: { d: {} } } } }, { depth: 0 });
+console.log({ get a() { return 1; }, set a(v) {}, set b(v) {} }, new WeakMap() instanceof WeakMap, [['key', { a: 1, b: [1, 2, 3, 4, 5, 6, 7, 8] }]], 'x'.repeat(100), { long: 'y'.repeat(90) }, [ 'z'.repeat(50), 'w'.repeat(40) ]);

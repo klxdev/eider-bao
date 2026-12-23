@@ -19,6 +19,12 @@ git = "https://github.com/klxdev/eider-http.git"
 version = "0.10.0"
 uses = ["clock", "fs", "io", "net", "threads"]
 
+# the limits on what `fetch` decompresses, and packages' archives
+[deps.compression]
+git = "https://github.com/klxdev/eider-compression.git"
+version = "0.10.0"
+uses = ["io", "clock"]
+
 [deps.json]
 git = "https://github.com/klxdev/eider-json.git"
 version = "0.10.0"

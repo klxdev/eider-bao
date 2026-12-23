@@ -1,0 +1,62 @@
+// File operations for scripts. js/node/fs.js has the same list, and gives errors their codes.
+import core.sys
+import std.bytes
+import std.fs
+
+const READ: i32 = 1
+const WRITE: i32 = 2 // data: the new content
+const APPEND: i32 = 3
+const STAT: i32 = 4 // "size kind mode mtime_ns"
+const LSTAT: i32 = 5
+const LIST: i32 = 6 // for each entry its kind, its name and a NUL
+const MKDIR: i32 = 7 // with its parents
+const REMOVE: i32 = 8 // with everything in it
+const RENAME: i32 = 9 // data: the new path
+const COPY: i32 = 10 // data: the new path
+const REALPATH: i32 = 11
+const SYMLINK: i32 = 12 // data: what it points to
+const CHMOD: i32 = 13 // data: the mode, in decimal
+
+pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs {
+    let nothing: List[u8] = List.new()
+    if op == READ {
+        // The system lets a directory be opened, and then says only "input/output error".
+        if fs.is_dir(path) { return Err(String.from("Is a directory")) }
+        return fs.read(path)
+    }
+    if op == REALPATH { return fs.canonical(path) }
+    if op == STAT || op == LSTAT {
+        let s = if op == STAT { fs.stat(path)? } else { fs.lstat(path)? }
+        return Ok("{s.size} {s.kind} {s.mode} {s.mtime_ns}".bytes())
+    }
+    if op == LIST {
+        let mut out: List[u8] = List.new()
+        for name in fs.list(path)? {
+            let kind = fs.lstat(fs.join(path, name))?.kind
+            out.push(48 + kind as u8)
+            bytes.append(inout out, name)
+            out.push(0)
+        }
+        return Ok(out)
+    }
+    let done = if op == WRITE {
+        fs.write(path, data)?
+    } else if op == APPEND {
+        fs.append(path, data)?
+    } else if op == MKDIR {
+        fs.mkdir_all(path)?
+    } else if op == REMOVE {
+        fs.remove_all(path)?
+    } else if op == RENAME {
+        fs.rename(path, data)?
+    } else if op == COPY {
+        fs.copy_all(path, data, List.new())?
+    } else if op == SYMLINK {
+        fs.symlink(data, path)?
+    } else if op == CHMOD {
+        fs.chmod(path, bytes.parse_u64(data).unwrap_or(420) as u32)?
+    } else {
+        return Err(String.from("no such operation"))
+    }
+    Ok(nothing)
+}

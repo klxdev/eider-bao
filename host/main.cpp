@@ -50,6 +50,8 @@ int main(int argc, char** argv)
 
     WTF::initializeMainThread();
     JSC::initialize();
+    bao::state().file = argv[first];
+    bao::state().arguments.assign(argv + first + 1, argv + argc);
     bao::watchEngine();
     if (!createEngine())
         bao::finish(1);

@@ -1,6 +1,6 @@
-// Host calls that settle promises. __bao_read is internal, until there is a file API.
+// Host calls that settle promises.
 const path = import.meta.filename;
-const read = globalThis.__bao_read;
+import { readFile as read } from "node:fs/promises";
 const bytes = await read(path);
 console.log(bytes instanceof Uint8Array, bytes[0] === 47, bytes.length > 100);
 const many = await Promise.all(Array.from({ length: 500 }, () => read(path)));

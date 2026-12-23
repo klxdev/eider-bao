@@ -20,7 +20,7 @@ let rounds = 0, on = true;
 const spin = () => { rounds++; if (on) setImmediate(spin); };
 spin();
 await new Promise((resolve) => setTimeout(resolve, 5));
-await globalThis.__bao_read(import.meta.filename);
+await (await import('node:fs/promises')).readFile(import.meta.filename);
 on = false;
 console.log('others got a turn:', rounds > 1);
 

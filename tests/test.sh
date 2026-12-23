@@ -45,7 +45,7 @@ printf '{"a" 1}' > "$tmp/bad.json"
 error "bad JSON module" "import x from './bad.json' with { type: 'json' };" "/bad.json"
 error "unhandled rejection" "Promise.reject(new Error('nobody')); setInterval(() => {}, 1);" "error: Error: nobody"
 error "unhandled rejection, later" "setTimeout(async () => { throw new Error('nobody'); }, 5); setInterval(() => {}, 1);" "error: Error: nobody"
-error "unhandled rejection of a host call" "globalThis.__bao_read('/no/such/file'); setInterval(() => {}, 1);" "/no/such/file"
+error "unhandled rejection of a file operation" "(await import('node:fs/promises')).readFile('/no/such/file'); setInterval(() => {}, 1);" "/no/such/file"
 error "uncaught error in a microtask" "queueMicrotask(() => { throw new Error('micro'); }); setInterval(() => {}, 1);" "error: Error: micro"
 error "uncaught error in an immediate" "setImmediate(() => { throw new Error('soon'); }); setInterval(() => {}, 1);" "error: Error: soon"
 error "cause" "throw new Error('outer', { cause: new TypeError('inner', { cause: 'text' }) });" "caused by: TypeError: inner"
@@ -86,6 +86,8 @@ check "content type" "text/html" "$(curl -s -m 5 -o /dev/null -w '%{content_type
 check "one Content-Type header" 1 "$(curl -s -m 5 -D - -o /dev/null "$url/html" | grep -ci '^content-type:')"
 check "still serving after errors" "GET /last [200]" "$(get /last)"
 
+check "a server from start to stop" "$(cat "$root/tests/serve/life.out")" "$(timeout 30 "$bao" "$root/tests/serve/life.mjs" 2>&1)"
+
 out=$(timeout 10 "$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?
 check "port in use: exit code" 1 "$code"
 case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" "... cannot listen ..." "$out" ;; esac
@@ -93,6 +95,8 @@ case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" 
 "$root/tests/packages.sh" || failed=1
 
 "$root/tests/typescript/run.sh" || failed=1
+
+"$root/tests/api/run.sh" || failed=1
 
 [ $failed = 0 ] && echo "all tests passed"
 exit $failed

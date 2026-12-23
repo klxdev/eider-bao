@@ -1,0 +1,13 @@
+import { Buffer } from 'node:buffer';
+const bytes = (...b) => new Uint8Array(b), show = (f) => { try { console.log(JSON.stringify(f())); } catch (e) { console.log(e.name); } };
+console.log(new TextEncoder().encode('é💳\ud800'), new TextEncoder().encodeInto('a💳b', new Uint8Array(4)));
+for (const [label, options, data] of [['utf-8', {}, bytes(0xef, 0xbb, 0xbf, 65)], ['utf8', { ignoreBOM: true }, bytes(0xef, 0xbb, 0xbf, 65)], ['utf-8', {}, bytes(65, 0xff, 0xe2, 0x82, 66)], ['utf-8', { fatal: true }, bytes(0xff)],
+  ['utf-16le', {}, bytes(65, 0, 0x3d, 0xd8, 0xb3, 0xdc, 1)], ['latin1', {}, bytes(0x80, 0xe9)], ['nope', {}, bytes()]]) show(() => new TextDecoder(label, options).decode(data));
+const d = new TextDecoder(); console.log([bytes(0xf0, 0x9f), bytes(0x92), bytes(0xb3, 0xc3)].map((b) => d.decode(b, { stream: true })), JSON.stringify(d.decode()), new TextDecoder('ascii').encoding);
+console.log(btoa('\xff\x00a'), atob(' /w Bh '), atob('YQ')); show(() => btoa('é💳')); show(() => atob('a'));
+const b = Buffer.from('héllo wörld'); console.log(b.length, b.toString(), String(b), b.toString('hex'), b.toString('base64'), b.toString('base64url'), b.toString('latin1'), b.toString('utf8', 0, 3), `${b.subarray(0, 1)}`, b.slice(-2).toString());
+console.log(Buffer.from('68656c6c6fzz', 'hex').toString(), Buffer.from('aGk_-w', 'base64').toString('hex'), Buffer.from([1, 256, -1]).toString('hex'), Buffer.from('ab', 'utf16le').toString('hex'), Buffer.concat([Buffer.from('a'), bytes(98)]).toString(), Buffer.alloc(3, 'ab').toString(), Buffer.alloc(2).toString('hex'), Buffer.byteLength('é'), Buffer.isBuffer(b), Buffer.isBuffer(bytes()));
+console.log(b.equals(Buffer.from('héllo wörld')), Buffer.compare(Buffer.from('a'), Buffer.from('b')), b.indexOf('w'), b.includes('zz'), JSON.stringify(Buffer.from('a')), b instanceof Uint8Array, JSON.parse(JSON.stringify(Buffer.from('xy')), (k, v) => (v?.type === 'Buffer' ? Buffer.from(v) : v)).toString());
+const random = crypto.getRandomValues(new Uint32Array(4)); console.log(random.some((n) => n > 65535), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID())); show(() => crypto.getRandomValues(new Float32Array(1))); show(() => crypto.getRandomValues(new Uint8Array(65537)));
+const o = { d: new Date(0), r: /x/gi, m: new Map([[{ k: 1 }, new Set([1])]]), a: [1, , 3], u: undefined, n: 1n, b: bytes(1, 2), e: new RangeError('r') }; o.self = o; const c = structuredClone(o);
+console.log(c.self === c, c.d instanceof Date, String(c.r), [...c.m][0][0].k, c.a.length, 1 in c.a, 'u' in c, c.n, c.b, c.e.name, c.e.message, c.e instanceof RangeError); show(() => structuredClone(() => {})); show(() => structuredClone({ s: Symbol('s') }));

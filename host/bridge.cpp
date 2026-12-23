@@ -83,11 +83,11 @@ template<typename Work> static void turn(const Work& work)
     }
     vm.drainMicrotasks();
     checkRejections();
+    fflush(stdout);
 }
 
 void start(const char* file)
 {
-    state().file = file;
     turn([&](VM& vm, JSGlobalObject* globalObject) {
         // "main.mjs" is a file here, not a package name.
         String name = String::fromUTF8(file);
@@ -214,13 +214,29 @@ void bao_settle(int64_t id, bool ok, const uint8_t* p, uint64_t n)
     });
 }
 
-void bao_request(int64_t id, const uint8_t* method, uint64_t methodLength, const uint8_t* target, uint64_t targetLength)
+void bao_request(int64_t id, int64_t server, const uint8_t* method, uint64_t methodLength, const uint8_t* target, uint64_t targetLength,
+    const uint8_t* headers, uint64_t headersLength, const uint8_t* body, uint64_t bodyLength)
 {
     bao::turn([&](VM& vm, JSGlobalObject* globalObject) {
         MarkedArgumentBuffer arguments;
         arguments.append(jsNumber(id));
+        arguments.append(jsNumber(server));
         arguments.append(bao::text(vm, method, methodLength));
         arguments.append(bao::text(vm, target, targetLength));
+        // Header values are bytes, which JavaScript sees as Latin-1.
+        arguments.append(jsString(vm, String(std::span { reinterpret_cast<const Latin1Character*>(headers), static_cast<size_t>(headersLength) })));
+        if (bodyLength) {
+            auto scope = DECLARE_THROW_SCOPE(vm);
+            auto buffer = ArrayBuffer::tryCreate(std::span { body, static_cast<size_t>(bodyLength) });
+            if (!buffer) {
+                throwOutOfMemoryError(globalObject, scope);
+                return;
+            }
+            auto* bytes = JSUint8Array::create(globalObject, globalObject->typedArrayStructure(TypeUint8, false), WTF::move(buffer), 0, bodyLength);
+            RETURN_IF_EXCEPTION(scope, void());
+            arguments.append(bytes);
+            scope.release();
+        }
         call(globalObject, state().dispatch.get(), arguments, "not a function"_s);
     });
 }
@@ -262,7 +278,13 @@ void bao_exit()
         fprintf(stderr, "error: %s is still waiting on a promise that nothing will settle\n", s.file.c_str());
         s.failed = true;
     }
-    bao::finish(s.failed ? 1 : 0);
+    if (!s.failed && s.atExit) {
+        bao::turn([&](VM&, JSGlobalObject* globalObject) {
+            MarkedArgumentBuffer arguments;
+            call(globalObject, s.atExit.get(), arguments, "not a function"_s);
+        });
+    }
+    bao::finish(s.failed ? 1 : s.exitCode);
 }
 
 }

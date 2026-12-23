@@ -1,0 +1,69 @@
+// `fetch`: requests over eider-http's client, which keeps connections, follows redirects,
+// decompresses, and speaks TLS 1.3 and HTTP/2. Bodies are read and sent whole.
+import core.sys
+import std.bytes
+import std.time
+import http
+import http.pool
+import compression
+
+const MAX_BODY: usize = 1073741824
+
+pub fn client() -> pool.Client uses fs {
+    let mut limits = http.limits()
+    limits.max_body = MAX_BODY
+    limits.max_head = 262144
+    limits.max_line = 65536
+    let mut decoded = compression.limits()
+    decoded.max_output = MAX_BODY as u64
+    // Without the system's certificates, https fails and says why; http works.
+    let c = match pool.system() {
+        Ok(c) => c
+        Err(_) => pool.new()
+    }
+    c.with_limits(limits).with_decoding(Some(decoded)).with_timeout(time.seconds(300))
+}
+
+/// `head` is the method, the URL, the most redirects to follow, and the headers as
+/// name, value, name, value, each ended by a NUL. The answer is the length of its head in
+/// four bytes, the head (the status, the final URL, then headers in the same form) and the body.
+pub fn run(c: pool.Client, head: List[u8], body: List[u8]) -> Result[List[u8], String] uses net, io, clock, threads {
+    let parts = bytes.split(head, 0)
+    let mut call = pool.call("GET", parts[1])
+    call.method = parts[0]
+    call.body = body
+    call.headers = pairs(parts, 3)
+    let r = c.send(call.with_max_redirects(bytes.parse_u64(parts[2]).unwrap_or(20) as usize))?
+    let mut top = bytes.from_i64(r.status as i64)
+    top.push(0)
+    bytes.append(inout top, http.find_s(r.ctx, "url").unwrap_or(parts[1]))
+    top.push(0)
+    bytes.append(inout top, joined(r.headers))
+    let n = top.len()
+    let mut out = List[(n & 255) as u8, ((n >> 8) & 255) as u8, ((n >> 16) & 255) as u8, ((n >> 24) & 255) as u8]
+    bytes.append(inout out, top)
+    bytes.append(inout out, r.body)
+    Ok(out)
+}
+
+/// Headers from name, value, name, value, starting at `first`.
+pub fn pairs(parts: List[List[u8]], first: usize) -> List[http.Header] {
+    let mut out: List[http.Header] = List.new()
+    let mut i = first
+    while i + 1 < parts.len() {
+        out.push(http.Header(parts[i], parts[i + 1]))
+        i += 2
+    }
+    out
+}
+
+pub fn joined(headers: List[http.Header]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for h in headers {
+        bytes.append(inout out, h.name)
+        out.push(0)
+        bytes.append(inout out, h.value)
+        out.push(0)
+    }
+    out
+}

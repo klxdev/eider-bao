@@ -9,7 +9,7 @@ import bao_core.typescript
 
 extern "c" fn bao_result(data: List[u8])
 
-fn done(code: i32, data: List[u8]) -> i32 uses ffi {
+pub fn done(code: i32, data: List[u8]) -> i32 uses ffi {
     unsafe { bao_result(data) }
     code
 }

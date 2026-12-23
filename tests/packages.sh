@@ -94,7 +94,7 @@ try "not installed" a.mjs nothere "error:the package nothere is not installed"
 try "not installed, with a scope" a.mjs @s/nothere/x "error:the package @s/nothere is not installed"
 try "a scope alone" a.mjs @s "error:not a valid package name"
 try "a package.json that is not JSON" a.mjs broken "error:broken/package.json is not valid"
-only_bao "node: modules" a.mjs node:fs "error:there are no node: modules yet"
+only_bao "node: modules" a.mjs node:http "error:does not have this module yet"
 only_bao "module before main" a.mjs both module
 
 # Bun's additions
@@ -116,12 +116,12 @@ only_bao "missing" app/a.mjs ./missing "error:no such file"
 
 file web/tsconfig.json '{
   // comments, and commas at the end
-  "compilerOptions": { /* paths */ "paths": { "@/*": ["./missing/*", "./src/*"], "@/exact": ["./src/special.ts"], "url": ["./src/url//x.ts"], }, },
+  "compilerOptions": { /* paths */ "paths": { "@/*": ["./missing/*", "./src/*"], "@/exact": ["./src/special.ts"], "addr": ["./src/url//x.ts"], }, },
 }'
 says web/src/a/b.ts; says web/src/special.ts; says web/src/url/x.ts
 only_bao "tsconfig paths" web/m.mjs @/a/b web/src/a/b.ts
 only_bao "tsconfig paths, exact" web/m.mjs @/exact web/src/special.ts
-only_bao "tsconfig paths, // in a string" web/m.mjs url web/src/url/x.ts
+only_bao "tsconfig paths, // in a string" web/m.mjs addr web/src/url/x.ts
 only_bao "tsconfig paths, then packages" web/m.mjs plain plain
 file web/child/tsconfig.json '{ "extends": ["nothere/tsconfig", "../tsconfig"], "compilerOptions": { "strict": true } }'
 only_bao "tsconfig extends" web/child/m.mjs @/a/b web/src/a/b.ts

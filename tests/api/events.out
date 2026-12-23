@@ -1,0 +1,14 @@
+false true [ 'f a true', 'object 7', 'f a true' ]
+[]
+[ 1 ]
+[ 'on', 'listener' ] true AbortError true true 20
+AbortError AbortError: This operation was aborted
+why 1
+true x
+TimeoutError 23
+TypeError
+DataCloneError m 25 Error [object DOMException]
+AbortError
+TypeError fetch failed
+TypeError
+exit code 0

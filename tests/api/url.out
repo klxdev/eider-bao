@@ -1,0 +1,68 @@
+http://example.org/ | http://example.org | http: |  |  | example.org | example.org |  | / |  | 
+https://User:Pa%20ss@example.org/b/c?q=1#f | https://example.org | https: | User | Pa%20ss | example.org | example.org |  | /b/c | ?q=1 | #f
+http://h/a/x?y | http://h | http: |  |  | h | h |  | /a/x | ?y | 
+https://other/p | https://other | https: |  |  | other | other |  | /p |  | 
+http://h/a/b?only | http://h | http: |  |  | h | h |  | /a/b | ?only | 
+http://h/a?q#h | http://h | http: |  |  | h | h |  | /a | ?q | #h
+file:///a/b%20c | null | file: |  |  |  |  |  | /a/b%20c |  | 
+mailto:a@b.c | null | mailto: |  |  |  |  |  | a@b.c |  | 
+data:text/plain,hi there | null | data: |  |  |  |  |  | text/plain,hi there |  | 
+http://[::1]/ | http://[::1] | http: |  |  | [::1] | [::1] |  | / |  | 
+http://xn--mnchen-3ya.de/%C3%A4?%C3%B6#%C3%BC | http://xn--mnchen-3ya.de | http: |  |  | xn--mnchen-3ya.de | xn--mnchen-3ya.de |  | /%C3%A4 | ?%C3%B6 | #%C3%BC
+http://a.b/? | http://a.b | http: |  |  | a.b | a.b |  | / |  | 
+http://a.b/# | http://a.b | http: |  |  | a.b | a.b |  | / |  | 
+http://1.2.0.3/ | http://1.2.0.3 | http: |  |  | 1.2.0.3 | 1.2.0.3 |  | / |  | 
+ws://h/x | ws://h | ws: |  |  | h | h |  | /x |  | 
+blob:https://h/uuid | https://h | blob: |  |  |  |  |  | https://h/uuid |  | 
+x:/a | null | x: |  |  |  |  |  | /a |  | 
+http://a//b/c | http://a | http: |  |  | a | a |  | //b/c |  | 
+nope TypeError Invalid URL ERR_INVALID_URL
+http:// TypeError Invalid URL ERR_INVALID_URL
+http://a b/ TypeError Invalid URL ERR_INVALID_URL
+http://a:99999/ TypeError Invalid URL ERR_INVALID_URL
+http://h/ | http://h | http: |  |  | h | h |  | / |  | 
+/x TypeError Invalid URL ERR_INVALID_URL
+host "x.y" https://u:p@x.y:8080/a/b?q=1#f
+host "x.y:90" https://u:p@x.y:90/a/b?q=1#f
+host "" https://u:p@h.org:8080/a/b?q=1#f
+hostname "z" https://u:p@z:8080/a/b?q=1#f
+hostname "z:1" https://u:p@h.org:8080/a/b?q=1#f
+port "" https://u:p@h.org/a/b?q=1#f
+port "443" https://u:p@h.org/a/b?q=1#f
+port "12ab" https://u:p@h.org:12/a/b?q=1#f
+port "ab" https://u:p@h.org:8080/a/b?q=1#f
+pathname "p q" https://u:p@h.org:8080/p%20q?q=1#f
+pathname "/x/../y?z#" https://u:p@h.org:8080/y%3Fz%23?q=1#f
+pathname "" https://u:p@h.org:8080/?q=1#f
+search "" https://u:p@h.org:8080/a/b#f
+search "?" https://u:p@h.org:8080/a/b?#f
+search "a=ä b" https://u:p@h.org:8080/a/b?a=%C3%A4%20b#f
+hash "" https://u:p@h.org:8080/a/b?q=1
+hash "#x y" https://u:p@h.org:8080/a/b?q=1#x%20y
+hash "n" https://u:p@h.org:8080/a/b?q=1#n
+username "" https://:p@h.org:8080/a/b?q=1#f
+username "é:" https://%C3%A9%3A:p@h.org:8080/a/b?q=1#f
+password "" https://u@h.org:8080/a/b?q=1#f
+password "@" https://u:%40@h.org:8080/a/b?q=1#f
+protocol "http" http://u:p@h.org:8080/a/b?q=1#f
+protocol "http:" http://u:p@h.org:8080/a/b?q=1#f
+protocol "foo" https://u:p@h.org:8080/a/b?q=1#f
+href "http://new/" http://new/
+pathname "x" mailto:a@b
+host "x" mailto:a@b
+port "1" file:///a
+[
+  [ 'a', '1' ],
+  [ 'b', '2' ],
+  [ 'a', '3' ],
+  [ 'c', '' ],
+  [ '%zz', 'é x' ]
+] [ '1', '3' ] null true true 5 a=1&b=2&a=3&c=&%25zz=%C3%A9+x
+http://h/?a=one&c=&%25zz=%C3%A9+x&new=%21%27%28%29%7E*+%26%3D%C3%A4
+y=2&z=1&z=0 ?y=2&z=1&z=0
+http://h/
+a=1&b=x+y a=b&a=c q=%F0%9F%92%B3&bad=%EF%BF%BD false true null
+{"u":"http://h/"} [object URL] [] URLSearchParams { 'a' => '1' }
+/a b/é file:///a%20b/%23c%3F%25 file:///d/
+TypeError ERR_INVALID_URL_SCHEME
+exit code 0

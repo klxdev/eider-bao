@@ -1,18 +1,25 @@
 // The HTTP server. Connections are served by Eider tasks; each request goes to the event loop
 // (loop.ei) and its task waits for the reply.
-import core.sys
+import std.bytes
 import std.chan
+import std.fd
 import std.net
 import std.task
 import std.time
 import http
 import http.server
+import bao_core.fetch
 
 /// The largest u32. eider-http closes a connection after 1000 requests unless told otherwise;
 /// Node and Bun keep it open.
 const NO_LIMIT: u32 = 4294967295
+/// As in Bun.
+const MAX_BODY: usize = 134217728
 
-pub type Call = { method: List[u8], target: List[u8], reply: chan.Channel[http.Response] }
+pub type Call = { server: i64, method: List[u8], target: List[u8], headers: List[u8], body: List[u8], reply: chan.Channel[http.Response] }
+
+/// `stop` makes the task end: no new connections, and the requests in progress are answered.
+pub type Server = { task: Task[()], stop: task.Token }
 
 pub fn zeros(n: usize) -> List[u8] {
     let mut out: List[u8] = List.new()
@@ -20,29 +27,42 @@ pub fn zeros(n: usize) -> List[u8] {
     out
 }
 
-pub fn response(status: i32, kind: List[u8], body: List[u8]) -> http.Response {
-    let mut r = http.respond(status, "text/plain", body)
-    r.headers = List[http.Header(sys.lit("Content-Type"), kind)]
+/// `headers` are name, value, name, value, each ended by a NUL.
+pub fn response(status: i32, headers: List[u8], body: List[u8]) -> http.Response {
+    let mut r = http.response(status)
+    r.headers = fetch.pairs(bytes.split(headers, 0), 0)
+    r.body = body
     r
 }
 
-/// Listens on 127.0.0.1 and serves in a task; `pass` hands a request to the event loop.
-pub fn start(port: i32, pass: fn(Call)) -> Result[Task[()], String] uses io, net, clock, threads {
+/// Listens on an address, so that `Bao.serve` can answer the real port at once: the socket times
+/// 65536 plus the port.
+pub fn listen(host: List[u8], port: i32) -> Result[i64, String] uses io, net {
+    let s = net.listener(net.parse(host, port)?, true)?
+    Ok(s as i64 * 65536 + net.local_addr(s)?.port as i64)
+}
+
+/// Serves what `listen` answered, in a task; `pass` hands a request to the event loop.
+pub fn start(id: i64, listening: i64, pass: fn(Call)) -> Result[Server, String] uses io, net, clock, threads {
     let mut cfg = server.config()
     cfg.max_requests = NO_LIMIT
-    let srv = match server.listen(net.ipv4(127, 0, 0, 1, port), cfg) {
-        Ok(s) => s
-        Err(e) => { return Err("{e}") }
-    }
+    cfg.limits.max_body = MAX_BODY
+    // eider-http cannot take a socket that is already open, so it opens one of its own, which
+    // is replaced.
+    let mut srv = server.listen(net.ipv4(127, 0, 0, 1, 0), cfg)?
+    fd.close(srv.ls)
+    srv.ls = (listening / 65536) as i32
+    srv.addr = net.local_addr(srv.ls)?
     let handler = |q: http.Request| -> http.Response {
         let reply: chan.Channel[http.Response] = chan.bounded(1)
-        pass(Call(q.method, q.target, reply))
+        pass(Call(id, q.method, q.target, fetch.joined(q.headers), q.body, reply))
         match reply.recv(time.never()) {
             chan.Value(r) => r
             _ => http.text(500, "no response")
         }
     }
-    Ok(spawn(|| -> () {
-        let stats = srv.serve(handler, task.root())
-    }))
+    let stop = task.root()
+    Ok(Server(spawn(|| -> () {
+        let stats = srv.serve(handler, stop)
+    }), stop))
 }

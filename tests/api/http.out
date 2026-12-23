@@ -1,0 +1,48 @@
+[
+  [ 'b', '2, 3' ],
+  [ 'content-type', 'text/plain' ],
+  [ 'set-cookie', 'a=1' ],
+  [ 'set-cookie', 'b=2' ]
+] a=1, b=2 [ 'a=1', 'b=2' ] false null [ 'x' ] 4
+[ 'text/plain', 'c=3' ]
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+RangeError
+TypeError
+TypeError
+TypeError
+TypeError
+RangeError
+TypeError
+string text/plain;charset=UTF-8 "é" [ 195, 169 ] true false
+bytes null "hi" [ 104, 105 ] true false
+buffer null "\u0001\u0002" [ 1, 2 ] true false
+blob text/x "blob" [ 98, 108, 111, 98 ] true false
+params application/x-www-form-urlencoded;charset=UTF-8 "a=b+c" [ 97, 61, 98, 43, 99 ] true false
+none null "" [] false true
+number text/plain;charset=UTF-8 "5" [ 53 ] true false
+view null "AB" [ 65, 66 ] true false
+201 Made true default false true false [ 1 ] true
+TypeError
+SyntaxError
+TypeError
+418 [ [ 'a', 'b' ], [ 'content-type', 'application/json' ] ] {"x":1}
+POST http://a.b/x?y#z text/plain;charset=UTF-8 false follow data data true patch
+[ 'a "q"', 'f', 'b', 'a' ] "line\r\nline" n"é.bin x/y 4 blob 2 true
+[ [ 'a', '1' ], [ 'a', 'é ' ] ]
+TypeError
+7 a/b el hello w 7
+[ 'c1', 'c2', 'c3' ] [ 'stream' ] [ 'a', 'b' ]
+[ 'c4', 'c5', 'c6' ] [ 'c4', 'c5', 'c6' ]
+one two one two true
+pull failed
+true
+done { value: undefined, done: true }
+false
+c7
+TypeError
+exit code 0

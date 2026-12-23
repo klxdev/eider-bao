@@ -1,0 +1,18 @@
+import fs, { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile, appendFile, access, copyFile, realpath, symlink, lstat, unlink, rmdir, cp, chmod } from 'fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const dir = await mkdtemp('/tmp/bao-files-'), at = (...p) => join(dir, ...p), clean = (s) => String(s).replaceAll(dir, 'DIR');
+const fails = async (f) => { try { await f(); console.log('no error'); } catch (e) { console.log(e.code, e.code.startsWith('ERR') || clean(e.message), e.syscall, e.path && clean(e.path)); } };
+await writeFile(at('a.txt'), 'é1'); await appendFile(at('a.txt'), new Uint8Array([10])); await writeFile(pathToFileURL(at('b.txt')), 'b', { flag: 'a' }); await writeFile(at('b.txt'), '6869', { encoding: 'hex', flag: 'a' });
+console.log(await readFile(at('a.txt'), 'utf8'), (await readFile(at('a.txt'))).toString('hex'), await readFile(at('b.txt'), { encoding: 'utf8' }), Buffer.isBuffer(readFileSync(at('a.txt'))));
+console.log(clean(await mkdir(at('x/y/z'), { recursive: true })), await mkdir(at('x/y'), { recursive: true }), await mkdir(at('w')));
+await fails(() => mkdir(at('w'))); await fails(() => mkdir(at('no/w'))); await fails(() => readFile(at('no'))); await fails(() => readFile(dir)); await fails(() => readdir(at('no'))); await fails(() => readdir(at('a.txt')));
+await fails(() => stat(at('no'))); await fails(() => access(at('no'))); await fails(() => rm(at('no'))); await fails(() => rm(at('x'))); await fails(() => rmdir(at('x'))); await fails(() => unlink(at('no'))); await fails(() => readFile(5)); await fails(() => readFile('a\0b')); await fails(() => writeFile(at('a.txt'), '', { flag: 'wx' }));
+await copyFile(at('a.txt'), at('x/copy')); await rename(at('b.txt'), at('x/y/moved')); await symlink('a.txt', at('link')); await cp(at('x'), at('x2'), { recursive: true }); await chmod(at('a.txt'), 0o600);
+const s = await stat(at('a.txt')); console.log(s.size, s.isFile(), s.isDirectory(), (s.mode & 0o777).toString(8), s.mtime instanceof Date, Math.abs(Date.now() - s.mtimeMs) < 60000, (await lstat(at('link'))).isSymbolicLink(), clean(await realpath(at('link'))));
+console.log((await readdir(dir)).sort(), (await readdir(dir, { recursive: true })).sort(), (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name).sort());
+console.log(existsSync(dir), existsSync(at('no')), fs.statSync(at('no'), { throwIfNoEntry: false }), fs.readdirSync(at('x')).sort()); await fails(() => fs.readFileSync(at('no'))); fs.mkdirSync(at('s')); fs.writeFileSync(at('s/f'), 'sync'); console.log(fs.readFileSync(at('s/f'), 'utf8'));
+await new Promise((r) => fs.readFile(at('s/f'), 'utf8', (e, t) => { console.log(e, t); r(); })); await new Promise((r) => fs.stat(at('no'), (e, v) => { console.log(e.code, v); r(); }));
+await Promise.all(Array.from({ length: 200 }, (_, i) => writeFile(at('w', `${i}`), `${i}`))); console.log((await Promise.all((await readdir(at('w'))).map((n) => readFile(at('w', n), 'utf8')))).reduce((a, b) => a + +b, 0));
+await rm(at('no'), { force: true }); await rm(dir, { recursive: true }); console.log(existsSync(dir));
