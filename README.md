@@ -27,15 +27,24 @@ and in the browser.
   yet: workspaces, `overrides`, git and file dependencies, and private registries.
 - **Modules.** ES modules from files and packages, with `exports` and `imports` in
   `package.json`, JSON modules, dynamic `import`, top-level `await` and `import.meta`. As in Bun,
-  imports may leave out extensions and `index` files. CommonJS packages do not load yet.
+  imports may leave out extensions and `index` files.
+- **CommonJS.** `require`, `module` and `exports`, from the same resolver; ES modules can import
+  CommonJS ones with their named exports, and `require` loads ES modules that have no top-level
+  `await`. Native addons (`.node`) do not load.
 - **Web APIs.** `fetch`, `Request`, `Response`, `Headers`, `FormData`, `Blob`, `File`, `URL`,
   `URLSearchParams`, `ReadableStream`, `TextEncoder`, `TextDecoder`, `AbortController`, events,
-  `structuredClone`, `performance`, timers, `console`, and random values from `crypto`. There
-  is no `crypto.subtle`, `WritableStream` or `WebSocket`.
+  `structuredClone`, `performance`, timers, `console`, `URLPattern`, `MessageChannel`,
+  `BroadcastChannel`, `reportError` and `crypto`. The body of a `fetch` response is read as it
+  comes; that of a request is sent whole. `crypto.subtle` lacks AES-CBC and AES-CTR, RSA
+  encryption, making RSA keys, and P-521. There is no `WritableStream` or `WebSocket`.
 - **`Bao.serve({ port, hostname, fetch, error })`**, on 127.0.0.1 unless told otherwise. The body
   of an answer is collected before it is sent, also when it is a stream.
-- **`node:` modules:** `path`, `url`, `process`, `buffer`, `timers` and `fs`, the last two also
-  with `/promises`.
+- **`node:` modules:** `assert`, `buffer`, `crypto`, `events`, `fs`, `module`, `os`, `path`,
+  `perf_hooks`, `process`, `querystring`, `stream`, `string_decoder`, `timers`, `tty`, `url` and
+  `util`. The others, such as `http`, `child_process` and `async_hooks`, load, but fail with an
+  error that names them when they are used.
+- **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
+  the `uncaughtException` and `unhandledRejection` events.
 - **The end of a program.** It ends when no timer, operation or server is left, and with exit
   code 1 on an uncaught error, a rejection that nothing handles, or a top-level `await` that
   nothing will settle.

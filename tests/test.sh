@@ -5,6 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 bao=$root/build/bao
 tmp=$(mktemp -d)
 server=
+running=()
 trap '[ -n "$server" ] && kill "$server" 2>/dev/null; rm -rf "$tmp"' EXIT
 failed=0
 check() { # name expected actual
@@ -93,13 +94,15 @@ out=$(timeout 10 "$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?
 check "port in use: exit code" 1 "$code"
 case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" "... cannot listen ..." "$out" ;; esac
 
-"$root/tests/packages.sh" || failed=1
-
-"$root/tests/typescript/run.sh" || failed=1
-
-"$root/tests/api/run.sh" || failed=1
-
-"$root/tests/install/run.sh" || failed=1
+# These do not depend on each other.
+suites=(packages.sh typescript/run.sh api/run.sh install/run.sh node/run.sh node/process.sh commonjs/run.sh fetch/run.sh)
+for suite in "${suites[@]}"; do
+  { "$root/tests/$suite" > "$tmp/${suite//\//-}.log" 2>&1 || touch "$tmp/failed"; } &
+  running+=($!)
+done
+wait "${running[@]}"
+for suite in "${suites[@]}"; do cat "$tmp/${suite//\//-}.log"; done
+[ -e "$tmp/failed" ] && failed=1
 
 [ $failed = 0 ] && echo "all tests passed"
 exit $failed

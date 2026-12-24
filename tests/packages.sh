@@ -94,7 +94,6 @@ try "not installed" a.mjs nothere "error:the package nothere is not installed"
 try "not installed, with a scope" a.mjs @s/nothere/x "error:the package @s/nothere is not installed"
 try "a scope alone" a.mjs @s "error:not a valid package name"
 try "a package.json that is not JSON" a.mjs broken "error:broken/package.json is not valid"
-only_bao "node: modules" a.mjs node:http "error:does not have this module yet"
 only_bao "module before main" a.mjs both module
 
 # Bun's additions
