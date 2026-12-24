@@ -3,10 +3,22 @@ const EventEmitter = require('events');
 const { Duplex } = require('stream');
 const { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, codeOf, nextId, splitAddress, http: host, check } = globalThis.__bao_internal;
 
-const isIPv4 = (text) => /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?!$)|$)){4}$/.test(String(text));
+const isIPv4 = (text) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(String(text));
+// Eight groups, or fewer with one `::`; an IPv4 address may stand for the last two.
 const isIPv6 = (text) => {
-  text = String(text).replace(/%[\w.]+$/, '');
-  return text.includes(':') && !/[^\da-f:.]/i.test(text) && __bao_url(`http://[${text}]/`) != null;
+  const halves = String(text).replace(/%[\da-z.:-]+$/i, '').split('::');
+  if (halves.length > 2) return false;
+  let count = 0;
+  for (const [i, half] of halves.entries()) {
+    if (half === '' && halves.length === 2) continue;
+    const groups = half.split(':');
+    for (const [k, group] of groups.entries()) {
+      if (/^[\da-f]{1,4}$/i.test(group)) count++;
+      else if (i === halves.length - 1 && k === groups.length - 1 && isIPv4(group)) count += 2;
+      else return false;
+    }
+  }
+  return halves.length === 2 ? count < 8 : count === 8;
 };
 const isIP = (text) => (isIPv4(text) ? 4 : isIPv6(text) ? 6 : 0);
 // What the TLS library says of a certificate, and the codes that programs know.

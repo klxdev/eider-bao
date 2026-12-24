@@ -373,9 +373,10 @@ class Agent extends EventEmitter {
     this.freeSockets = {};
     this.requests = {};
   }
-  getName(options = {}) { return `${options.host ?? 'localhost'}:${options.port ?? ''}:${options.localAddress ?? ''}${options.socketPath ? `:${options.socketPath}` : ''}${options.servername ? `:${options.servername}` : ''}`; }
+  getName(options = {}) { return `${options.host || 'localhost'}:${options.port || ''}:${options.localAddress || ''}${options.family === 4 || options.family === 6 ? `:${options.family}` : ''}${options.socketPath ? `:${options.socketPath}` : ''}`; }
   createConnection(options, callback) { return net.connect(options, callback); }
-  addRequest(request, options) {
+  addRequest(request, options, port, localAddress) {
+    if (typeof options === 'string') options = { host: options, port, localAddress }; // the old form
     options = { ...options, ...this.options };
     if (options.socketPath) options.path = options.socketPath;
     else delete options.path;

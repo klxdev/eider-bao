@@ -18,7 +18,7 @@ symbols = [
 
 [deps.http]
 git = "https://github.com/klxdev/eider-http.git"
-rev = "0c5ae3bbdaa36f4402ae6f7a3996e9569860bd7b" # 0.10.2 and: streamed answers notice a client that has gone, and keep their length; HEAD answers have a length
+rev = "9b92d4fc93c837d3b2e72a410aecb8dbcb763b8d" # 0.10.2 and: HTTP/1.0 clients get no chunks; streamed answers notice a client that has gone, and keep their length; HEAD answers have a length
 uses = ["clock", "fs", "io", "net", "threads"]
 
 # a certificate of the program's own, for servers that ask; the version is eider-http's
