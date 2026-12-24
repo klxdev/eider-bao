@@ -1,0 +1,100 @@
+evaluate first
+evaluate second
+apply second object first undefined
+apply first object first undefined
+evaluate id
+apply id object id undefined
+evaluate many
+apply many object many undefined
+evaluate mode
+apply mode object mode undefined
+evaluate level
+apply level object level undefined
+evaluate paint
+apply paint object paint undefined
+evaluate date
+apply date object date undefined
+evaluate union
+apply union object union undefined
+evaluate texts
+apply texts object texts undefined
+evaluate shape
+apply shape object shape undefined
+evaluate local
+apply local object local undefined
+evaluate generic
+apply generic object generic undefined
+evaluate map
+apply map object map undefined
+evaluate typed map
+apply typed map object typed undefined
+evaluate spaced
+apply spaced object spaced undefined
+evaluate fn
+apply fn object fn undefined
+evaluate partial
+apply partial object partial undefined
+evaluate method
+inject c object method 2
+inject a object method 0
+apply method object method value,writable,enumerable,configurable
+evaluate waits
+apply waits object waits value,writable,enumerable,configurable
+evaluate none
+apply none object none value,writable,enumerable,configurable
+evaluate is
+apply is object is value,writable,enumerable,configurable
+evaluate getter
+apply getter object value get,set,enumerable,configurable
+inject three object params 1
+inject two object params 1
+inject only object params 0
+evaluate static
+apply static function count undefined
+evaluate last
+apply last function last value,writable,enumerable,configurable
+evaluate class 1
+evaluate class 2
+inject Main function undefined 1
+apply class 2 function undefined undefined
+apply class 1 function undefined undefined
+  first type="String"
+  id type="String"
+  many type="Array"
+  mode type="Number"
+  level type="Object"
+  paint type="String"
+  date type="Object"
+  union type="Object"
+  texts type="String"
+  shape type="Object"
+  local type="Object"
+  generic type="Object"
+  map type="Object"
+  typed type="Map"
+  spaced type="Service"
+  fn type="Function"
+  partial type="Object"
+  method returntype="Promise" paramtypes=["String","Object","Boolean"] type="Function"
+  waits returntype="Promise" paramtypes=[] type="Function"
+  none returntype=undefined paramtypes=[] type="Function"
+  is returntype="Boolean" paramtypes=["Object"] type="Function"
+  value paramtypes=[] type="Number"
+  params returntype=undefined paramtypes=["BigInt","Symbol"] type="Function"
+  count type="Object"
+  last returntype=undefined paramtypes=["Service"] type="Function"
+  class paramtypes=["Service","Main","Object","Number"]
+[
+  'service', 'main',
+  'first',   'mode',
+  'level',   'union',
+  'texts',   'map',
+  'typed',   'fn'
+] 3 x
+tracked n undefined 6 true
+tracked full [ '_name', 'sealed', '_empty' ]
+false true
+constructor service service2 service [ 'service', 'first', 'second one', 'f4' ]
+service!
+evaluate default
+apply default function undefined undefined

@@ -495,6 +495,25 @@ pub fn compiler_options(file: List[u8]) -> Result[Option[typescript.Options], Li
         None => { return Ok(Some(o)) }
     }
     if let Some(v) = setting(config, "verbatimModuleSyntax", 0)? { o.keep_imports = is(v, "true") }
+    if o.ts {
+        if let Some(v) = setting(config, "experimentalDecorators", 0)? { o.old_decorators = is(v, "true") }
+        if let Some(v) = setting(config, "emitDecoratorMetadata", 0)? { o.metadata = is(v, "true") }
+        let strict = if let Some(v) = setting(config, "strict", 0)? { is(v, "true") } else { false }
+        o.strict_nulls = if let Some(v) = setting(config, "strictNullChecks", 0)? { is(v, "true") } else { strict }
+        match setting(config, "useDefineForClassFields", 0)? {
+            Some(v) => { o.assign = is(v, "false") }
+            None => {
+                // TypeScript's default is to define fields as JavaScript does from ES2022 on.
+                if let Some(v) = setting(config, "target", 0)? {
+                    let mut target: List[u8] = List.new()
+                    for c in v { target.push(if c >= 65 && c <= 90 { c + 32 } else { c }) }
+                    for old in ["es3", "es5", "es6", "es2015", "es2016", "es2017", "es2018", "es2019", "es2020", "es2021"] {
+                        if is(target, old) { o.assign = true }
+                    }
+                }
+            }
+        }
+    }
     if o.jsx {
         if let Some(v) = setting(config, "jsx", 0)? { o.classic = is(v, "react") }
         if let Some(v) = setting(config, "jsxImportSource", 0)? { o.source = v }

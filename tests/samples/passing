@@ -1,6 +1,7 @@
 access-log
 build-server
 docs-site
+help-desk
 job-queue
 library-api
 link-check

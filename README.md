@@ -21,7 +21,8 @@ run on the server and in the browser.
 ## What works
 
 - **TypeScript and JSX.** Types are removed, not checked. Enums, namespaces, parameter
-  properties and `using` work; decorators, `export =` and `import x = require()` do not yet.
+  properties, `using`, `export =` and decorators work: the standard ones, and those of
+  `experimentalDecorators` with `emitDecoratorMetadata`, for NestJS or TypeORM.
   `jsx`, `jsxImportSource` and `paths` in `tsconfig.json` are followed. `Bao.Transpiler` gives
   programs the same compiler.
 - **Packages.** `bao install`, `add`, `remove` and `update` put npm packages into `node_modules`

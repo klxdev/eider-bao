@@ -21,10 +21,14 @@ pub type Options = {
     factory: List[u8],
     fragment: List[u8],
     keep_imports: bool, // verbatimModuleSyntax: drop only what says `type`
+    old_decorators: bool, // experimentalDecorators
+    metadata: bool, // emitDecoratorMetadata
+    assign: bool, // not useDefineForClassFields: a field without a value is only a type
+    strict_nulls: bool,
 }
 
 pub fn options() -> Options {
-    Options(true, false, false, sys.lit("react"), sys.lit("React.createElement"), sys.lit("React.Fragment"), false)
+    Options(true, false, false, sys.lit("react"), sys.lit("React.createElement"), sys.lit("React.Fragment"), false, false, false, false, false)
 }
 
 /// Where the source is wrong (a byte offset), and why.
@@ -45,10 +49,36 @@ const PRIVATE: u8 = 6
 type Declared = { s: usize, e: usize, scope: i32, is_type: bool }
 
 // `s` to `e` includes the comma after it.
-type Specifier = { s: usize, e: usize, local: List[u8], is_type: bool }
+// `imported` is its name in the other module, `default` or `*`.
+type Specifier = { s: usize, e: usize, local: List[u8], is_type: bool, imported: List[u8] }
 // `comma` is the place of the comma in `import a, * as b`, or 0.
-type Import = { s: usize, e: usize, comma: usize, specifiers: List[Specifier] }
+type Import = { s: usize, e: usize, comma: usize, specifiers: List[Specifier], from: List[u8] }
 type Export = { s: usize, e: usize, specifiers: List[Specifier] }
+
+// A class while it is read. Its decorators, and those of its members, go through the object `id`
+// (js/decorators.js).
+type Class = {
+    id: List[u8],
+    name: List[u8], // the variable that gets what the decorators of the class answer
+    decorated: bool,
+    used: bool, // needs `id`
+    count: usize, // elements with standard decorators
+    access: List[u8], // to private ones
+    starts: bool, // something is to be done for each new object
+    fields: List[Field], // for `assign`
+    properties: usize, // the edit that sets the constructor's parameter properties, and 1; or 0
+    more: List[u8], // old decorators of the constructor's parameters, and their types
+}
+
+// A field with a value. The edits at its name, after the name and after its value are empty, until
+// the class was read.
+type Field = { at: usize, name: usize, value: usize, plain: bool, computed: bool, private: List[u8], decorated: bool }
+
+// The parameters of a function that was read last, for old decorators.
+type Signature = { decorators: List[u8], types: List[Option[Mark]], rest: bool, result: Option[Mark], waits: bool }
+
+// `import x = require("y")`: from `import` to its end, and where `require` is.
+type Require = { s: usize, e: usize, word: usize, local: List[u8], exported: bool }
 
 type Enum = { name: List[u8], members: List[List[u8]], strings: List[bool] }
 
@@ -84,11 +114,24 @@ type Parser = {
     not_arrows: Map[usize, bool], // where an arrow function was tried in vain; nested ones would take forever
     envs: i32, // blocks with `using`
     jsx_used: bool,
+    ids: u64, // names for the output
+    naming: List[u8], // the variable that a class expression is for
+    type_at: Option[Mark], // the type that was read last
+    awaits: bool, // this function has read an `await`
+    signature: Signature,
+    properties: usize, // see Class
+    aliases: Map[List[u8], List[u8]], // types that are another name for a simple one: what they are at run time
+    metas: List[List[u8]], // imported names that the metadata of old decorators has
+    requires: List[Require],
+    module_exports: Option[(usize, usize, usize)], // `export =`: its start, the end of `=`, its end
+    is_module: bool, // has an import or export that stays
 }
+
+fn no_signature() -> Signature { Signature(List.new(), List.new(), false, None, false) }
 
 fn parser(src: List[u8], opt: Options) -> Result[Parser, Fail] {
     let mut p = Parser(src, opt, END, 0, 0, 0, false, false, false, false, List.new(), List.new(), List.new(), List.new(), List.new(),
-        List.new(), List.new(), List.new(), None, 0, 0, 0, Map.new(), 0, false)
+        List.new(), List.new(), List.new(), None, 0, 0, 0, Map.new(), 0, false, 0, List.new(), None, false, no_signature(), 0, Map.new(), List.new(), List.new(), None, false)
     if src.len() > 1 && src[0] == 35 && src[1] == 33 {
         while p.e < src.len() && src[p.e] != 10 { p.e += 1 }
     }
@@ -662,7 +705,9 @@ impl Parser {
         if !self.opt.ts || !self.is(":") { return Ok(()) }
         let s = self.s
         self.next()?
+        let at = self.mark()
         self.type_()?
+        self.type_at = Some(at)
         self.erase(s, self.pe)
         Ok(())
     }
@@ -702,6 +747,8 @@ impl Parser {
     // No tree is built, so precedence does not matter: operands and operators alternate.
     fn assignment(inout self) -> Result[(), Fail] {
         if self.arrow()? { return Ok(()) }
+        let first = self.s
+        let first_end = if self.t == NAME { self.e } else { 0 }
         while true {
             self.unary()?
             while self.opt.ts && !self.nl && (self.word("as") || self.word("satisfies")) {
@@ -724,8 +771,12 @@ impl Parser {
             }
             let (width, assigns) = self.operator()
             if width == 0 { return Ok(()) }
+            let before = self.pe
             self.go(self.s + width)?
-            if assigns { return self.assignment() }
+            if assigns {
+                if before == first_end { self.name_class(self.slice(first, first_end)) }
+                return self.assignment()
+            }
         }
         Ok(())
     }
@@ -753,6 +804,7 @@ impl Parser {
     }
 
     fn unary(inout self) -> Result[(), Fail] {
+        if self.word("await") { self.awaits = true }
         while true {
             if self.t == PUNCT && (self.is("!") || self.is("-") || self.is("+") || self.is("~") || self.is("++") || self.is("--")) {
                 self.next()?
@@ -913,13 +965,7 @@ impl Parser {
     fn primary(inout self) -> Result[(), Fail] {
         if self.t == NAME {
             if self.is("function") { return self.function_expression() }
-            if self.is("class") {
-                self.next()?
-                let scope = self.open_scope()
-                self.class()?
-                self.scope = scope
-                return Ok(())
-            }
+            if self.is("class") { return self.class_expression() }
             if self.is("async") {
                 let after = self.peek()?
                 if !after.nl && self.reads(after, "function") {
@@ -973,7 +1019,7 @@ impl Parser {
             self.replace(s, self.e, text)
             return self.next()
         }
-        if self.is("@") { return self.fail("Decorators are not supported yet") }
+        if self.is("@") { return self.class_expression() }
         self.unexpected()
     }
 
@@ -1048,7 +1094,9 @@ impl Parser {
                 } else if modified || star {
                     return self.fail("Expected (")
                 } else if self.is(":") {
+                    let key = self.slice(name.s, name.e)
                     self.next()?
+                    if name.t != PUNCT { self.name_class(key) }
                     self.assignment()?
                 } else if name.t == NAME {
                     let after = self.mark()
@@ -1058,6 +1106,7 @@ impl Parser {
                     self.next()?
                     if self.is("=") { // { a = 1 } as a target
                         self.next()?
+                        self.name_class(self.slice(name.s, name.e))
                         self.assignment()?
                     }
                 } else {
@@ -1201,6 +1250,13 @@ impl Parser {
 
     // From `=>`.
     fn arrow_body(inout self) -> Result[(), Fail] {
+        let awaits = self.awaits
+        self.arrow_inside()?
+        self.awaits = awaits
+        Ok(())
+    }
+
+    fn arrow_inside(inout self) -> Result[(), Fail] {
         self.next()?
         if self.is(r"{") {
             let saved = self.inner()
@@ -1223,7 +1279,11 @@ impl Parser {
         let saved = self.inner()
         let scope = self.open_scope()
         let props = self.parameters(constructor)?
+        self.type_at = None
         self.annotation()?
+        self.signature.result = self.type_at
+        let signature = self.signature.copy()
+        let awaits = self.awaits
         self.outer(saved)
         if !self.is(r"{") {
             if !self.opt.ts { return self.fail(r"Expected {") }
@@ -1245,20 +1305,38 @@ impl Parser {
                 bytes.append(inout text, p)
             }
             text.push(59)
+            self.properties = self.edits.len() + 1
             self.insert(if self.super_end > 0 { self.super_end } else { open }, text)
         }
         self.super_end = outer_super
         self.scope = scope
+        self.signature = signature
+        self.awaits = awaits
         Ok(true)
     }
 
     // The answer names the parameters that are also properties.
     fn parameters(inout self, constructor: bool) -> Result[List[List[u8]], Fail] {
         let mut props: List[List[u8]] = List.new()
+        let mut found = no_signature()
         self.next()?
         let saved = self.inner()
         while !self.is(")") {
-            if self.is("@") { return self.fail("Decorators are not supported yet") }
+            if self.is("@") {
+                if !self.opt.old_decorators { return self.fail("Decorators of parameters need `experimentalDecorators` in tsconfig.json") }
+                let from = self.edits.len()
+                let at = self.s
+                let edit = self.decorators(List.new())?
+                let text = self.render(at, self.pe, from)
+                self.undo_edits(from)
+                self.erase(at, self.pe)
+                put(inout found.decorators, "...$C.at(")
+                bytes.append(inout found.decorators, bytes.from_u64(found.types.len() as u64))
+                put(inout found.decorators, ",[")
+                let flat = bytes.find(text, sys.lit("//"), 0).is_none() && bytes.find_byte(text, 96, 0).is_none()
+                bytes.append(inout found.decorators, if flat { one_line(text) } else { text })
+                put(inout found.decorators, "]),")
+            }
             let s = self.s
             if self.opt.ts && self.word("this") {
                 self.next()?
@@ -1275,22 +1353,30 @@ impl Parser {
                 self.next()?
                 prop = true
             }
-            if self.is("...") { self.next()? }
+            if self.is("...") {
+                self.next()?
+                found.rest = true
+            }
             if prop { props.push(self.slice(self.s, self.e)) }
+            let parameter = if self.t == NAME { self.slice(self.s, self.e) } else { List.new() }
             self.binding()?
             if self.opt.ts && self.is("?") {
                 self.erase(self.s, self.e)
                 self.next()?
             }
+            self.type_at = None
             self.annotation()?
+            found.types.push(self.type_at)
             if self.is("=") {
                 self.next()?
+                self.name_class(parameter)
                 self.assignment()?
             }
             if self.is(",") { self.next()? } else if !self.is(")") { return self.fail("Expected ) or ,") }
         }
         self.outer(saved)
         self.next()?
+        self.signature = found
         Ok(props)
     }
 
@@ -1314,21 +1400,25 @@ impl Parser {
                 self.binding()?
                 continue
             }
+            let mut name: List[u8] = List.new()
             if object {
                 let m = self.mark()
                 self.key()?
                 if self.is(":") {
                     self.next()?
+                    if self.t == NAME { name = self.slice(self.s, self.e) }
                     self.binding()?
                 } else {
                     self.reset(m)
-                    let name = self.new_name()?
+                    name = self.new_name()?
                 }
             } else {
+                if self.t == NAME { name = self.slice(self.s, self.e) }
                 self.binding()?
             }
             if self.is("=") {
                 self.next()?
+                self.name_class(name)
                 self.assignment()?
             }
             if !self.is(",") && !self.is(r"}") && !self.is("]") { return self.fail("Expected ,") }
@@ -1339,9 +1429,182 @@ impl Parser {
 
     // ---- Classes
 
+    // Before a value: a class there without a name gets this one.
+    fn name_class(inout self, name: List[u8]) {
+        if self.word("class") || self.is("@") { self.naming = if name.len() > 1 && (name[0] == 34 || name[0] == 39) { bytes.slice(name, 1, name.len() - 1) } else { name } }
+    }
+
+    fn new_id(inout self, prefix: str) -> List[u8] {
+        self.ids += 1
+        bytes.concat(sys.lit(prefix), bytes.from_u64(self.ids))
+    }
+
+    fn new_class(inout self) -> Class { Class(self.new_id("$c"), List.new(), false, false, 0, List.new(), false, List.new(), 0, List.new()) }
+
+    // `@a @b(c)` become the elements of a list, whose start is `before`. Answers the edit that has
+    // that text.
+    fn decorators(inout self, before: List[u8]) -> Result[usize, Fail] {
+        let edit = self.edits.len()
+        while self.is("@") {
+            self.replace(self.s, self.e, if self.edits.len() == edit { before } else { List.new() })
+            self.next()?
+            if self.is("(") {
+                self.primary()?
+            } else {
+                if self.t != NAME { return self.fail("Expected a decorator") }
+                self.refer()
+                self.next()?
+                // Not `[`: that is the name of a member.
+                while true {
+                    if self.is(".") {
+                        self.next()?
+                        if self.t != NAME && self.t != PRIVATE { return self.fail("Expected a property name") }
+                        self.next()?
+                    } else if self.is("(") {
+                        self.arguments()?
+                    } else if self.is("!") && self.opt.ts {
+                        self.erase(self.s, self.e)
+                        self.next()?
+                    } else if self.is("<") && self.opt.ts {
+                        let s = self.s
+                        self.type_arguments()?
+                        self.erase(s, self.pe)
+                    } else {
+                        break
+                    }
+                }
+            }
+            self.insert(self.pe, List[44 as u8])
+        }
+        Ok(edit)
+    }
+
+    // The object for the decorators of a class: up to where they are.
+    fn class_head(self, c: Class) -> List[u8] {
+        let mut text = c.id.copy()
+        put(inout text, if self.opt.old_decorators { "=__bao_decorate_old(" } else { "=__bao_decorate([" })
+        if self.opt.old_decorators && c.decorated { put(inout text, "()=>[") }
+        text
+    }
+
+    fn class_head_end(self, c: Class) -> str {
+        if !self.opt.old_decorators { "])" } else if c.decorated { "])" } else { ")" }
+    }
+
+    // A class declaration at its first decorator, `abstract` or `class`. `start` is at `export`, if
+    // that was read already.
+    fn class_statement(inout self, start: usize, exported: bool, by_default: bool) -> Result[(), Fail] {
+        let mut c = self.new_class()
+        let mut out = exported
+        let mut default_ = by_default
+        let head = self.edits.len()
+        self.insert(start, List.new())
+        if self.is("@") {
+            c.decorated = true
+            if exported { self.erase(start, self.pe) }
+            let list = self.decorators(List.new())?
+            if !exported && self.word("export") {
+                if self.scope != 0 { return self.fail("In a namespace, decorators must come after `export`") }
+                let s = self.s
+                out = true
+                self.next()?
+                if self.word("default") {
+                    default_ = true
+                    self.next()?
+                }
+                self.erase(s, self.pe)
+            }
+        }
+        if self.opt.ts && self.word("abstract") {
+            self.erase(self.s, self.e)
+            self.next()?
+        }
+        if !self.word("class") { return self.fail("Expected a class") }
+        if c.decorated {
+            let after = self.peek()?
+            let named = after.t == NAME && !self.reads(after, "extends") && !self.reads(after, "implements")
+            c.name = if named { self.slice(after.s, after.e) } else { self.new_id("$default") }
+            let mut text = sys.lit(self.class_head_end(c))
+            put(inout text, if out && !default_ { ";export let " } else { ";let " })
+            bytes.append(inout text, c.name)
+            put(inout text, r";({")
+            bytes.append(inout text, quote(if named { c.name } else { sys.lit("default") }))
+            put(inout text, ":class")
+            self.replace(self.s, self.e, text)
+        }
+        self.next()?
+        self.class(inout c)?
+        if !c.decorated && !c.used { return Ok(()) }
+        let mut text = sys.lit("const ")
+        bytes.append(inout text, self.class_head(c))
+        if !c.decorated {
+            put(inout text, self.class_head_end(c))
+            text.push(59)
+        }
+        self.edits[head].text = text
+        if c.decorated {
+            let mut tail = sys.lit(r"});")
+            if default_ {
+                put(inout tail, r"export{")
+                bytes.append(inout tail, c.name)
+                put(inout tail, r" as default};")
+            }
+            self.insert(self.pe, tail)
+        }
+        Ok(())
+    }
+
+    fn class_expression(inout self) -> Result[(), Fail] {
+        let mut c = self.new_class()
+        let naming = self.naming.take()
+        let awaits = self.awaits
+        self.awaits = false
+        let scope = self.open_scope()
+        let head = self.edits.len()
+        self.insert(self.s, List.new())
+        if self.is("@") {
+            c.decorated = true
+            let list = self.decorators(List.new())?
+        }
+        if !self.word("class") { return self.fail("Expected a class") }
+        let after = self.peek()?
+        let named = after.t == NAME && !self.reads(after, "extends") && !self.reads(after, "implements")
+        if c.decorated && named { c.name = self.slice(after.s, after.e) }
+        let word = self.edits.len()
+        self.insert(self.s, List.new())
+        self.next()?
+        self.class(inout c)?
+        self.scope = scope
+        let waits = self.awaits
+        self.awaits = awaits || waits
+        if !c.decorated && !c.used { return Ok(()) }
+        // (()=>{const $c1=__bao_decorate([a,]);let A;({"A":class{ }});return $c1.value})()
+        let mut text = sys.lit(if waits { r"(await(async()=>{const " } else { r"(()=>{const " })
+        bytes.append(inout text, self.class_head(c))
+        self.edits[head].text = text
+        let mut middle = sys.lit(self.class_head_end(c))
+        if c.name.len() > 0 {
+            put(inout middle, ";let ")
+            bytes.append(inout middle, c.name)
+        }
+        put(inout middle, r";({")
+        bytes.append(inout middle, quote(if c.name.len() > 0 { c.name } else { naming }))
+        middle.push(58)
+        self.edits[word].text = middle
+        let mut tail = sys.lit(r"});return ")
+        bytes.append(inout tail, c.id)
+        put(inout tail, if waits { r".value})())" } else { r".value})()" })
+        self.insert(self.pe, tail)
+        Ok(())
+    }
+
     // After the word `class`.
-    fn class(inout self) -> Result[(), Fail] {
-        if self.t == NAME && !self.is("extends") && !self.is("implements") { let name = self.new_name()? }
+    fn class(inout self, inout c: Class) -> Result[(), Fail] {
+        if self.t == NAME && !self.is("extends") && !self.is("implements") {
+            // The name is then a variable outside of the class, which the decorators can change.
+            if c.name.len() > 0 { self.erase(self.s, self.e) }
+            let name = self.new_name()?
+        }
         self.erase_parameters()?
         if self.word("extends") {
             self.next()?
@@ -1359,26 +1622,125 @@ impl Parser {
             self.erase(s, self.pe)
         }
         self.expect(r"{", r"Expected {")?
+        let first = self.edits.len()
+        self.insert(self.pe, List.new())
         let saved = self.inner()
         while !self.is(r"}") {
-            if self.is(";") { self.next()? } else { self.member()? }
+            if self.is(";") { self.next()? } else { self.member(inout c)? }
         }
         self.outer(saved)
+        self.assign_fields(c)
+        if c.decorated || c.used {
+            let mut set: List[u8] = List.new()
+            if c.name.len() > 0 {
+                set = c.name.copy()
+                set.push(61)
+            }
+            let mut start: List[u8] = List.new()
+            let mut end = sys.lit(r";static{")
+            if self.opt.old_decorators {
+                if c.name.len() > 0 {
+                    put(inout start, r"static{")
+                    bytes.append(inout start, set)
+                    put(inout start, r"this}")
+                }
+                bytes.append(inout end, set)
+                bytes.append(inout end, c.id)
+                put(inout end, ".end(this")
+                if c.more.len() > 0 {
+                    put(inout end, ",()=>[")
+                    bytes.append(inout end, c.more)
+                    end.push(93)
+                }
+                put(inout end, r")}")
+            } else {
+                put(inout start, r"static{")
+                bytes.append(inout start, set)
+                bytes.append(inout start, c.id)
+                put(inout start, r".apply(this,{")
+                bytes.append(inout start, c.access)
+                put(inout start, r"})}")
+                if c.starts {
+                    put(inout start, "#$start=")
+                    bytes.append(inout start, c.id)
+                    put(inout start, ".begin(this);")
+                }
+                bytes.append(inout end, c.id)
+                put(inout end, r".done()}")
+            }
+            self.edits[first].text = start
+            self.insert(self.s, end)
+        }
         self.next()
     }
 
-    fn member(inout self) -> Result[(), Fail] {
+    // Without `useDefineForClassFields` a field is `this.name = value`. That matters where a decorator
+    // has put something on the prototype, and where the value needs a parameter property, which the
+    // constructor sets first: then it is in a method that the constructor calls.
+    fn assign_fields(inout self, c: Class) {
+        let mut calls: List[u8] = List.new()
+        for f in c.fields {
+            if c.properties == 0 && !f.decorated { continue }
+            let id = self.new_id("#$f")
+            let mut text: List[u8] = List.new()
+            if f.private.len() > 0 {
+                text = f.private.copy()
+                text.push(59)
+            }
+            bytes.append(inout text, id)
+            put(inout text, if c.properties > 0 { r"(){this" } else { "=this" })
+            if f.plain { text.push(46) } else if !f.computed { text.push(91) }
+            self.edits[f.at].text = text
+            if !f.plain && !f.computed { self.edits[f.name].text = List[93 as u8] }
+            if c.properties > 0 {
+                self.edits[f.value].text = sys.lit(r"}")
+                put(inout calls, "this.")
+                bytes.append(inout calls, id)
+                put(inout calls, "();")
+            }
+        }
+        if c.properties > 0 { bytes.append(inout self.edits[c.properties - 1].text, calls) }
+    }
+
+    // `$c1.name(` and an element's number
+    fn call(self, c: Class, name: str, k: usize) -> List[u8] {
+        let mut text = c.id.copy()
+        text.push(46)
+        put(inout text, name)
+        text.push(40)
+        bytes.append(inout text, bytes.from_u64(k as u64))
+        text
+    }
+
+    fn member(inout self, inout c: Class) -> Result[(), Fail] {
         let start = self.s
         let edits = self.edits.len()
-        if self.is("@") { return self.fail("Decorators are not supported yet") }
+        let mut head = edits // the edit at the first decorator
+        let decorated = self.is("@")
+        if decorated { head = self.decorators(List.new())? }
+        let old = decorated && self.opt.old_decorators
+        if old {
+            let mut text = sys.lit(r";static{")
+            bytes.append(inout text, c.id)
+            put(inout text, ".add(()=>[")
+            self.edits[head].text = text
+            self.insert(self.pe, sys.lit(r"])}"))
+        }
+        let mut standard = decorated && !old
+        let own = self.edits.len()
+        let from = self.s
         let mut ambient = false
         let mut is_static = false
+        let mut waits = false
+        let mut accessor = false
+        let mut kind = "method"
         while self.t == NAME && self.is_modifier()? {
+            let (s, e) = (self.s, self.e)
             if self.opt.ts && (self.is("abstract") || self.is("declare")) {
                 ambient = true
                 self.next()?
             } else if self.opt.ts && (self.is("public") || self.is("private") || self.is("protected") || self.is("readonly") || self.is("override")) {
-                let (s, e, first) = (self.s, self.e, self.s == start)
+                let first = s == start
                 self.next()?
                 // `a = 1⏎ readonly [b] = 2`: the lines must not run together
                 if first && (self.is("[") || self.is("*")) { self.erase_statement(s, e) } else { self.erase(s, e) }
@@ -1386,13 +1748,37 @@ impl Parser {
                 self.next()?
                 is_static = true
                 if self.is(r"{") { return self.block() }
-            } else if self.is("async") || self.is("get") || self.is("set") || self.is("accessor") {
+                if standard { self.erase(s, e) }
+            } else if self.is("async") || self.is("get") || self.is("set") {
+                if self.is("async") { waits = true } else { kind = if self.is("get") { "getter" } else { "setter" } }
                 self.next()?
+                if standard { self.erase(s, e) }
+            } else if self.is("accessor") {
+                accessor = true
+                kind = "accessor"
+                self.next()?
+                if !standard && self.is("[") {
+                    // Its name is computed once, as for one that has decorators.
+                    self.undo_edits(own)
+                    head = self.edits.len()
+                    self.insert(from, List.new())
+                    self.erase(from, self.pe)
+                    standard = true
+                } else if standard {
+                    self.erase(s, e)
+                } else if !ambient {
+                    self.replace(s, e, sys.lit("get"))
+                }
             } else {
                 break
             }
         }
-        if self.is("*") { self.next()? }
+        let mut star = false
+        if self.is("*") {
+            star = true
+            if standard { self.erase(self.s, self.e) }
+            self.next()?
+        }
         if self.opt.ts && self.is("[") {
             // [key: string]: T
             let m = self.mark()
@@ -1413,32 +1799,434 @@ impl Parser {
         let constructor = !is_static && (self.is("constructor") || self.is("'constructor'") || self.is("\"constructor\""))
         // Without its type, a field with such a name would be a modifier of the next line.
         let like_modifier = self.is("get") || self.is("set") || self.is("static") || self.is("async") || self.is("accessor")
+        let private = self.t == PRIVATE
+        let computed = self.is("[")
+        let plain_name = self.t == NAME || private
+        let (key_s, first_key_edit) = (self.s, self.edits.len())
         self.key()?
-        if self.opt.ts && (self.is("?") || self.is("!")) {
-            self.erase(self.s, self.e)
-            self.next()?
+        let key_e = self.pe
+        let mark = if self.opt.ts && (self.is("?") || self.is("!")) { self.s } else { 0 }
+        if mark > 0 { self.next()? }
+        let function = self.is("(") || self.is("<")
+        if !function && !accessor { kind = "field" }
+        if old && private { return self.fail("With `experimentalDecorators`, private names cannot have decorators") }
+        let word = sys.lit(if is_static { "static " } else { "" })
+        let k = c.count
+        let slot = if accessor { self.new_id("#$a") } else { List.new() }
+        if standard {
+            c.used = true
+            c.count += 1
+            // Its name is computed by `el`, which gets its decorators.
+            let mut text = List[59 as u8]
+            bytes.append(inout text, word)
+            if function && waits { put(inout text, "async ") }
+            if function && star { text.push(42) }
+            put(inout text, if kind == "getter" || accessor { "get" } else if kind == "setter" { "set" } else { "" })
+            text.push(91)
+            bytes.append(inout text, c.id)
+            put(inout text, ".el([")
+            self.edits[head].text = text
+            let mut tail: List[u8] = List.new()
+            for part in List[",\"", kind, "\",", if is_static { "true," } else { "false," }, if private { "true)]" } else { "false)]" }] { put(inout tail, part) }
+            let name = self.slice(key_s, key_e)
+            if accessor {
+                bytes.append(inout tail, self.reader(slot))
+                bytes.append(inout tail, word)
+                put(inout tail, "set[")
+                bytes.append(inout tail, self.call(c, "same", k))
+                put(inout tail, ")]")
+                bytes.append(inout tail, self.writer(slot))
+                if private {
+                    bytes.append(inout tail, self.private_part(c, k, word, "get", name))
+                    bytes.append(inout tail, self.private_part(c, k, word, "set", name))
+                }
+                bytes.append(inout tail, word)
+                bytes.append(inout tail, slot)
+            } else if private && !function {
+                put(inout tail, r"(){};")
+                bytes.append(inout tail, word)
+                bytes.append(inout tail, name)
+            }
+            if computed {
+                self.replace(key_s, key_s + 1, sys.lit("],"))
+                self.replace(key_e - 1, key_e, tail)
+            } else {
+                let mut whole = sys.lit("],")
+                bytes.append(inout whole, if plain_name { quote(name) } else { name })
+                bytes.append(inout whole, tail)
+                self.replace(key_s, key_e, whole)
+            }
+            if private {
+                bytes.append(inout c.access, bytes.from_u64(k as u64))
+                for part in List[r":{has:$o=>", r" in $o,get:$o=>$o."] {
+                    put(inout c.access, part)
+                    bytes.append(inout c.access, name)
+                }
+                if kind != "method" && kind != "getter" {
+                    put(inout c.access, r",set:($o,$v)=>{$o.")
+                    bytes.append(inout c.access, name)
+                    put(inout c.access, r"=$v}")
+                }
+                put(inout c.access, r"},")
+            }
+        } else if accessor && !ambient {
+            let name = self.slice(key_s, key_e)
+            let mut text = name.copy()
+            bytes.append(inout text, self.reader(slot))
+            bytes.append(inout text, word)
+            put(inout text, "set ")
+            bytes.append(inout text, name)
+            bytes.append(inout text, self.writer(slot))
+            bytes.append(inout text, word)
+            bytes.append(inout text, slot)
+            self.replace(key_s, key_e, text)
         }
-        if self.is("(") || self.is("<") {
+        if mark > 0 { self.erase(mark, mark + 1) }
+        if function {
+            if constructor { self.properties = 0 }
             if !self.function_rest(constructor)? {
                 self.end_member()?
+                c.count = k
                 self.undo_edits(edits)
                 self.erase_statement(start, self.pe)
+                return Ok(())
+            }
+            let has_old = self.signature.decorators.len() > 0
+            if constructor { c.properties = self.properties }
+            if constructor && self.opt.old_decorators {
+                c.more = self.old_details(c, sys.lit("constructor"), waits, c.decorated || has_old)
+                if has_old { c.used = true }
+            } else if old || has_old {
+                c.used = true
+                let details = self.old_details(c, sys.lit(kind), waits, true)
+                self.old_member(c, is_static, false, key_s, key_e, first_key_edit, details)
+            } else if standard {
+                if !is_static { c.starts = true }
+                if private {
+                    let name = self.slice(key_s, key_e)
+                    self.insert(self.pe, if kind == "method" { self.private_method(c, k, word, name) } else { self.private_part(c, k, word, if kind == "getter" { "get" } else { "set" }, name) })
+                }
             }
             return Ok(())
         }
+        self.type_at = None
         self.annotation()?
+        let at = self.type_at.copy()
         if self.is("=") {
+            let late = self.opt.ts && self.opt.assign && !ambient && !is_static && !standard && !accessor
+            let first = self.edits.len()
+            if late {
+                self.insert(key_s, List.new())
+                self.insert(key_e, List.new())
+            }
             self.next()?
+            if standard {
+                let mut text = self.call(c, "init", k)
+                put(inout text, ",this,")
+                self.insert(self.s, text)
+            }
+            if !computed { self.name_class(self.slice(key_s, key_e)) }
             self.assignment()?
+            if standard { self.insert(self.pe, List[41 as u8]) }
+            if late {
+                c.fields.push(Field(first, first + 1, self.edits.len(), plain_name, computed, if private { self.slice(key_s, key_e) } else { List.new() }, old))
+                self.insert(self.pe, List.new())
+            }
+        } else if standard {
+            let mut text = List[61 as u8]
+            bytes.append(inout text, self.call(c, "init", k))
+            put(inout text, ",this)")
+            self.insert(self.pe, text)
+        } else if self.opt.ts && self.opt.assign && !private && !accessor {
+            self.end_member()?
+            self.undo_edits(own)
+            self.erase_statement(from, self.pe)
+            if old {
+                c.used = true
+                self.old_member(c, is_static, true, key_s, key_e, self.edits.len(), self.old_type(c, at))
+            }
+            return Ok(())
         } else if like_modifier && !self.is(";") {
             self.insert(self.pe, List[59 as u8])
         }
         self.end_member()?
         if ambient {
+            c.count = k
             self.undo_edits(edits)
             self.erase_statement(start, self.pe)
+            return Ok(())
+        }
+        if standard {
+            let mut text = List[59 as u8]
+            bytes.append(inout text, word)
+            bytes.append(inout text, self.new_id("#$e"))
+            text.push(61)
+            bytes.append(inout text, self.call(c, "after", k))
+            put(inout text, ",this);")
+            self.insert(self.pe, text)
+        }
+        if old {
+            c.used = true
+            self.old_member(c, is_static, !accessor, key_s, key_e, first_key_edit, self.old_type(c, at))
         }
         Ok(())
+    }
+
+    // `(){return this.#$a1}`, and `($v){this.#$a1=$v}`
+    fn reader(self, slot: List[u8]) -> List[u8] {
+        let mut text = sys.lit(r"(){return this.")
+        bytes.append(inout text, slot)
+        put(inout text, r"}")
+        text
+    }
+
+    fn writer(self, slot: List[u8]) -> List[u8] {
+        let mut text = sys.lit(r"($v){this.")
+        bytes.append(inout text, slot)
+        put(inout text, r"=$v}")
+        text
+    }
+
+    // `get #name(){return $c1.get(0).call(this)}` for what decorators made of `#name`
+    fn private_part(self, c: Class, k: usize, word: List[u8], part: str, name: List[u8]) -> List[u8] {
+        let mut text = List[59 as u8]
+        bytes.append(inout text, word)
+        put(inout text, part)
+        text.push(32)
+        bytes.append(inout text, name)
+        put(inout text, if part == "get" { r"(){return " } else { r"($v){" })
+        bytes.append(inout text, self.call(c, part, k))
+        put(inout text, if part == "get" { r").call(this)}" } else { r").call(this,$v)}" })
+        text
+    }
+
+    fn private_method(self, c: Class, k: usize, word: List[u8], name: List[u8]) -> List[u8] {
+        let mut text = List[59 as u8]
+        bytes.append(inout text, word)
+        put(inout text, "get ")
+        bytes.append(inout text, name)
+        put(inout text, r"(){return ")
+        bytes.append(inout text, self.call(c, "get", k))
+        put(inout text, r")}")
+        text
+    }
+
+    // ---- Old decorators
+
+    // After a member: which one it is, and what more there is to do than its own decorators.
+    fn old_member(inout self, c: Class, is_static: bool, is_field: bool, s: usize, e: usize, edits: usize, more: List[u8]) {
+        let mut text = sys.lit(r";static{")
+        bytes.append(inout text, c.id)
+        put(inout text, if is_static { ".member(true," } else { ".member(false," })
+        let c0 = self.at(s)
+        if c0 == 91 {
+            bytes.append(inout text, one_line(self.slice(s + 1, e - 1)))
+        } else if c0 == 34 || c0 == 39 || bytes.is_digit(c0) || c0 == 46 {
+            bytes.append(inout text, self.slice(s, e))
+        } else {
+            bytes.append(inout text, quote(self.slice(s, e)))
+        }
+        put(inout text, if is_field { ",true,()=>[" } else { ",false,()=>[" })
+        bytes.append(inout text, more)
+        put(inout text, r"])}")
+        self.insert(self.pe, text)
+    }
+
+    // The decorators of the parameters of the function that was read, and the types.
+    fn old_details(inout self, c: Class, kind: List[u8], waits: bool, wanted: bool) -> List[u8] {
+        if !wanted { return List.new() }
+        let g = self.signature.copy()
+        let mut text: List[u8] = List.new()
+        let mut at: usize = 0
+        while true {
+            match bytes.find(g.decorators, sys.lit("$C.at("), at) {
+                Some(i) => {
+                    bytes.append(inout text, bytes.slice(g.decorators, at, i))
+                    bytes.append(inout text, c.id)
+                    at = i + 2
+                }
+                None => {
+                    bytes.append(inout text, bytes.slice(g.decorators, at, g.decorators.len()))
+                    break
+                }
+            }
+        }
+        if !self.opt.metadata { return text }
+        let mut types: List[u8] = List.new()
+        for i in 0..g.types.len() {
+            bytes.append(inout types, self.type_value(c, g.types[i], g.rest && i + 1 == g.types.len()))
+            types.push(44)
+        }
+        let is = |name: str| -> bool { bytes.eq(kind, sys.lit(name)) }
+        if !is("constructor") {
+            let own = if is("getter") { self.type_value(c, g.result, false) } else if is("setter") && g.types.len() > 0 { self.type_value(c, g.types[0], false) } else { sys.lit("Function") }
+            bytes.append(inout text, self.meta(c, "design:type", own))
+        }
+        let mut list = List[91 as u8]
+        bytes.append(inout list, types)
+        list.push(93)
+        bytes.append(inout text, self.meta(c, "design:paramtypes", list))
+        if is("method") {
+            let result = if g.result.is_some() { self.type_value(c, g.result, false) } else { sys.lit(if waits { "Promise" } else { "void 0" }) }
+            bytes.append(inout text, self.meta(c, "design:returntype", result))
+        }
+        text
+    }
+
+    fn old_type(inout self, c: Class, at: Option[Mark]) -> List[u8] {
+        if !self.opt.metadata { return List.new() }
+        let value = self.type_value(c, at, false)
+        self.meta(c, "design:type", value)
+    }
+
+    fn meta(self, c: Class, name: str, value: List[u8]) -> List[u8] {
+        let mut text = c.id.copy()
+        put(inout text, ".meta(\"")
+        put(inout text, name)
+        put(inout text, "\",")
+        bytes.append(inout text, value)
+        put(inout text, "),")
+        text
+    }
+
+    // What a type is when the program runs, as TypeScript writes it for `emitDecoratorMetadata`.
+    fn type_value(inout self, c: Class, at: Option[Mark], rest: bool) -> List[u8] {
+        match at {
+            Some(m) => {
+                let now = self.mark()
+                self.t = m.t
+                self.s = m.s
+                self.e = m.e
+                self.pe = m.pe
+                self.nl = m.nl
+                let mut value = sys.lit("Object")
+                match self.union_value(c, rest) {
+                    Ok(v) => { value = if v.len() == 0 { sys.lit("void 0") } else { v } }
+                    Err(_) => {}
+                }
+                self.reset(now)
+                value
+            }
+            None => sys.lit("Object")
+        }
+    }
+
+    // Empty for never, and `void 0` for null, undefined and void.
+    fn union_value(inout self, c: Class, element: bool) -> Result[List[u8], Fail] {
+        if self.word("asserts") { return Ok(sys.lit("void 0")) }
+        if self.t == NAME {
+            let after = self.peek()?
+            if self.reads(after, "is") && !after.nl { return Ok(sys.lit("Boolean")) }
+        }
+        if self.is("|") || self.is("&") { self.next()? }
+        let mut out: List[u8] = List.new()
+        while true {
+            let mut one = self.operand_value(c, element)?
+            if !self.opt.strict_nulls && (out.len() > 0 || self.is("|")) && bytes.eq(one, sys.lit("void 0")) { one = List.new() }
+            if out.len() == 0 { out = one } else if one.len() > 0 && !bytes.eq(one, out) { out = sys.lit("Object") }
+            if self.is("|") || self.is("&") { self.next()? } else { break }
+        }
+        if self.word("extends") && !self.nl { return Ok(sys.lit("Object")) }
+        Ok(out)
+    }
+
+    fn operand_value(inout self, c: Class, element: bool) -> Result[List[u8], Fail] {
+        let start = self.s
+        let mut value = sys.lit("Object")
+        if self.word("readonly") {
+            let after = self.peek()?
+            if self.starts_type(after) || after.t == NAME { self.next()? }
+        }
+        if self.is("(") && !self.at_function_type()? {
+            self.next()?
+            value = self.union_value(c, false)?
+            self.expect(")", "Expected )")?
+        } else if self.is("(") || self.is("<") || self.word("new") {
+            self.operand_type()?
+            return Ok(sys.lit("Function"))
+        } else if self.t == STR || self.t == TEMPLATE {
+            value = sys.lit("String")
+            if self.t == STR { self.next()? } else { self.template_type()? }
+        } else if self.t == NUM || self.is("-") {
+            if self.is("-") { self.next()? }
+            value = sys.lit(if self.at(self.e - 1) == 110 { "BigInt" } else { "Number" })
+            self.next()?
+        } else if self.is("[") {
+            self.skip_group()?
+            value = sys.lit("Array")
+        } else if self.t == NAME && !self.word("keyof") && !self.word("typeof") && !self.word("infer") && !self.word("import") && !self.word("unique") {
+            let s = self.s
+            let mut root = self.slice(self.s, self.e)
+            self.next()?
+            let mut path: List[u8] = List.new()
+            while self.is(".") {
+                self.next()?
+                path.push(46)
+                bytes.append(inout path, self.slice(self.s, self.e))
+                self.next()?
+            }
+            if self.is("<") && !self.nl {
+                if element && bytes.eq(root, sys.lit("Array")) {
+                    self.next()?
+                    return self.union_value(c, false)
+                }
+                self.type_arguments()?
+            }
+            value = if path.len() > 0 { self.name_value(c, root, path) } else { self.word_value(c, root) }
+        } else {
+            self.operand_type()?
+            return Ok(value)
+        }
+        let before = value.copy()
+        let mut arrays = 0
+        while self.is("[") && !self.nl {
+            self.next()?
+            if self.is("]") {
+                self.next()?
+                value = sys.lit("Array")
+                arrays += 1
+            } else {
+                while !self.is("]") && self.t != END { self.next()? }
+                self.next()?
+                value = sys.lit("Object")
+                arrays = 2
+            }
+        }
+        Ok(if element { if arrays == 1 { before } else if arrays == 0 { sys.lit("Object") } else { value } } else { value })
+    }
+
+    fn word_value(inout self, c: Class, name: List[u8]) -> List[u8] {
+        for (word, value) in [("string", "String"), ("number", "Number"), ("boolean", "Boolean"), ("true", "Boolean"), ("false", "Boolean"), ("bigint", "BigInt"), ("symbol", "Symbol"),
+            ("void", "void 0"), ("null", "void 0"), ("undefined", "void 0"), ("never", ""), ("any", "Object"), ("unknown", "Object"), ("object", "Object"), ("this", "Object")] {
+            if bytes.eq(name, sys.lit(word)) { return sys.lit(value) }
+        }
+        match self.aliases.get(name) {
+            Some(v) => v
+            None => self.name_value(c, name, List.new())
+        }
+    }
+
+    fn name_value(inout self, c: Class, root: List[u8], path: List[u8]) -> List[u8] {
+        for t in self.type_names { if bytes.eq(t, root) { return sys.lit("Object") } }
+        let mut imported = false
+        for i in self.imports {
+            for x in i.specifiers { imported = imported || bytes.eq(x.local, root) }
+        }
+        let mut text = c.id.copy()
+        put(inout text, ".type(()=>")
+        if imported {
+            // The import may be of a type only, which the module does not export: `finish` sees to it.
+            self.metas.push(root)
+            put(inout text, "$type_")
+            bytes.append(inout text, root)
+            put(inout text, "()")
+        } else {
+            self.used.push(root)
+            bytes.append(inout text, root)
+        }
+        bytes.append(inout text, path)
+        text.push(41)
+        text
     }
 
     fn end_member(inout self) -> Result[(), Fail] {
@@ -1572,8 +2360,7 @@ impl Parser {
             }
             if self.is("function") || (self.is("async") && same_line && self.reads(after, "function")) { return self.function_statement(start) }
             if self.is("class") {
-                self.next()?
-                self.class()?
+                self.class_statement(start, false, false)?
                 return Ok(true)
             }
             if self.is("import") && !self.reads(after, "(") && !self.reads(after, ".") { return self.import_statement(start) }
@@ -1645,7 +2432,10 @@ impl Parser {
                 }
             }
         }
-        if self.is("@") { return self.fail("Decorators are not supported yet") }
+        if self.is("@") {
+            self.class_statement(start, false, false)?
+            return Ok(true)
+        }
         let calls_super = self.word("super")
         self.expression()?
         self.semicolon()?
@@ -1658,10 +2448,18 @@ impl Parser {
         if self.is("type") && after.t == NAME {
             self.next()?
             self.declare(self.s, self.e, true)
+            let name = self.slice(self.s, self.e)
             self.next()?
-            if self.is("<") { self.type_arguments()? }
+            let generic = self.is("<")
+            if generic { self.type_arguments()? }
             self.expect("=", "Expected =")?
+            let at = self.mark()
             self.type_()?
+            if self.opt.metadata && self.opt.old_decorators && !generic {
+                // Only what has the same value everywhere.
+                let value = self.type_value(self.new_class(), Some(at), false)
+                if bytes.find_byte(value, 40, 0).is_none() { self.aliases.insert(name, value) }
+            }
             self.semicolon()?
             self.erase_statement(start, self.pe)
             return Ok(Some(false))
@@ -1692,10 +2490,7 @@ impl Parser {
             return Ok(Some(self.namespace(start, List.new())?))
         }
         if self.is("abstract") && self.reads(after, "class") {
-            self.erase(self.s, self.e)
-            self.next()?
-            self.next()?
-            self.class()?
+            self.class_statement(start, false, false)?
             return Ok(Some(true))
         }
         if self.is("declare") && after.t == NAME {
@@ -1728,6 +2523,7 @@ impl Parser {
     // After `var`, `let` or `const`.
     fn declarations(inout self) -> Result[(), Fail] {
         while true {
+            let name = if self.t == NAME { self.slice(self.s, self.e) } else { List.new() }
             self.binding()?
             if self.opt.ts && self.is("!") {
                 self.erase(self.s, self.e)
@@ -1736,6 +2532,7 @@ impl Parser {
             self.annotation()?
             if self.is("=") {
                 self.next()?
+                self.name_class(name)
                 self.assignment()?
             }
             if !self.is(",") { return Ok(()) }
@@ -2059,7 +2856,7 @@ impl Parser {
         let declaration = self.word("const") || changes
         if !self.statement()? { return Ok(false) }
         let mut text: List[u8] = List.new()
-        let last = if declaration { self.names.len() } else { first + 1 }
+        let last = if declaration || first == self.names.len() { self.names.len() } else { first + 1 }
         for i in first..last {
             let d = self.names[i]
             if d.scope != scope || d.is_type { continue }
@@ -2131,6 +2928,7 @@ impl Parser {
             }
             if self.t != NAME && self.t != STR { return self.fail("Expected a name") }
             let mut local = self.slice(self.s, self.e)
+            let imported = local.copy()
             self.next()?
             if self.word("as") {
                 self.next()?
@@ -2139,7 +2937,7 @@ impl Parser {
                 self.next()?
             }
             if self.is(",") { self.next()? } else if !self.is(r"}") { return self.fail(r"Expected } or ,") }
-            out.push(Specifier(s, self.pe, local, is_type))
+            out.push(Specifier(s, self.pe, local, is_type, imported))
         }
         self.next()?
         Ok(out)
@@ -2149,6 +2947,7 @@ impl Parser {
         self.next()?
         if self.t == STR {
             self.from_clause()?
+            self.is_module = true
             return Ok(true)
         }
         let mut only_types = false
@@ -2176,19 +2975,20 @@ impl Parser {
                 comma = self.s
                 self.next()?
             }
-            found.push(Specifier(s, self.pe, local, false))
+            found.push(Specifier(s, self.pe, local, false, sys.lit("default")))
         }
         if !self.is("*") { comma = 0 }
         if self.is("*") {
             let s = self.s
             self.next()?
             self.expect("as", "Expected as")?
-            found.push(Specifier(s, self.e, self.slice(self.s, self.e), false))
+            found.push(Specifier(s, self.e, self.slice(self.s, self.e), false, List[42 as u8]))
             self.next()?
         } else if self.is(r"{") {
             for x in self.specifiers(false)? { found.push(x) }
         }
         self.expect("from", "Expected from")?
+        let from = self.slice(self.s, self.e)
         self.from_clause()?
         for x in found {
             if only_types || x.is_type { self.type_names.push(x.local) }
@@ -2197,14 +2997,33 @@ impl Parser {
             self.erase_statement(start, self.pe)
             return Ok(false)
         }
-        if self.opt.ts && found.len() > 0 { self.imports.push(Import(start, self.pe, comma, found)) }
+        if self.opt.ts && found.len() > 0 { self.imports.push(Import(start, self.pe, comma, found, from)) }
+        if !self.opt.ts || found.len() == 0 { self.is_module = true }
         Ok(true)
     }
 
     // import x = A.B
     fn import_equals(inout self, start: usize, s: usize, local: List[u8], only_types: bool) -> Result[bool, Fail] {
         self.next()?
-        if self.word("require") { return self.fail("`import x = require()` is not supported: there are no CommonJS modules yet") }
+        if self.word("require") {
+            let after = self.peek()?
+            if self.reads(after, "(") {
+                let word = self.s
+                self.next()?
+                self.arguments()?
+                self.semicolon()?
+                if only_types {
+                    self.erase_statement(start, self.pe)
+                    self.type_names.push(local)
+                } else {
+                    let exported = self.at(start) == 101
+                    self.declare(s, s + local.len(), false)
+                    self.requires.push(Require(start, self.pe, word, local, exported))
+                    if exported { self.is_module = true }
+                }
+                return Ok(!only_types)
+            }
+        }
         let edits = self.edits.len()
         self.assignment()?
         self.semicolon()?
@@ -2221,6 +3040,20 @@ impl Parser {
 
     fn export_statement(inout self, start: usize) -> Result[bool, Fail] {
         self.next()?
+        if self.is("=") {
+            let e = self.e
+            self.next()?
+            self.expression()?
+            self.semicolon()?
+            self.module_exports = Some((start, e, self.pe))
+            return Ok(true)
+        }
+        let any = self.exported(start)?
+        if any { self.is_module = true }
+        Ok(any)
+    }
+
+    fn exported(inout self, start: usize) -> Result[bool, Fail] {
         if self.is("*") {
             self.next()?
             if self.word("as") {
@@ -2232,7 +3065,10 @@ impl Parser {
             return Ok(true)
         }
         if self.is(r"{") { return self.export_list(start, false) }
-        if self.is("=") { return self.fail("`export =` is not supported: there are no CommonJS modules yet") }
+        if self.is("@") || self.word("class") {
+            self.class_statement(start, true, false)?
+            return Ok(true)
+        }
         if self.word("default") {
             self.next()?
             return self.export_default(start)
@@ -2272,13 +3108,11 @@ impl Parser {
                 let name = self.s
                 let local = self.slice(self.s, self.e)
                 self.next()?
-                return self.import_equals(s, name, local, false)
+                let after = self.peek()?
+                return self.import_equals(if self.reads(after, "require") { start } else { s }, name, local, false)
             }
-            if self.is("abstract") {
-                self.erase(self.s, self.e)
-                self.next()?
-                self.next()?
-                self.class()?
+            if self.is("abstract") && self.reads(after, "class") {
+                self.class_statement(start, true, false)?
                 return Ok(true)
             }
         }
@@ -2290,6 +3124,10 @@ impl Parser {
     }
 
     fn export_default(inout self, start: usize) -> Result[bool, Fail] {
+        if self.is("@") {
+            self.class_statement(start, true, true)?
+            return Ok(true)
+        }
         if self.t == NAME {
             let after = self.peek()?
             if self.is("function") || (self.is("async") && !after.nl && self.reads(after, "function")) {
@@ -2300,13 +3138,8 @@ impl Parser {
                 self.erase_statement(start, self.pe)
                 return Ok(false)
             }
-            if self.opt.ts && self.is("abstract") && self.reads(after, "class") {
-                self.erase(self.s, self.e)
-                self.next()?
-            }
-            if self.is("class") {
-                self.next()?
-                self.class()?
+            if self.is("class") || (self.opt.ts && self.is("abstract") && self.reads(after, "class")) {
+                self.class_statement(start, true, true)?
                 return Ok(true)
             }
             if self.opt.ts && self.is("interface") && after.t == NAME && !after.nl {
@@ -2320,7 +3153,7 @@ impl Parser {
             let ends = self.reads(after, ";") || after.nl || after.t == END
             self.assignment()?
             self.semicolon()?
-            if self.opt.ts && ends { self.exports.push(Export(start, self.pe, List[Specifier(start, self.pe, self.slice(s, e), false)])) }
+            if self.opt.ts && ends { self.exports.push(Export(start, self.pe, List[Specifier(start, self.pe, self.slice(s, e), false, List.new())])) }
             return Ok(true)
         }
         self.assignment()?
@@ -2588,6 +3421,7 @@ impl Parser {
     }
 
     fn finish(inout self) -> Result[List[u8], Fail] {
+        let mut more: List[u8] = List.new()
         if self.jsx_used && self.opt.classic {
             for name in [self.opt.factory, self.opt.fragment] {
                 self.used.push(bytes.slice(name, 0, bytes.find_byte(name, 46, 0).unwrap_or(name.len())))
@@ -2597,8 +3431,36 @@ impl Parser {
             let mut used: Map[List[u8], bool] = Map.new()
             for (s, e) in self.refs { used.insert(self.slice(s, e), true) }
             for name in self.used { used.insert(name, true) }
+            let mut wanted: Map[List[u8], bool] = Map.new()
+            for name in self.metas { wanted.insert(name, true) }
             for i in self.imports {
                 let keep = self.opt.keep_imports
+                let mut whole: List[u8] = List.new() // all of it, for names that only the metadata has
+                for x in i.specifiers {
+                    if used.contains(x.local) || keep { self.is_module = true }
+                    if !wanted.contains(x.local) { continue }
+                    put(inout more, "\n;function $type_")
+                    bytes.append(inout more, x.local)
+                    put(inout more, r"(){return ")
+                    if used.contains(x.local) || keep || x.imported[0] == 42 {
+                        used.insert(x.local, true)
+                        self.is_module = true
+                        bytes.append(inout more, x.local)
+                    } else {
+                        if whole.len() == 0 { whole = self.new_id("$types") }
+                        bytes.append(inout more, whole)
+                        text_of(inout more, x.imported)
+                    }
+                    put(inout more, r"}")
+                }
+                if whole.len() > 0 {
+                    self.is_module = true
+                    put(inout more, ";import*as ")
+                    bytes.append(inout more, whole)
+                    put(inout more, " from")
+                    bytes.append(inout more, i.from)
+                    more.push(59)
+                }
                 self.drop_specifiers(i.s, i.e, i.comma, i.specifiers, |x: Specifier| -> bool { !x.is_type && (keep || used.contains(x.local)) })
             }
             let mut types: Map[List[u8], bool] = Map.new()
@@ -2613,13 +3475,49 @@ impl Parser {
                 self.drop_specifiers(x.s, x.e, 0, x.specifiers, |y: Specifier| -> bool { !types.contains(y.local) })
             }
         }
+        self.common_js(inout more)
         let mut out = self.render(0, self.src.len(), 0)
+        bytes.append(inout out, more)
         if self.jsx_used && !self.opt.classic {
             put(inout out, "\n;import{{jsx as $jsx,jsxs as $jsxs,Fragment as $Fragment}}from")
             bytes.append(inout out, quote(bytes.concat(self.opt.source, sys.lit("/jsx-runtime"))))
             out.push(59)
         }
         Ok(out)
+    }
+
+    // `import x = require("y")` and `export = x`. In a file with other imports or exports, which is an
+    // ES module, `require` has to be made, and `export =` is what `require` of the file gives.
+    fn common_js(inout self, inout more: List[u8]) {
+        let mut made = false
+        for r in self.requires {
+            let mut used = r.exported || self.opt.keep_imports
+            for (s, e) in self.refs { used = used || bytes.eq(self.slice(s, e), r.local) }
+            for name in self.used { used = used || bytes.eq(name, r.local) }
+            if !used {
+                self.erase_statement(r.s, r.e)
+                continue
+            }
+            let mut text = sys.lit(if r.exported { "export const " } else { "const " })
+            bytes.append(inout text, r.local)
+            put(inout text, if self.is_module { "=$require" } else { "=require" })
+            self.replace(r.s, r.word + 7, text)
+            made = true
+        }
+        if made && self.is_module {
+            put(inout more, "\n;")
+            put(inout more, r"import{createRequire as $createRequire}from'node:module';function $require(name){return $createRequire(import.meta.url)(name)}")
+        }
+        match self.module_exports {
+            Some((s, equals, e)) => {
+                self.replace(s, equals, sys.lit(if self.is_module { "const $exports=" } else { "module.exports=" }))
+                if self.is_module {
+                    put(inout more, "\n;")
+                    put(inout more, r"export{$exports as default,$exports as 'module.exports'};")
+                }
+            }
+            None => {}
+        }
     }
 
     fn drop_specifiers(inout self, s: usize, e: usize, comma: usize, all: List[Specifier], keep: fn(Specifier) -> bool) {
@@ -2802,6 +3700,13 @@ pub fn hoist(js: List[u8], esm: bool) -> Result[Option[List[u8]], Fail] {
     bytes.append(inout out, before)
     bytes.append(inout out, p.render(first, js.len(), 0))
     Ok(Some(out))
+}
+
+// `.name`, or `["a name"]`
+fn text_of(inout out: List[u8], name: List[u8]) {
+    out.push(91)
+    bytes.append(inout out, if name[0] == 34 || name[0] == 39 { name } else { quote(name) })
+    out.push(93)
 }
 
 fn one_line(text: List[u8]) -> List[u8] {

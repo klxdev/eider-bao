@@ -7,8 +7,9 @@ cd "$here"
 bao=../../build/bao failed=0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for t in emit.ts erase.ts using.ts place.ts page.tsx classic.tsx; do
+for t in emit.ts erase.ts using.ts place.ts page.tsx classic.tsx common.ts decorators.ts old/old.ts; do
   if [ "${1:-}" = --node ]; then
+    [[ $t == *old.ts || $t == decorators.ts || $t == common.ts ]] && continue # made with TypeScript: tsc.mjs
     $([ $t = classic.tsx ] && echo "env TSX_TSCONFIG_PATH=classic.json") node --import tsx "$t" > "${t%.*}.out" || exit 1
   elif ! timeout 20 "$bao" "$t" 2>&1 | diff "${t%.*}.out" - ; then
     echo "FAIL typescript: $t"
@@ -29,8 +30,9 @@ $tmp/case.ts:2:17
 error "columns are UTF-16 units" $'let é = "💳" + ;' "case.ts:1:16"
 error "error in the JavaScript part" $'type A = 1;\nlet x: A = 1; let x = 2;' "case.ts:2"
 error "unclosed element" $'const a = 1;\nconst x = <div><p></div>;' "case.tsx:2:21" tsx
-error "decorators" '@dec class A {}' "Decorators are not supported yet"
-error "import require" 'import fs = require("fs"); fs;' "no CommonJS modules yet"
+error "decorators of parameters" 'class A { m(@dec a) {} }' "need \`experimentalDecorators\` in tsconfig.json"
+error "a decorator without a class" $'@dec\nfunction f() {}' "case.ts:2:1"
+error "lines after decorators" $'const d = (x: any, c: any) => x;\n@d class A {\n  @d\n  @d m(a: number,\n    b: string) { throw new Error("here"); }\n}\nnew A().m(1, "");' "case.ts:5:33"
 error "using, then export" $'using a = null;\nexport const b = 1;' "not supported yet"
 [ $failed = 0 ] && echo "all typescript tests passed"
 exit $failed

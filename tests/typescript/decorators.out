@@ -1,0 +1,70 @@
+evaluate class 1
+evaluate class 2
+evaluate field 1
+evaluate field 2
+evaluate static field
+evaluate method
+evaluate static method
+evaluate getter
+evaluate setter
+evaluate accessor
+evaluate private field
+evaluate private method
+evaluate private getter
+evaluate private accessor
+evaluate static private
+key
+evaluate computed 
+apply static method method s true false function has,get
+apply method method m false false function has,get
+apply getter getter g false false function has,get
+apply setter setter g false false function has,set
+apply accessor accessor c false false object has,get,set
+apply private method method #q false true function has,get
+apply private getter getter #r false true function has,get
+apply private accessor accessor #t false true object has,get,set
+apply computed  method computed false false function has,get
+apply static field field b true false undefined has,get,set
+apply static private field #u true true undefined has,get,set
+apply field 2 field a false false undefined has,get,set
+apply field 1 field a false false undefined has,get,set
+apply private field field #p false true undefined has,get,set
+apply class 2 class Order undefined undefined function 
+apply class 1 class Order undefined undefined function 
+initialize static method class
+value b
+initialize static field class
+initialize static private class
+initialize class 2 class
+initialize class 1 class
+initialize method object
+initialize getter object
+initialize setter object
+initialize private method object
+initialize private getter object
+initialize computed  object
+value a
+initialize field 2 object
+initialize field 1 object
+initialize accessor object
+initialize private field object
+initialize private accessor object
+constructor
+1 1 2 4 c [ 5, 5, 6, 7, 8 ] [ 'a' ] 9
+111 6 6 8 10 4 true 224 2
+x static [ 'get #hidden', 'set #hidden 2', 'set w x', 'get w', 'get sw' ]
+ [ 'constructor', 'twice', 'four', 'me', 'w', 'secret', 'hidden' ]
+true thing true 0
+9 9 true false
+expression Inner
+Named 2 Inner Inner
+1 2 1 [object Object]
+base derived!
+2 2 7 4 undefined []
+TypeError
+TypeError
+TypeError
+evaluate last
+apply last class Last undefined undefined function 
+initialize last class
+later 3

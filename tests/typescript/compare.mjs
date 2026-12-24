@@ -1,5 +1,6 @@
 // Compares core/typescript.ei with the TypeScript compiler over a directory of real code.
-//   node compare.mjs <transpile binary> <directory>...
+//   node compare.mjs <transpile program> <directory>...
+// The program is `bao transpile.mjs`, as a script: it gets a directory for its output and a list.
 // Run it where `typescript` (5.x) and `esbuild` are installed. Both results go through
 // esbuild, so that only differences in the program count, not in its layout. Not part of
 // CI: the corpora are large (TypeScript's own test cases, Hono, Zod, Vue, tldraw).
@@ -54,7 +55,7 @@ for (let n = 0; n < files.length; n++) {
   try { got = await normal(js.replace(/\$(jsxs?|Fragment)\b/g, '_$1')); } catch (e) { count.different++; show.push(`BROKEN ${files[n]}: ${e.errors?.[0]?.text} line ${e.errors?.[0]?.location?.line}`); continue; }
   if (got === want) { count.same++; continue; }
   // These come out in another form on purpose; run.sh tests what they do.
-  if (/\b(enum|namespace|module|using)\b/.test(src) || /\bimport\s+\w+\s*=/.test(src) || /constructor\s*\([^)]*\b(public|private|protected|readonly|override)\b/.test(src)) { count.rewritten++; continue; }
+  if (/\b(enum|namespace|module|using|accessor)\b|@\w|@\(|export =|= require\(/.test(src) || /\bimport\s+\w+\s*=/.test(src) || /constructor\s*\([^)]*\b(public|private|protected|readonly|override)\b/.test(src)) { count.rewritten++; continue; }
   count.different++;
   let i = 0; while (got[i] === want[i]) i++;
   show.push(`DIFF ${files[n]}\n   got  ${got.slice(Math.max(0, i - 40), i + 60).replace(/\n/g, '⏎')}\n   want ${want.slice(Math.max(0, i - 40), i + 60).replace(/\n/g, '⏎')}`);

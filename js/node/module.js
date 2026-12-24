@@ -5,7 +5,7 @@ const names = ['assert', 'assert/strict', 'async_hooks', 'buffer', 'child_proces
   'http2', 'https', 'module', 'net', 'os', 'path', 'path/posix', 'perf_hooks', 'process', 'querystring', 'readline', 'readline/promises', 'stream', 'stream/promises', 'string_decoder', 'sys', 'timers',
   'timers/promises', 'tls', 'tty', 'url', 'util', 'util/types', 'v8', 'vm', 'worker_threads', 'zlib'];
 module.exports = Object.assign(Module, {
-  Module, builtinModules: names, isBuiltin: (name) => names.includes(name.replace(/^node:/, '')),
+  Module, globalPaths: [], builtinModules: names, isBuiltin: (name) => names.includes(name.replace(/^node:/, '')),
   createRequire(from) {
     const file = from instanceof URL || String(from).startsWith('file:') ? fileURLToPath(from) : String(from);
     if (!file.startsWith('/')) throw Object.assign(new TypeError(`The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received '${file}'`), { code: 'ERR_INVALID_ARG_VALUE' });
