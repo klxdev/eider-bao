@@ -20,7 +20,7 @@ const translate = (error) => {
   return Object.assign(new Error(message, { cause: error }), { code, errno: constants[code] });
 };
 // name: [format, whether it decodes]
-const KINDS = {
+const KINDS = { __proto__: null,
   Gzip: ['gzip', ''], Gunzip: ['gzip', '1'], Deflate: ['zlib', ''], Inflate: ['zlib', '1'], DeflateRaw: ['raw', ''], InflateRaw: ['raw', '1'], Unzip: ['auto', '1'],
   ZstdCompress: ['zstd', ''], ZstdDecompress: ['zstd', '1'],
 };

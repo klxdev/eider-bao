@@ -24,7 +24,7 @@ const styleText = (names, text, { validateStream = true, stream = process.stdout
   const plain = validateStream && !colorful(stream);
   for (const name of [names].flat().toReversed()) {
     if (name === 'none') continue;
-    const style = inspect.colors[name];
+    const style = Object.hasOwn(inspect.colors, name) ? inspect.colors[name] : undefined;
     if (!style) throw Object.assign(new TypeError(`The argument 'format' must be one of the known styles. Received '${name}'`), { code: 'ERR_INVALID_ARG_VALUE' });
     if (!plain) text = `\x1b[${style[0]}m${text}\x1b[${style[1]}m`;
   }

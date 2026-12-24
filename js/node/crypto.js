@@ -11,7 +11,7 @@ const bytesOf = (data, encoding) => {
 const copyOf = (data, encoding) => new Uint8Array(bytesOf(data, encoding));
 const buffer = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const encode = (bytes, encoding) => (encoding && encoding !== 'buffer' ? buffer(bytes).toString(encoding) : buffer(bytes));
-const SIZES = { md5: [16, 64], sha1: [20, 64], sha256: [32, 64], sha384: [48, 128], sha512: [64, 128], 'sha3-256': [32, 136], 'sha3-384': [48, 104], 'sha3-512': [64, 72] };
+const SIZES = { __proto__: null, md5: [16, 64], sha1: [20, 64], sha256: [32, 64], sha384: [48, 128], sha512: [64, 128], 'sha3-256': [32, 136], 'sha3-384': [48, 104], 'sha3-512': [64, 72] };
 const hashName = (name) => {
   const known = String(name).toLowerCase().replace(/^rsa-/, '').replace(/^sha-(\d)/, 'sha$1');
   if (!(known in SIZES)) throw coded('ERR_CRYPTO_INVALID_DIGEST', 'Digest method not supported');

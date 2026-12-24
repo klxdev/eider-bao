@@ -1,14 +1,25 @@
 // node:events. EventEmitter is a function, not a class: older packages call it on their objects.
 const captureRejectionSymbol = Symbol.for('nodejs.rejection'), errorMonitor = Symbol('events.errorMonitor');
-const check = (listener) => {
-  if (typeof listener !== 'function') throw Object.assign(new TypeError(`The "listener" argument must be of type function. Received ${listener === null ? 'null' : typeof listener}`), { code: 'ERR_INVALID_ARG_TYPE' });
-};
+const { check: checks, inspect } = globalThis.__bao_internal;
+const check = (listener) => { checks.function(listener, 'listener'); };
+const checkMost = (n, name) => checks.number(n, name, 0);
+let defaultMost = 10, captureAll = false;
 
 function EventEmitter(options) {
   if (!Object.hasOwn(this, '_events') || !this._events) this._events = Object.create(null);
-  if (options?.captureRejections) this[captureRejectionSymbol] ??= function (error) { this.emit('error', error); };
+  this._maxListeners ??= undefined;
+  if (options?.captureRejections !== undefined) capturing.set(this, checks.boolean(options.captureRejections, 'options.captureRejections'));
+  else if (captureAll) capturing.set(this, true);
 }
-const listOf = (emitter, name) => emitter._events?.[name] ?? [];
+const capturing = new WeakMap();
+// What a listener's promise was rejected with goes to the emitter's own method or to `error`.
+const rejected = (emitter, error, name, args) => {
+  if (typeof emitter[captureRejectionSymbol] === 'function') return emitter[captureRejectionSymbol](error, name, ...args);
+  const before = capturing.get(emitter);
+  capturing.set(emitter, false); // a listener of `error` that fails is not told of itself
+  try { emitter.emit('error', error); } finally { capturing.set(emitter, before); }
+};
+const listOf = (emitter, name) => { const list = emitter._events?.[name]; return list === undefined ? [] : typeof list === 'function' ? [list] : list; };
 const add = (emitter, name, listener, first) => {
   check(listener);
   emitter._events ??= Object.create(null);
@@ -16,27 +27,30 @@ const add = (emitter, name, listener, first) => {
   const list = listOf(emitter, name);
   // Lists are replaced, not changed, so that an emit in progress keeps its own.
   emitter._events[name] = first ? [listener, ...list] : [...list, listener];
-  const most = emitter.getMaxListeners();
+  const most = mostOf(emitter);
   if (most > 0 && list.length + 1 > most && !list.warned) {
-    process.emitWarning(Object.assign(new Error(`Possible EventEmitter memory leak detected. ${list.length + 1} ${String(name)} listeners added. Use emitter.setMaxListeners() to increase limit`), { name: 'MaxListenersExceededWarning' }));
+    process.emitWarning(Object.assign(new Error(`Possible EventEmitter memory leak detected. ${list.length + 1} ${String(name)} listeners added to ${inspect(emitter, { depth: -1 })}. MaxListeners is ${most}. Use emitter.setMaxListeners() to increase limit`), { name: 'MaxListenersExceededWarning', emitter, type: name, count: list.length + 1 }));
   }
   if (most > 0 && list.length + 1 > most) emitter._events[name].warned = true;
   return emitter;
 };
 const once = (emitter, name, listener) => {
   check(listener);
+  let fired = false; // it may be in the list of an emit in progress, although it is gone
   const wrapper = function (...args) {
+    if (fired) return undefined;
+    fired = true;
     emitter.removeListener(name, wrapper);
-    return listener.apply(this, args);
+    return listener.apply(emitter, args);
   };
   wrapper.listener = listener;
   return wrapper;
 };
+const mostOf = (emitter) => emitter._maxListeners ?? defaultMost;
 Object.assign(EventEmitter.prototype, {
   _events: undefined,
   _maxListeners: undefined,
   on(name, listener) { return add(this, name, listener, false); },
-  addListener(name, listener) { return add(this, name, listener, false); },
   prependListener(name, listener) { return add(this, name, listener, true); },
   once(name, listener) { return this.on(name, once(this, name, listener)); },
   prependOnceListener(name, listener) { return this.prependListener(name, once(this, name, listener)); },
@@ -47,12 +61,22 @@ Object.assign(EventEmitter.prototype, {
     const rest = list.toSpliced(at, 1);
     if (rest.length) this._events[name] = rest;
     else Reflect.deleteProperty(this._events, name);
-    if (this._events.removeListener) this.emit('removeListener', name, listener);
+    if (this._events.removeListener) this.emit('removeListener', name, list[at].listener ?? listener);
     return this;
   },
   removeAllListeners(name) {
     if (!this._events) return this;
-    if (name === undefined) this._events = Object.create(null);
+    if (this._events.removeListener) { // it is told of each, the last one first
+      if (!arguments.length) {
+        for (const key of Reflect.ownKeys(this._events)) if (key !== 'removeListener') this.removeAllListeners(key);
+        this.removeAllListeners('removeListener');
+        this._events = Object.create(null);
+        return this;
+      }
+      for (const listener of listOf(this, name).toReversed()) this.removeListener(name, listener);
+      return this;
+    }
+    if (!arguments.length) this._events = Object.create(null);
     else Reflect.deleteProperty(this._events, name);
     return this;
   },
@@ -61,24 +85,32 @@ Object.assign(EventEmitter.prototype, {
     const list = listOf(this, name);
     if (!list.length) {
       if (name !== 'error') return false;
-      if (args[0] instanceof Error) throw args[0];
-      throw Object.assign(new Error(`Unhandled error. (${typeof args[0] === 'string' ? `'${args[0]}'` : String(args[0])})`), { code: 'ERR_UNHANDLED_ERROR', context: args[0] });
+      const [error] = args;
+      if (error instanceof Error) throw error;
+      let text;
+      try { text = inspect(error); } catch { text = String(error); }
+      throw Object.assign(new Error(`Unhandled error. (${text})`), { code: 'ERR_UNHANDLED_ERROR', context: error });
     }
-    const capture = this[captureRejectionSymbol];
+    const capture = capturing.get(this);
     for (const listener of list) {
       const result = listener.apply(this, args);
-      if (capture && typeof result?.then === 'function') result.then(undefined, (error) => capture.call(this, error, name, ...args));
+      if (capture && result !== undefined && result !== null) {
+        let then;
+        try { ({ then } = result); } catch (error) { rejected(this, error, name, args); }
+        if (typeof then === 'function') then.call(result, undefined, (error) => process.nextTick(rejected, this, error, name, args));
+      }
     }
     return true;
   },
   listeners(name) { return listOf(this, name).map((l) => l.listener ?? l); },
   rawListeners(name) { return [...listOf(this, name)]; },
-  listenerCount(name, listener) { return listener ? this.listeners(name).filter((l) => l === listener).length : listOf(this, name).length; },
+  listenerCount(name, listener) { return listener !== undefined && listener !== null ? this.listeners(name).filter((l) => l === listener).length : listOf(this, name).length; },
   eventNames() { return this._events ? Reflect.ownKeys(this._events) : []; },
-  setMaxListeners(n) { this._maxListeners = n; return this; },
-  getMaxListeners() { return this._maxListeners ?? EventEmitter.defaultMaxListeners; },
+  setMaxListeners(n) { this._maxListeners = checkMost(n, 'setMaxListeners'); return this; },
+  getMaxListeners() { return mostOf(this); },
 });
 EventEmitter.prototype.off = EventEmitter.prototype.removeListener;
+EventEmitter.prototype.addListener = EventEmitter.prototype.on;
 
 const aborted = (signal) => Object.assign(new Error('The operation was aborted', { cause: signal.reason }), { name: 'AbortError', code: 'ABORT_ERR' });
 const listen = (target, name, listener, options) => {
@@ -87,7 +119,10 @@ const listen = (target, name, listener, options) => {
 };
 const forget = (target, name, listener) => (typeof target.removeListener === 'function' ? target.removeListener(name, listener) : target.removeEventListener(name, listener));
 
-const onceEvent = (target, name, { signal } = {}) => new Promise((resolve, reject) => {
+const targetOf = (target) => { if (typeof target?.on !== 'function' && typeof target?.addEventListener !== 'function') throw checks.invalidType('emitter', 'EventEmitter', target); };
+const signalOf = (options) => { if (options !== undefined) checks.object(options, 'options'); return checks.signal(options?.signal, 'options.signal'); };
+const onceEvent = async (target, name, options) => { const signal = signalOf(options); targetOf(target); return first(target, name, signal); };
+const first = (target, name, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) return reject(aborted(signal));
   const end = () => {
     forget(target, name, done);
@@ -103,7 +138,9 @@ const onceEvent = (target, name, { signal } = {}) => new Promise((resolve, rejec
 });
 
 // An endless async iterator of the arguments of each event.
-const on = (target, name, { signal, close = [] } = {}) => {
+const on = (target, name, options) => {
+  const signal = signalOf(options), close = options?.close ?? [];
+  targetOf(target);
   if (signal?.aborted) throw aborted(signal);
   const events = [], reads = [];
   let failed, ended = false;
@@ -137,15 +174,39 @@ const on = (target, name, { signal, close = [] } = {}) => {
   };
 };
 
-EventEmitter.defaultMaxListeners = 10;
 module.exports = Object.assign(EventEmitter, {
-  EventEmitter, once: onceEvent, on, captureRejectionSymbol, errorMonitor, captureRejections: false,
-  getEventListeners: (target, name) => (typeof target.listeners === 'function' ? target.listeners(name) : []),
-  listenerCount: (target, name) => target.listenerCount(name),
-  setMaxListeners(n, ...targets) { for (const target of targets) target.setMaxListeners?.(n); if (!targets.length) EventEmitter.defaultMaxListeners = n; },
+  EventEmitter, once: onceEvent, on, captureRejectionSymbol, errorMonitor, usingDomains: false,
+  getEventListeners(target, name) {
+    if (typeof target?.listeners === 'function') return target.listeners(name);
+    if (target instanceof EventTarget) return globalThis.__bao_internal.targetListeners?.(target, name) ?? [];
+    throw checks.invalidType('emitter', ['EventEmitter', 'EventTarget'], target);
+  },
+  getMaxListeners(target) {
+    if (typeof target?.getMaxListeners === 'function') return target.getMaxListeners();
+    if (target instanceof EventTarget) return mostOfTargets.get(target) ?? defaultMost;
+    throw checks.invalidType('emitter', ['EventEmitter', 'EventTarget'], target);
+  },
+  listenerCount: (target, name) => (typeof target?.listenerCount === 'function' ? target.listenerCount(name) : module.exports.getEventListeners(target, name).length),
+  setMaxListeners(n = defaultMost, ...targets) {
+    checkMost(n, 'setMaxListeners');
+    if (!targets.length) defaultMost = n;
+    for (const target of targets) {
+      if (typeof target?.setMaxListeners === 'function') target.setMaxListeners(n);
+      else if (target instanceof EventTarget) mostOfTargets.set(target, n);
+      else throw checks.invalidType('eventTargets', ['EventEmitter', 'EventTarget'], target);
+    }
+  },
   addAbortListener(signal, listener) {
+    if (signal === undefined) throw checks.invalidType('signal', 'AbortSignal', signal);
+    checks.signal(signal, 'signal');
+    checks.function(listener, 'listener');
     if (signal.aborted) queueMicrotask(() => listener());
     else signal.addEventListener('abort', listener, { once: true });
     return { [Symbol.dispose]() { signal.removeEventListener('abort', listener); } };
   },
+});
+const mostOfTargets = new WeakMap();
+Object.defineProperties(EventEmitter, {
+  defaultMaxListeners: { enumerable: true, get: () => defaultMost, set(n) { defaultMost = checkMost(n, 'defaultMaxListeners'); } },
+  captureRejections: { enumerable: true, get: () => captureAll, set(on) { captureAll = checks.boolean(on, 'EventEmitter.captureRejections'); } },
 });

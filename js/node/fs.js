@@ -316,7 +316,7 @@ const modeOf = (mode, otherwise, name = 'mode') => {
   return check.uint32(mode, name);
 };
 const secondsOf = (time) => (time instanceof Date ? time.getTime() / 1000 : Number(time));
-const FLAGS = { r: 0, rs: 1052672, 'r+': 2, 'rs+': 1052674, w: 577, wx: 705, 'w+': 578, 'wx+': 706, a: 1089, ax: 1217, as: 1053761, 'a+': 1090, 'ax+': 1218, 'as+': 1053762 };
+const FLAGS = { __proto__: null, r: 0, rs: 1052672, 'r+': 2, 'rs+': 1052674, w: 577, wx: 705, 'w+': 578, 'wx+': 706, a: 1089, ax: 1217, as: 1053761, 'a+': 1090, 'ax+': 1218, 'as+': 1053762 };
 const flagsOf = (flags) => {
   if (typeof flags === 'number') return flags;
   if (!(flags in FLAGS)) throw Object.assign(new TypeError(`The argument 'flags' is invalid. Received '${flags}'`), { code: 'ERR_INVALID_ARG_VALUE' });
@@ -349,7 +349,7 @@ const later = (run) => async (...args) => {
   return step.value;
 };
 // Those whose callback gets more than one value.
-const SPREAD = { read: ['bytesRead', 'buffer'], write: ['bytesWritten', 'buffer'], readv: ['bytesRead', 'buffers'], writev: ['bytesWritten', 'buffers'] };
+const SPREAD = { __proto__: null, read: ['bytesRead', 'buffer'], write: ['bytesWritten', 'buffer'], readv: ['bytesRead', 'buffers'], writev: ['bytesWritten', 'buffers'] };
 const withCallback = (run, name) => (...args) => {
   let callback = args.pop();
   if (typeof callback !== 'function' && name === 'close') { args.push(callback); callback = (error) => { if (error) throw error; }; }

@@ -8,7 +8,7 @@ const isIndex = (key) => /^(0|[1-9]\d{0,9})$/.test(key) && Number(key) < 4294967
 // The order in which Node numbers the kinds of views; Buffer is one of its own.
 const VIEWS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, DataView, Buffer, BigInt64Array, BigUint64Array, ...(globalThis.Float16Array ? [Float16Array] : [])];
 const REGEXP_FLAGS = 'gimyus dv'; // by their bits; there is none for the space
-const ERRORS = { EvalError: 'E', RangeError: 'R', ReferenceError: 'F', SyntaxError: 'S', TypeError: 'T', URIError: 'U' };
+const ERRORS = { __proto__: null, EvalError: 'E', RangeError: 'R', ReferenceError: 'F', SyntaxError: 'S', TypeError: 'T', URIError: 'U' };
 const is = (kind) => { const get = Object.getOwnPropertyDescriptor; return (value) => { try { kind(get, value); return true; } catch { return false; } }; };
 const isMap = is((get, value) => get(Map.prototype, 'size').get.call(value)), isSet = is((get, value) => get(Set.prototype, 'size').get.call(value));
 const isShared = (value) => globalThis.SharedArrayBuffer && value instanceof SharedArrayBuffer;

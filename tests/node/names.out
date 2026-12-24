@@ -1,0 +1,27 @@
+told 1
+on __proto__ taken
+told 1
+on constructor taken
+told 1
+on toString taken
+kill __proto__ TypeError
+kill constructor TypeError
+kill toString TypeError
+flags __proto__ TypeError
+flags constructor TypeError
+flags toString TypeError
+encoding __proto__ TypeError
+encoding constructor TypeError
+encoding toString TypeError
+hash __proto__ Error
+hash constructor Error
+hash toString Error
+curve __proto__ TypeError
+curve constructor TypeError
+curve toString TypeError
+style __proto__ TypeError
+style constructor TypeError
+style toString TypeError
+subtle __proto__ DOMException
+subtle constructor DOMException
+subtle toString DOMException

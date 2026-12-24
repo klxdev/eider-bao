@@ -87,7 +87,7 @@ module.exports = {
   emitKeypressEvents(stream) {
     if (stream.bao_keys) return;
     stream.bao_keys = true;
-    const NAMES = { '\r': 'return', '\n': 'enter', '\t': 'tab', '\x7f': 'backspace', '\b': 'backspace', '\x1b': 'escape', ' ': 'space', '\x1b[A': 'up', '\x1b[B': 'down', '\x1b[C': 'right', '\x1b[D': 'left', '\x1b[H': 'home', '\x1b[F': 'end', '\x1b[3~': 'delete' };
+    const NAMES = { __proto__: null, '\r': 'return', '\n': 'enter', '\t': 'tab', '\x7f': 'backspace', '\b': 'backspace', '\x1b': 'escape', ' ': 'space', '\x1b[A': 'up', '\x1b[B': 'down', '\x1b[C': 'right', '\x1b[D': 'left', '\x1b[H': 'home', '\x1b[F': 'end', '\x1b[3~': 'delete' };
     stream.on('data', (chunk) => {
       for (const sequence of String(chunk).match(/\x1b\[[\d;]*[A-Za-z~]|[\s\S]/gu) ?? []) {
         const control = sequence.length === 1 && sequence < ' ' && !NAMES[sequence];

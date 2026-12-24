@@ -62,7 +62,7 @@ class CryptoKey {
 const KEY = Symbol('key'), dataOf = CryptoKey.data, copyKey = CryptoKey.copy;
 Reflect.deleteProperty(CryptoKey, 'copy');
 Reflect.deleteProperty(CryptoKey, 'data');
-const USAGES = {
+const USAGES = { __proto__: null,
   'AES-GCM': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-CBC': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-CTR': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-KW': ['wrapKey', 'unwrapKey'],
   'RSA-OAEP': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], HMAC: ['sign', 'verify'], HKDF: ['deriveKey', 'deriveBits'], PBKDF2: ['deriveKey', 'deriveBits'],
   ECDSA: ['sign', 'verify'], Ed25519: ['sign', 'verify'], 'RSASSA-PKCS1-v1_5': ['sign', 'verify'], 'RSA-PSS': ['sign', 'verify'], ECDH: ['deriveKey', 'deriveBits'], X25519: ['deriveKey', 'deriveBits'],
@@ -112,7 +112,7 @@ const integer = (bytes) => {
 const unsigned = (bytes) => (bytes.length > 1 && bytes[0] === 0 ? bytes.subarray(1) : bytes);
 const hex = (text) => Uint8Array.fromHex(text);
 const VERSION_0 = hex('020100'), RSA_ID = hex('300d06092a864886f70d0101010500');
-const CURVES = {
+const CURVES = { __proto__: null,
   'P-256': { size: 32, id: hex('301306072a8648ce3d020106082a8648ce3d030107') }, 'P-384': { size: 48, id: hex('301006072a8648ce3d020106052b81040022') },
   'P-521': { size: 66, id: hex('301006072a8648ce3d020106052b81040023') }, secp256k1: { size: 32, id: hex('301006072a8648ce3d020106052b8104000a') },
   Ed25519: { size: 32, id: hex('300506032b6570') }, X25519: { size: 32, id: hex('300506032b656e') },
@@ -194,7 +194,7 @@ const checkJwk = (jwk, extractable, usages, { name }) => {
   if (jwk.ext === false && extractable) cryptoFail('DataError', 'The JWK is not extractable');
   if (jwk.key_ops && usages.some((usage) => !jwk.key_ops.includes(usage))) cryptoFail('DataError', 'The JWK does not allow these usages');
 };
-const JWK_NAMES = {
+const JWK_NAMES = { __proto__: null,
   HMAC: (a) => `HS${a.hash.name.slice(4)}`, 'AES-GCM': (a) => `A${a.length}GCM`, 'AES-CBC': (a) => `A${a.length}CBC`, 'AES-CTR': (a) => `A${a.length}CTR`, 'AES-KW': (a) => `A${a.length}KW`, 'RSA-OAEP': (a) => (a.hash.name === 'SHA-1' ? 'RSA-OAEP' : `RSA-OAEP-${a.hash.name.slice(4)}`), Ed25519: () => 'Ed25519', 'RSASSA-PKCS1-v1_5': (a) => `RS${a.hash.name.slice(4)}`, 'RSA-PSS': (a) => `PS${a.hash.name.slice(4)}`,
 };
 
