@@ -2358,15 +2358,6 @@
  "streams/piping/error-propagation-backward.any.js": [
   "(error)"
  ],
- "url/IdnaTestV2.any.js": [
-  "ToASCII(\"Ⴍ𿣍ꡨ֮.Ⴞ\")",
-  "ToASCII(\"Ⴍ𿣍ꡨ֮.ⴞ\")",
-  "ToASCII(\"ⴍ𿣍ꡨ֮.ⴞ\")",
-  "ToASCII(\"𾢬.ܩ.쯙5\")",
-  "ToASCII(\"𾢬.ܩ.쯙5\")",
-  "ToASCII(\"𾢬。ܩ。쯙5\")",
-  "ToASCII(\"𾢬。ܩ。쯙5\")"
- ],
  "url/historical.any.js": [
   "searchParams on location object"
  ],

@@ -40,3 +40,5 @@ WebCryptoAPI
 !urlpattern/urlpattern-generate
 !webmessaging/message-channels/worker
 !compression/decompression-brotli
+# depends on the version of ICU
+!url/IdnaTestV2
