@@ -30,7 +30,7 @@ if [ $runtime = node ]; then
 fi
 
 one() { # sample: writes its result to $tmp/<sample>.result
-  local name=$1 dir=$tmp/$1 main=main.ts args=() want=0 code
+  local name=$1 dir=$tmp/$1 main=main.ts args=() more=() want=0 code
   if [ $runtime = node ] && [ -f "$here/$name/bao-only" ]; then echo "ok (not run on Node)" > "$dir.result"; return; fi
   cp -r "$here/$name" "$dir" && cd "$dir" || return
   [ -f main.tsx ] && main=main.tsx
@@ -41,7 +41,10 @@ one() { # sample: writes its result to $tmp/<sample>.result
       { echo "cannot install: $(grep -m1 . "$dir.log")" > "$dir.result"; return; }
   fi
   if [ -n "$bundle" ]; then
-    "$bao" build $main --minify --outfile bundle.js > "$dir.log" 2>&1 || { echo "cannot build: $(head -3 "$dir.log")" > "$dir.result"; return; }
+    # `bundle` has more options, or `no` and why: a program that opens its own sources
+    [ -f bundle ] && read -ra more < bundle
+    if [ "${more[0]:-}" = no ]; then echo "ok (not bundled: ${more[*]:1})" > "$dir.result"; return; fi
+    "$bao" build $main --minify "${more[@]}" --outfile bundle.js > "$dir.log" 2>&1 || { echo "cannot build: $(head -3 "$dir.log")" > "$dir.result"; return; }
     main=bundle.js
   fi
   if [ $runtime = node ]; then

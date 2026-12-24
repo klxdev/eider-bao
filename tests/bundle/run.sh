@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bundles the program of each npm package in tests/npm, readable and minified, and runs the result.
-# It must print what the program prints without a bundler. `run.sh [name...]`
+# It must print what the program prints without a bundler. `run.sh [name...]`; --quick: without them
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bao=$(realpath "${BAO:-$here/../../build/bao}") npm=$here/../npm
@@ -13,6 +13,8 @@ for dir in "$here"/cases/*/; do
       { failed=1; echo "FAIL $(basename "$dir") ($options)"; cat "$tmp/case.log" "$tmp/case.diff" | head -12; }
   done
 done
+"$bao" "$here/api.mjs" 2>&1 | diff "$here/api.out" - || { failed=1; echo "FAIL Bao.build"; }
+[ "${1:-}" = --quick ] && { [ $failed = 0 ] && echo "ok   bao build"; exit $failed; }
 cp "$npm"/{package.json,bao.lock,programs.mjs} "$tmp" && cd "$tmp" || exit 1
 timeout 300 "$bao" ci > log 2>&1 || { tail -5 log; echo "cannot install"; exit 1; }
 export TZ=UTC NO_COLOR=1; unset DEBUG
@@ -43,5 +45,9 @@ for form in plain minified; do
     fi
   done
   echo "$passed of ${#names[@]} bundles work ($form), $(cat out-$form/*.mjs | wc -c) bytes"
+done
+for file in express zod vue; do
+  [ -f "out-plain/$file.mjs" ] || continue
+  "$bao" build "one/$file.mjs" --sourcemap --outfile map.js > log 2>&1 && "$bao" "$here/map.mjs" map.js > map.txt 2>&1; grep -q ^ok map.txt || { failed=1; echo "FAIL the source map of $file: $(cat map.txt)"; }
 done
 exit $failed

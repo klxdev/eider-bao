@@ -60,6 +60,7 @@ pub type Bundled = {
     wrapped: bool,
     pure: bool, // package.json says that it has no side effects
     typed: bool,
+    data: bool, // JSON or text, which no one looks at in a source map
     used: bool, // it, or something of it, is in the output
     placed: bool, // and written there already
     waits: bool,
@@ -94,7 +95,7 @@ fn no_tree() -> syntax.Tree { syntax.Tree(List.new(), List.new(), List.new(), 0,
 
 fn bundled(file: List[u8], kind: Kind) -> Bundled {
     Bundled(file, List.new(), kind, no_tree(), names.none(), List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), Map.new(),
-        false, false, false, false, false, false, -1, -1, false)
+        false, false, false, false, false, false, false, -1, -1, false)
 }
 
 /// The text of a string literal.
@@ -588,9 +589,7 @@ impl Linker {
     fn missing(inout self, m: i32, node: i32, s: i32) -> Result[(), List[u8]] {
         let (to, name) = self.all[m as usize].imports.get(s).unwrap()
         let text = self.cannot(m, node, say(List[b("'"), name, b("' is not exported by "), self.all[to as usize].file]))
-        // A type that is exported again looks like a value.
-        if self.all[to as usize].typed { self.warnings.push(text) } else { return Err(text) }
-        Ok(())
+        Err(text)
     }
 
     // `ns.name` after `import * as ns` is the export itself, without the object.
@@ -642,6 +641,7 @@ fn read_module(file: List[u8]) -> Result[Bundled, List[u8]] uses fs, ffi {
             Err(e) => { return Err(e.bytes()) }
         }
         m.pure = true
+        m.data = true
         js = if is_json { say(List[b("module.exports ="), packages.plain_json(m.text)]) } else { say(List[b("export default "), json.quote(m.text), b(";")]) }
         esm = is_text
     } else {

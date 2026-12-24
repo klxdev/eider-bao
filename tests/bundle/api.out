@@ -1,0 +1,21 @@
+true [ [ 'entry-point', 'text/javascript;charset=utf-8' ] ] false false
+json 1.2é😀 undefined
+[ 'entry-point', 'sourcemap', 'entry-point', 'sourcemap' ] [ 'a.js', 'a.js.map', 'b.js', 'b.js.map' ]
+cjs [ 'development', 'json 4é😀 undefined', "[ 'text' ]" ]
+iife [ 'development', 'json 4é😀 undefined', '[]' ]
+bad false 'nothing' is not exported by /b.ts
+/bad.ts:2:13
+    console.log(nothing);
+                ^
+gone false Cannot find module './not-there': no such file
+/gone.ts:1:8
+    import './not-there';
+           ^
+syntax false Expected a name
+/syntax.ts:1:7
+    const = 1;
+          ^
+none false Cannot find /none.ts: no such file
+AggregateError 1
+Bao.build: entrypoints must have at least one file
+Bao.build: there is no option splitting

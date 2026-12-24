@@ -737,7 +737,7 @@ impl Emitter {
                 }
                 at += 1
             }
-            if from < 0 || from as usize >= self.l.all[m as usize].text.len() { continue }
+            if self.l.all[m as usize].data || from < 0 || from as usize >= self.l.all[m as usize].text.len() { continue }
             let source = match number.get(m) {
                 Some(k) => k
                 None => {

@@ -145,4 +145,5 @@ const EXTRAS = {
   gzipSync: (data) => new Uint8Array(requireBuiltin('zlib').gzipSync(data)), gunzipSync: (data) => new Uint8Array(requireBuiltin('zlib').gunzipSync(data)),
   spawn: (...args) => requireBuiltin('bao:spawn').spawn(...args),
   spawnSync: (...args) => requireBuiltin('bao:spawn').spawnSync(...args),
+  build: async (options) => requireBuiltin('bao:build')(options),
 };
