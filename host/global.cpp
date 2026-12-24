@@ -607,6 +607,23 @@ JSC_DEFINE_HOST_FUNCTION(mockModule, (JSGlobalObject* globalObject, CallFrame* c
     return JSValue::encode(jsUndefined());
 }
 
+// __bao_names(array): its own keys that are not indexes; nothing for a proxy
+JSC_DEFINE_HOST_FUNCTION(names, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* object = callFrame->argument(0).getObject();
+    if (!object || object->type() == ProxyObjectType)
+        return JSValue::encode(jsUndefined());
+    PropertyNameArrayBuilder found(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
+    object->getOwnNonIndexPropertyNames(globalObject, found, DontEnumPropertiesMode::Include);
+    RETURN_IF_EXCEPTION(scope, { });
+    MarkedArgumentBuffer all;
+    for (auto& name : found)
+        all.append(name.isSymbol() ? JSValue(Symbol::create(vm, static_cast<SymbolImpl&>(*name.impl()))) : JSValue(jsString(vm, name.string())));
+    RELEASE_AND_RETURN(scope, JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), all)));
+}
+
 // __bao_coverage(): for each module that ran, its path, its JavaScript, and numbers: how many
 // blocks, then the start, the end and how often it ran of each, then the same of the functions.
 JSC_DEFINE_HOST_FUNCTION(coverage, (JSGlobalObject* globalObject, CallFrame*))
@@ -1267,6 +1284,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_commonjs"_s, loadCommonJS, 1);
     add("__bao_mock"_s, mockModule, 1);
     add("__bao_coverage"_s, coverage, 0);
+    add("__bao_names"_s, names, 1);
     add("__bao_require_module"_s, requireModule, 1);
     add("__bao_on_timer"_s, onTimer, 1);
     add("__bao_timer"_s, timer, 2);

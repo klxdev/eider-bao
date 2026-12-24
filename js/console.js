@@ -62,7 +62,7 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
     else if (v instanceof Promise) {
       open = 'Promise {';
     } else if (v instanceof WeakMap || v instanceof WeakSet || v instanceof WeakRef) return `${name} { <items unknown> }`;
-    const empty = !Object.keys(v).length && !(v instanceof Map || v instanceof Set ? v.size : v.length);
+    const empty = !(v instanceof Map || v instanceof Set ? v.size : v.length) && !Object.keys(v).length;
     if (level <= depth && !empty) deepest = level;
     if (prefix) {
       const own = Object.keys(v).filter((key) => !skip(key));
@@ -112,7 +112,8 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
       const tag = v[Symbol.toStringTag];
       if (typeof tag === 'string' && tag && tag !== name) prefix = `${name ?? '[Object: null prototype]'} [${tag}] `;
     }
-    for (const key of Reflect.ownKeys(v)) {
+    // The indexes of a long array would take most of the time, and are not needed.
+    for (const key of (open === '[' && __bao_names(v)) || Reflect.ownKeys(v)) {
       const property = Object.getOwnPropertyDescriptor(v, key);
       if (!property?.enumerable || (typeof key === 'string' && skip(key))) continue;
       const label = typeof key === 'symbol' ? String(key) : IDENTIFIER.test(key) ? key : quote(key);
