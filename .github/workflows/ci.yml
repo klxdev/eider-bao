@@ -40,6 +40,8 @@ jobs:
         run: tests/samples/run.sh
       - name: Packages from npm
         run: tests/npm/run.sh
+      - name: Packages from npm in bundles
+        run: tests/bundle/run.sh
       - name: Web platform tests
         run: tests/wpt/run.sh
       - name: Node's tests

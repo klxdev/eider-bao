@@ -1,0 +1,11 @@
+import './second.mjs';
+import './first.mjs';
+import { log, count } from './log.mjs';
+import { blue } from './kit/index.mjs';
+import { again } from './reexport.mjs';
+import { ready } from './later.mjs';
+export default 'two';
+log('two', blue, ready, again, count);
+log('lazy from two', (await import('./lazy.mjs')).default.name);
+await import('./fails-too.mjs').catch((error) => log(error.message));
+await import('./fails-as-well.mjs').catch((error) => log(error.message));

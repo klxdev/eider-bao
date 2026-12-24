@@ -18,7 +18,7 @@ fn say(parts: List[List[u8]]) -> List[u8] {
     out
 }
 
-const HELP: str = "usage: bao build <file>... [options]\n\nPuts each program in one file with all its modules, without what it does not use.\n\n  --outdir <directory>    Where the files go (default: dist)\n  --outfile <file>        The name of the only file; - prints it\n  --target <target>       bao (the default), node or browser\n  --format <format>       esm (the default), cjs or iife\n  --minify                As short as possible; also --minify-whitespace and --minify-identifiers\n  --sourcemap [<kind>]    linked (the default), inline or external\n  --external <name>       Leaves a module to be imported when the program runs; may have a *\n  --define <name>=<value> JavaScript to put in place of a global name, such as process.env.NODE_ENV\n"
+const HELP: str = "usage: bao build <file>... [options]\n\nPuts each program in one file with all its modules, without what it does not use.\n\n  --outdir <directory>    Where the files go (default: dist)\n  --outfile <file>        The name of the only file; - prints it\n  --target <target>       bao (the default), node or browser\n  --format <format>       esm (the default), cjs or iife\n  --minify                As short as possible; also --minify-whitespace and --minify-identifiers\n  --sourcemap [<kind>]    linked (the default), inline or external\n  --splitting             Files of their own for what import() loads and what several files need\n  --external <name>       Leaves a module to be imported when the program runs; may have a *\n  --define <name>=<value> JavaScript to put in place of a global name, such as process.env.NODE_ENV\n"
 
 // With `--json`, for Bao.build, the answer is on the standard output.
 fn fail_as(text: List[u8], report: bool) uses io, fs {
@@ -68,13 +68,32 @@ fn base64(data: List[u8]) -> List[u8] {
     out
 }
 
+fn build(program: List[(List[u8], List[u8])], opt: link.Options, as_json: bool) -> List[link.Output] uses io, fs, ffi {
+    let linked = link.link(program, opt)
+    let made = match linked {
+        Ok(l) => emit.emit(l)
+        Err(e) => Err(e)
+    }
+    match made {
+        Ok(outputs) => {
+            let mut outputs = outputs.copy()
+            if !opt.split { for (start, name) in program { outputs[0].name = name } }
+            outputs
+        }
+        Err(e) => {
+            fail_as(e, as_json)
+            List.new()
+        }
+    }
+}
+
 pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
     let started = time.mono_ms()
     let root = match fs.cwd() {
         Ok(d) => d
         Err(e) => List.new()
     }
-    let mut opt = link.Options(root, false, false, false, link.Esm, false, List.new(), List.new())
+    let mut opt = link.Options(root, false, false, false, link.Esm, false, List.new(), false, List.new())
     let mut entries: List[List[u8]] = List.new()
     let mut outdir = b("dist")
     let mut outfile: List[u8] = List.new()
@@ -99,6 +118,10 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
         }
         if is(option, "--json") {
             as_json = true
+            continue
+        }
+        if is(option, "--splitting") {
+            opt.split = true
             continue
         }
         if is(option, "--minify") {
@@ -147,6 +170,8 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
     }
     if entries.len() == 0 { fail(b("which file? See bao build --help")) }
     if outfile.len() > 0 && entries.len() > 1 { fail(b("--outfile is for one program; use --outdir")) }
+    if opt.split && outfile.len() > 0 { fail(b("--splitting makes several files; use --outdir")) }
+    if opt.split && opt.format != link.Esm { fail(b("--splitting needs --format esm")) }
     let mut has = false
     for (name, value) in opt.define { has = has || is(name, "process.env.NODE_ENV") }
     // Packages have a part for development that a small program does not want.
@@ -156,21 +181,15 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
     let mut modules: usize = 0
     let mut outputs: List[u8] = List.new()
     let mut logs: List[u8] = List.new()
-    let mut written: List[List[u8]] = List.new()
+    // With `--splitting` the programs share files; without, each is on its own.
+    let mut programs: List[List[(List[u8], List[u8])]] = List.new()
     for entry in entries {
         let start = if bytes.find_byte(entry, 47, 0).is_none() { bytes.concat(b("./"), entry) } else { entry }
-        let linked = link.link(start, opt)
-        let made = match linked {
-            Ok((l, first)) => emit.emit(l, first)
-            Err(e) => Err(e)
-        }
-        let output = match made {
-            Ok(o) => o
-            Err(e) => {
-                fail_as(e, as_json)
-                return
-            }
-        }
+        let name = bytes.concat(base_name(entry), b(".js"))
+        for p in programs { for (s, n) in p { if bytes.eq(n, name) { fail_as(say(List[b("two programs would be "), path.join(outdir, name), b("; build one of them with --outfile")]), as_json) } } }
+        if opt.split && programs.len() > 0 { programs[0].push((start, name)) } else { programs.push(List[(start, name)]) }
+    }
+    for program in programs { for output in build(program, opt, as_json) {
         for w in output.warnings {
             if as_json {
                 if logs.len() > 0 { logs.push(44) }
@@ -179,11 +198,9 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
         }
         modules += output.files.len()
         let mut js = output.js.copy()
-        let file = if outfile.len() > 0 { outfile } else { path.join(outdir, bytes.concat(base_name(entry), b(".js"))) }
+        let file = if outfile.len() > 0 { outfile } else { path.join(outdir, output.name) }
         if is(map_kind, "inline") { bytes.append(inout js, say(List[b("//# sourceMappingURL=data:application/json;base64,"), base64(output.map), b("\n")])) }
         if is(map_kind, "linked") && !printed { bytes.append(inout js, say(List[b("//# sourceMappingURL="), base_name(file), b(".js.map\n")])) }
-        for w in written { if bytes.eq(w, file) { fail_as(say(List[b("two programs would be "), file, b("; build one of them with --outfile")]), as_json) } }
-        written.push(file)
         if printed {
             io.out(js)
             continue
@@ -200,7 +217,7 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
             Err(e) => { fail_as(e.bytes(), as_json) }
         }
         if outputs.len() > 0 { outputs.push(44) }
-        bytes.append(inout outputs, say(List[json.quote(file), b(","), json.quote(if opt.maps && !is(map_kind, "inline") { bytes.concat(file, b(".map")) } else { List.new() })]))
+        bytes.append(inout outputs, say(List[json.quote(file), b(","), json.quote(if opt.maps && !is(map_kind, "inline") { bytes.concat(file, b(".map")) } else { List.new() }), b(if output.entry { ",\"entry-point\"" } else { ",\"chunk\"" })]))
         bytes.append(inout report, say(List[b("  "), file, b("  "), kilobytes(js.len()), b("\n")]))
         if output.map.len() > 0 && !is(map_kind, "inline") {
             let name = bytes.concat(file, b(".map"))
@@ -210,7 +227,7 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
             }
             bytes.append(inout report, say(List[b("  "), name, b("  "), kilobytes(output.map.len()), b("\n")]))
         }
-    }
+    } }
     if as_json { io.out(say(List[List[123 as u8], b("\"success\":true,\"outputs\":["), outputs, b("],\"logs\":["), logs, List[93 as u8, 125]])) } else if !printed { io.out(say(List[report, b("Bundled "), bytes.from_u64(modules as u64), b(" modules in "), bytes.from_i64(time.mono_ms() - started), b(" ms\n")])) }
     env.exit(0)
 }

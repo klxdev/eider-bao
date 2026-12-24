@@ -1,0 +1,22 @@
+// Two programs that share modules: what they share must run in the order that each one says.
+import './first.mjs';
+import { log, count } from './log.mjs';
+import './second.mjs';
+import { red, make } from './kit/index.mjs';
+import old, { version } from './old.cjs';
+import { again } from './reexport.mjs';
+import { basename } from 'node:path';
+import * as names from './names.mjs';
+export { version, count };
+export default 'one';
+log('one', red, make('a').name, old.version === version, again === version, basename('/x/y'));
+const lazy = await import('./lazy.mjs');
+log(lazy.default, lazy.total(), Object.keys(lazy).join());
+log((await import('./names.mjs')) === names, names.a);
+const cjs = await import('./old.cjs');
+log(cjs.default === old, cjs.version);
+const { default: two } = await import('./two.mjs');
+log('two is', two, count);
+await import('./fails.mjs').catch((error) => log(error.message));
+await import('./fails.mjs').catch((error) => log(error.message));
+log((await import('./later.mjs')).ready, await import('./all.mjs').then((m) => [m.sep, m.version, m.a].join()));

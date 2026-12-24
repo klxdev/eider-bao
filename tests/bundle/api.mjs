@@ -17,6 +17,12 @@ try {
   console.log(Bao.spawnSync([process.execPath, '-e', code]).stdout.toString().trim());
   const files = await Bao.build({ entrypoints: [at('a.tsx'), at('b.ts')], outdir: at('out'), target: 'browser', format: 'esm', sourcemap: 'linked', define: { VERSION: '3' } });
   console.log(files.outputs.map((o) => o.kind), (await readdir(at('out'))).sort());
+  await writeFile(at('app.ts'), `import { b } from './b';\nconsole.log(b, (await import('./page')).page);\n`);
+  await writeFile(at('page.ts'), `import { b } from './b';\nexport const page: string = 'page of ' + b;\n`);
+  const parts = await Bao.build({ entrypoints: [at('app.ts')], outdir: at('parts'), target: 'bao', splitting: true, sourcemap: 'external' });
+  console.log(parts.outputs.map((o) => [o.kind, o.path.replace(dir, '').replace(/-\w{8}\./, '-HASH.')].join(' ')));
+  console.log(Bao.spawnSync([process.execPath, at('parts/app.js')]).stdout.toString().trim());
+  await Bao.build({ entrypoints: [at('app.ts')], splitting: true, format: 'cjs' }).catch((error) => console.log(error.message));
   for (const format of ['cjs', 'iife']) {
     await Bao.build({ entrypoints: [at('a.tsx')], outdir: at(format), target: 'node', format, define: { VERSION: '4' } });
     console.log(format, Bao.spawnSync([process.execPath, '-e', `const m = require(${JSON.stringify(at(`${format}/a.js`))}); console.log(Object.keys(m))`]).stdout.toString().trim().split('\n'));
@@ -27,5 +33,5 @@ try {
   }
   await Bao.build({ entrypoints: [at('gone.ts')] }).catch((error) => console.log(error.name, error.logs.length));
   await Bao.build({ entrypoints: [] }).catch((error) => console.log(error.message));
-  await Bao.build({ entrypoints: ['x'], splitting: true }).catch((error) => console.log(error.message));
+  await Bao.build({ entrypoints: ['x'], plugins: [] }).catch((error) => console.log(error.message));
 } finally { await rm(dir, { recursive: true }); }

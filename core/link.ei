@@ -4,6 +4,10 @@
 // left out. A CommonJS module is a function that runs once, as `require` would. So is an ES
 // module that is wanted later, by `import()` or `require`, and what it imports: the others see its
 // exports as members of an object.
+//
+// With `split`, what `import()` asks for is a file of its own, like each program, and so is what
+// several of those need. Modules that several files could need are functions too, so that they
+// still run in the order in which the program says, not when their file is there.
 import core.sys
 import std.bytes
 import std.fs
@@ -24,12 +28,16 @@ pub type Options = {
     format: Format,
     maps: bool,
     external: List[List[u8]],
+    split: bool, // files for `import()` and for what several files need
     define: List[(List[u8], List[u8])], // `process.env.NODE_ENV` and the like, and JavaScript for it
 }
 
 pub type Format = | Esm | Cjs | Iife
 
-pub type Output = { js: List[u8], map: List[u8], files: List[List[u8]], warnings: List[List[u8]] }
+pub type Output = { name: List[u8], entry: bool, js: List[u8], map: List[u8], files: List[List[u8]], warnings: List[List[u8]] }
+
+// A module that gets a file of its own: a program, or with `split` one that `import()` asks for.
+pub type Root = { m: i32, name: List[u8], entry: bool, live: bool }
 
 pub type Kind = | Es | Common | External
 
@@ -67,6 +75,7 @@ pub type Bundled = {
     object: i32, // symbols: the object with its exports,
     runs: i32, // the function that runs it
     whole: bool, // `object` is needed
+    sets: i32, // the function that sets `object` of a CommonJS module, with `split`
 }
 
 pub type Linker = {
@@ -78,6 +87,8 @@ pub type Linker = {
     swaps: List[(i32, i32, Found, bool)], // module, node, what stands there, whether it is called
     helpers: Map[List[u8], bool],
     texts: List[List[print.Text]], // for each module, by symbol
+    roots: List[Root],
+    root_of: Map[i32, i32], // which of `roots` a module is
 }
 
 const NODE: str = " assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector module net os path path/posix path/win32 perf_hooks process punycode querystring readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls trace_events tty url util util/types v8 vm wasi worker_threads zlib "
@@ -95,7 +106,7 @@ fn no_tree() -> syntax.Tree { syntax.Tree(List.new(), List.new(), List.new(), 0,
 
 fn bundled(file: List[u8], kind: Kind) -> Bundled {
     Bundled(file, List.new(), kind, no_tree(), names.none(), List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), Map.new(),
-        false, false, false, false, false, false, false, -1, -1, false)
+        false, false, false, false, false, false, false, -1, -1, false, -1)
 }
 
 /// The text of a string literal.
@@ -229,6 +240,7 @@ impl Linker {
         self.all[i as usize].waits = self.all[i as usize].n.waits
         self.all[i as usize].runs = self.symbol(i, bytes.concat(if common { b("require_") } else { b("init_") }, name))
         self.all[i as usize].object = self.symbol(i, if common { bytes.concat(b("import_"), name) } else { bytes.concat(name, b("_exports")) })
+        if common && self.opt.split { self.all[i as usize].sets = self.symbol(i, bytes.concat(b("set_"), name)) }
     }
 
     fn symbol(inout self, i: i32, name: List[u8]) -> i32 { self.all[i as usize].n.add(name) }
@@ -398,6 +410,37 @@ impl Linker {
         for d in self.all[i as usize].deps.copy() { if d.how == Import { self.wrap(d.to) } }
     }
 
+    // What `import()` asks for becomes a root, and what several roots reach becomes a function.
+    fn share_out(inout self) {
+        for i in 0..self.all.len() {
+            for d in self.all[i].deps.copy() {
+                if d.how != Dynamic || self.all[d.to as usize].kind == External || self.root_of.contains(d.to) { continue }
+                self.root_of.insert(d.to, self.roots.len() as i32)
+                self.roots.push(Root(d.to, title(self.all[d.to as usize].file), false, false))
+            }
+        }
+        let mut last: List[i32] = List.new() // the root that reached a module last
+        let mut several: List[bool] = List.new()
+        for m in self.all {
+            last.push(-1)
+            several.push(false)
+        }
+        for r in 0..self.roots.len() {
+            let mut todo = List[self.roots[r].m]
+            while todo.len() > 0 {
+                let m = todo.pop().unwrap() as usize
+                if last[m] == r as i32 { continue }
+                several[m] = last[m] >= 0
+                last[m] = r as i32
+                for d in self.all[m].deps { if d.how != Dynamic { todo.push(d.to) } }
+            }
+        }
+        for i in 0..self.all.len() {
+            if several[i] { self.wrap(i as i32) }
+            for d in self.all[i].deps.copy() { if d.how == Require { self.wrap(d.to) } }
+        }
+    }
+
     /// Whether a module's names stand beside those of the others, even if it is a function that runs
     /// when it is asked for: then only what it does is in the function.
     fn is_open(self, m: i32) -> bool {
@@ -530,6 +573,37 @@ impl Linker {
         }
     }
 
+    // Whether some names of an ES module are known only when it runs.
+    fn is_vague(self, m: i32, depth: i32) -> bool {
+        if depth > 50 { return false }
+        for s in self.all[m as usize].stars { if self.all[s as usize].kind != Es || self.is_vague(s, depth + 1) { return true } }
+        false
+    }
+
+    // The module runs, and all that it exports is there.
+    fn need_root(inout self, m: i32, entry: bool) -> Result[(), List[u8]] {
+        self.include(m)
+        if self.all[m as usize].kind != Es { return Ok(()) }
+        for name in self.names_of(m, 0) {
+            let f = self.inside(m, name)
+            match f {
+                Missing => { if entry && !self.all[m as usize].typed { return Err(say(List[self.shown(m), b(" exports '"), name, b("', which is not there")])) } }
+                _ => { self.need(f) }
+            }
+        }
+        if !entry && self.is_vague(m, 0) { self.need_object(m) }
+        Ok(())
+    }
+
+    /// Whether the file for `import()` has the module's object as its only export: what else asks
+    /// for the object must get the same one.
+    fn is_object(self, m: i32) -> bool {
+        match self.root_of.get(m) {
+            Some(r) => !self.roots[r as usize].entry && self.all[m as usize].kind == Es && self.all[m as usize].whole
+            None => false
+        }
+    }
+
     fn live(inout self, m: i32, i: i32) {
         if self.all[m as usize].items[i as usize].live { return }
         self.all[m as usize].items[i as usize].live = true
@@ -563,6 +637,14 @@ impl Linker {
             let kind = if i < 0 { syntax.EMPTY } else { self.node(m, self.all[m as usize].items[i as usize].node).k }
             for d in self.all[m as usize].deps.copy() {
                 if d.how != Import && d.node >= from && d.node < to {
+                    if self.opt.split && d.how == Dynamic && self.all[d.to as usize].kind != External {
+                        let r = self.root_of.get(d.to).unwrap()
+                        if !self.roots[r as usize].live {
+                            self.roots[r as usize].live = true
+                            self.need_root(d.to, false)?
+                        }
+                        continue
+                    }
                     if self.all[d.to as usize].kind == Es { self.need_object(d.to) } else { self.include(d.to) }
                 }
             }
@@ -718,16 +800,23 @@ impl Linker {
     }
 }
 
-/// Reads a program from its first file, and leaves only what it needs.
-pub fn link(entry: List[u8], opt: Options) -> Result[(Linker, i32), List[u8]] uses fs, ffi {
-    let mut l = Linker(opt, List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), List.new())
-    let first = match l.module_for(entry, -1, false) {
-        Ok(m) => m
-        Err(e) => { return Err(if bytes.find_byte(e, 10, 0).is_some() { e } else { say(List[b("Cannot find "), entry, b(": "), e]) }) }
+/// Reads programs from their first files, given with the names of their output, and leaves only what
+/// they need. Several make sense only with `split`.
+pub fn link(entries: List[(List[u8], List[u8])], opt: Options) -> Result[Linker, List[u8]] uses fs, ffi {
+    let mut l = Linker(opt, List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), List.new(), List.new(), Map.new())
+    for (entry, name) in entries {
+        let first = match l.module_for(entry, -1, false) {
+            Ok(m) => m
+            Err(e) => { return Err(if bytes.find_byte(e, 10, 0).is_some() { e } else { say(List[b("Cannot find "), entry, b(": "), e]) }) }
+        }
+        if l.all[first as usize].kind == External { return Err(say(List[entry, b(" is external")])) }
+        l.root_of.insert(first, l.roots.len() as i32)
+        l.roots.push(Root(first, name, true, true))
     }
-    if l.all[first as usize].kind == External { return Err(say(List[entry, b(" is external")])) }
-    for i in 0..l.all.len() {
-        for d in l.all[i].deps.copy() { if d.how != Import { l.wrap(d.to) } }
+    if l.opt.split { l.share_out() } else {
+        for i in 0..l.all.len() {
+            for d in l.all[i].deps.copy() { if d.how != Import { l.wrap(d.to) } }
+        }
     }
     // One that waits makes those wait that import it.
     let mut again = true
@@ -743,16 +832,7 @@ pub fn link(entry: List[u8], opt: Options) -> Result[(Linker, i32), List[u8]] us
             }
         }
     }
-    l.include(first)
-    if l.all[first as usize].kind == Es {
-        for name in l.names_of(first, 0) {
-            let f = l.inside(first, name)
-            match f {
-                Missing => { if !l.all[first as usize].typed { return Err(say(List[l.shown(first), b(" exports '"), name, b("', which is not there")])) } }
-                _ => { l.need(f) }
-            }
-        }
-    }
+    for r in l.roots.copy() { if r.entry { l.need_root(r.m, true)? } }
     l.trace()?
-    Ok((l, first))
+    Ok(l)
 }

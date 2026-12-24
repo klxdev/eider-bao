@@ -65,6 +65,8 @@ declare module 'bao' {
     minify?: boolean | { whitespace?: boolean; identifiers?: boolean };
     sourcemap?: boolean | 'none' | 'linked' | 'inline' | 'external';
     external?: string[];
+    /** Files of their own for what `import()` loads and what several entry points share. */
+    splitting?: boolean;
     /** JavaScript in place of global names. */
     define?: Record<string, string>;
     root?: string;
@@ -73,7 +75,7 @@ declare module 'bao' {
   }
   export interface BuildOutput {
     success: boolean;
-    outputs: (Blob & { readonly path: string; readonly kind: 'entry-point' | 'sourcemap' })[];
+    outputs: (Blob & { readonly path: string; readonly kind: 'entry-point' | 'chunk' | 'sourcemap' })[];
     logs: { level: 'error' | 'warning'; message: string }[];
   }
   export type RouteRequest = Request & { readonly params: Record<string, string> };

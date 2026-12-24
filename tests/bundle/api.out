@@ -1,6 +1,16 @@
 true [ [ 'entry-point', 'text/javascript;charset=utf-8' ] ] false false
 json 1.2é😀 undefined
 [ 'entry-point', 'sourcemap', 'entry-point', 'sourcemap' ] [ 'a.js', 'a.js.map', 'b.js', 'b.js.map' ]
+[
+  'entry-point /parts/app.js',
+  'sourcemap /parts/app.js.map',
+  'chunk /parts/page-HASH.js',
+  'sourcemap /parts/page-HASH.js.map',
+  'chunk /parts/chunk-HASH.js',
+  'sourcemap /parts/chunk-HASH.js.map'
+]
+json  page of json
+--splitting needs --format esm
 cjs [ 'development', 'json 4é😀 undefined', "[ 'text' ]" ]
 iife [ 'development', 'json 4é😀 undefined', '[]' ]
 bad false 'nothing' is not exported by /b.ts
@@ -18,4 +28,4 @@ syntax false Expected a name
 none false Cannot find /none.ts: no such file
 AggregateError 1
 Bao.build: entrypoints must have at least one file
-Bao.build: there is no option splitting
+Bao.build: there is no option plugins
