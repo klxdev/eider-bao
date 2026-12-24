@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Runs the sample programs and counts how many work: install the packages, run the file.
 #   run.sh [--npm] [sample...]    with build/bao; --npm installs with npm, not `bao install`
+#   run.sh --bundle [sample...]   puts each in one file with `bao build --minify` and runs that
 #   run.sh --node [sample...]     with Node, to check the samples themselves
 # `passing` lists the samples that must work. A sample that fails but is on the list, or works
 # but is not, is an error, so the list always says how far bao is.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bao=${BAO:-$here/../../build/bao}
-runtime=bao install=bao
+runtime=bao install=bao bundle=
 while [[ ${1:-} == --* ]]; do
   case $1 in
     --npm) install=npm ;;
+    --bundle) bundle=1 ;;
     --node) runtime=node install=npm ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -37,6 +39,10 @@ one() { # sample: writes its result to $tmp/<sample>.result
   if grep -q '"dependencies"' package.json; then
     if [ $install = npm ]; then npm_install; else timeout 120 "$bao" install; fi > "$dir.log" 2>&1 ||
       { echo "cannot install: $(grep -m1 . "$dir.log")" > "$dir.result"; return; }
+  fi
+  if [ -n "$bundle" ]; then
+    "$bao" build $main --minify --outfile bundle.js > "$dir.log" 2>&1 || { echo "cannot build: $(head -3 "$dir.log")" > "$dir.result"; return; }
+    main=bundle.js
   fi
   if [ $runtime = node ]; then
     timeout 60 node --import tsx --import ../on-node.mjs $main "${args[@]}"

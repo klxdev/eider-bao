@@ -16,6 +16,11 @@ pub type Want = { require: bool, browser: bool }
 /// A file, or why there is none.
 pub type Found = Result[List[u8], List[u8]]
 
+// What the process remembers for a name (host/bridge.cpp); -1 if nothing.
+extern "c" fn bao_note_len(name: List[u8]) -> i64
+extern "c" fn bao_note_text(name: List[u8], inout out: List[u8])
+extern "c" fn bao_note_put(name: List[u8], text: List[u8])
+
 // What `exports` or `imports` says about a name.
 type Target = | File(at: List[u8]) | Package(name: List[u8]) | Hidden | Nothing
 
@@ -637,9 +642,45 @@ pub fn resolve(specifier: List[u8], referrer: List[u8], want: Want) -> Found use
     if starts(specifier, "#") { internal(specifier, referrer, want) } else { package(specifier, referrer, want) }
 }
 
+/// `scope_of` with only what matters for each file of a package. It is asked for every module, and
+/// some packages have a package.json of 200 kB, so it is read once.
+pub fn about(file: List[u8]) -> Result[Option[(List[u8], json.Doc)], List[u8]] uses fs, ffi {
+    for dir in parents(file) {
+        if ends(dir, "/node_modules") { return Ok(None) }
+        let n = unsafe { bao_note_len(dir) }
+        if n >= 0 {
+            let mut text: List[u8] = List.filled(0, n as usize)
+            unsafe { bao_note_text(dir, inout text) }
+            return match json.parse(text) {
+                Ok(d) => Ok(Some((dir, d)))
+                Err(e) => Err(json.error_text(e))
+            }
+        }
+        let d = match read_json(path.join(dir, sys.lit("package.json")))? {
+            Some(d) => d
+            None => { continue }
+        }
+        let mut text = List[123 as u8]
+        if json.kind(d, d.root) == json.OBJECT {
+            for key in List["type", "browser", "sideEffects"] {
+                if let Some(v) = json.field(d, d.root, key) {
+                    if text.len() > 1 { text.push(44) }
+                    bytes.append(inout text, json.quote(sys.lit(key)))
+                    text.push(58)
+                    json.write_into(inout text, d, v)
+                }
+            }
+        }
+        text.push(125)
+        unsafe { bao_note_put(dir, text) }
+        return Ok(Some((dir, d)))
+    }
+    Ok(None)
+}
+
 /// What the package.json of the file's package says it is: `type`, or None.
-pub fn type_of(file: List[u8]) -> Result[Option[List[u8]], List[u8]] uses fs {
-    match scope_of(file)? {
+pub fn type_of(file: List[u8]) -> Result[Option[List[u8]], List[u8]] uses fs, ffi {
+    match about(file)? {
         Some((_, d)) => Ok(text_of(d, d.root, sys.lit("type")))
         None => Ok(None)
     }

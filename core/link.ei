@@ -163,7 +163,7 @@ impl Linker {
     }
 
     // The module for `specifier` in module `from`, read if it is new. None if there is none.
-    fn module_for(inout self, specifier: List[u8], from: i32, require: bool) -> Result[i32, List[u8]] uses fs {
+    fn module_for(inout self, specifier: List[u8], from: i32, require: bool) -> Result[i32, List[u8]] uses fs, ffi {
         if self.is_external(specifier) { return Ok(self.external(specifier)) }
         let referrer = if from < 0 { List.new() } else { self.all[from as usize].file }
         let mut wanted = specifier.copy()
@@ -204,7 +204,7 @@ impl Linker {
         i
     }
 
-    fn module_at(inout self, file: List[u8]) -> Result[i32, List[u8]] uses fs {
+    fn module_at(inout self, file: List[u8]) -> Result[i32, List[u8]] uses fs, ffi {
         if let Some(i) = self.known.get(file) { return Ok(i) }
         let i = self.all.len() as i32
         let m = read_module(file)?
@@ -244,7 +244,7 @@ impl Linker {
     }
 
     // Reads what the module asks for.
-    fn follow(inout self, m: i32) -> Result[(), List[u8]] uses fs {
+    fn follow(inout self, m: i32) -> Result[(), List[u8]] uses fs, ffi {
         if self.all[m as usize].kind == Es { self.statements(m)? }
         let count = self.all[m as usize].t.nodes.len() as i32
         for i in 0..count {
@@ -289,7 +289,7 @@ impl Linker {
         s >= 0 && self.all[m as usize].n.symbols[s as usize].scope < 0 && is(self.all[m as usize].n.symbols[s as usize].name, name)
     }
 
-    fn import_from(inout self, m: i32, node: i32) -> Result[i32, List[u8]] uses fs {
+    fn import_from(inout self, m: i32, node: i32) -> Result[i32, List[u8]] uses fs, ffi {
         let specifier = self.string(m, node)
         let to = match self.module_for(specifier, m, false) {
             Ok(to) => to
@@ -308,7 +308,7 @@ impl Linker {
     }
 
     // The statements of an ES module: what they declare, import and export.
-    fn statements(inout self, m: i32) -> Result[(), List[u8]] uses fs {
+    fn statements(inout self, m: i32) -> Result[(), List[u8]] uses fs, ffi {
         let list = self.node(m, self.all[m as usize].t.root).a
         let mut from = 0
         for k in 0..self.all[m as usize].t.count(list) {
@@ -397,6 +397,13 @@ impl Linker {
         for d in self.all[i as usize].deps.copy() { if d.how == Import { self.wrap(d.to) } }
     }
 
+    /// Whether a module's names stand beside those of the others, even if it is a function that runs
+    /// when it is asked for: then only what it does is in the function.
+    fn is_open(self, m: i32) -> bool {
+        let kind = self.all[m as usize].kind
+        kind == Es && !(self.all[m as usize].wrapped && self.all[m as usize].n.evals)
+    }
+
     // ---- What a name stands for
 
     fn find(inout self, m: i32, name: List[u8], depth: i32) -> Found {
@@ -415,7 +422,7 @@ impl Linker {
         if all { return Symbol(m, object) }
         if kind == Common { return Member(m, object, name) }
         let own = self.all[m as usize].exports.get(name)
-        if self.all[m as usize].wrapped {
+        if !self.is_open(m) {
             if own.is_some() { return Member(m, object, name) }
             for s in self.all[m as usize].stars.copy() {
                 match self.find(s, name, depth + 1) {
@@ -536,9 +543,10 @@ impl Linker {
             if self.all[m as usize].kind == Common { self.todo.push((m, -1)) }
             return
         }
-        if self.all[m as usize].wrapped { self.need_object(m) }
+        let shut = !self.is_open(m)
+        if shut { self.need_object(m) }
         for i in 0..self.all[m as usize].items.len() {
-            if self.all[m as usize].wrapped || self.all[m as usize].items[i].effects { self.live(m, i as i32) }
+            if shut || self.all[m as usize].items[i].effects { self.live(m, i as i32) }
         }
         for d in self.all[m as usize].deps.copy() {
             if d.how == Import && !self.all[d.to as usize].pure { self.include(d.to) }
@@ -622,7 +630,7 @@ impl Linker {
 }
 
 // Reads a file and makes a tree of it.
-fn read_module(file: List[u8]) -> Result[Bundled, List[u8]] uses fs {
+fn read_module(file: List[u8]) -> Result[Bundled, List[u8]] uses fs, ffi {
     let mut m = bundled(file, Es)
     let is_json = bytes.ends_with(file, b(".json")) || bytes.ends_with(file, b(".jsonc"))
     let is_text = bytes.ends_with(file, b(".txt")) || bytes.ends_with(file, b(".md")) || bytes.ends_with(file, b(".html"))
@@ -654,8 +662,8 @@ fn read_module(file: List[u8]) -> Result[Bundled, List[u8]] uses fs {
 
 // What the `browser` field of the package says about a file or name: another one, or nothing (an
 // empty answer).
-fn browser_map(file: List[u8], name: List[u8]) -> Result[Option[List[u8]], List[u8]] uses fs {
-    let (dir, d) = match packages.scope_of(file)? {
+fn browser_map(file: List[u8], name: List[u8]) -> Result[Option[List[u8]], List[u8]] uses fs, ffi {
+    let (dir, d) = match packages.about(file)? {
         Some(x) => x
         None => { return Ok(None) }
     }
@@ -678,8 +686,8 @@ fn browser_map(file: List[u8], name: List[u8]) -> Result[Option[List[u8]], List[
 }
 
 // `sideEffects` of package.json: false, or the files that have some.
-fn no_effects(file: List[u8]) -> Result[bool, List[u8]] uses fs {
-    let (dir, d) = match packages.scope_of(file)? {
+fn no_effects(file: List[u8]) -> Result[bool, List[u8]] uses fs, ffi {
+    let (dir, d) = match packages.about(file)? {
         Some(x) => x
         None => { return Ok(false) }
     }
@@ -711,7 +719,7 @@ impl Linker {
 }
 
 /// Reads a program from its first file, and leaves only what it needs.
-pub fn link(entry: List[u8], opt: Options) -> Result[(Linker, i32), List[u8]] uses fs {
+pub fn link(entry: List[u8], opt: Options) -> Result[(Linker, i32), List[u8]] uses fs, ffi {
     let mut l = Linker(opt, List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), List.new())
     let first = match l.module_for(entry, -1, false) {
         Ok(m) => m

@@ -164,7 +164,8 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
             io.out(js)
             continue
         }
-        if let Some(dir) = path.parent(file) {
+        let dir = path.parent(file).unwrap_or(List.new())
+        if dir.len() > 0 {
             match fs.mkdir_all(dir) {
                 Ok(_) => {}
                 Err(e) => { fail(e.bytes()) }

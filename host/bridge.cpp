@@ -18,6 +18,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <sys/eventfd.h>
 #include <unistd.h>
 
@@ -218,6 +221,36 @@ void bao_op_text(int32_t which, uint8_t* out, uint64_t n)
 {
     const std::string& s = which ? state().op.second : state().op.first;
     memcpy(out, s.data(), std::min<size_t>(n, s.size()));
+}
+
+// Notes that all threads of the program share: what core/packages.ei read of each package.
+static std::mutex noteLock;
+static std::unordered_map<std::string, std::string>& notes()
+{
+    static auto* map = new std::unordered_map<std::string, std::string>; // never freed: workers may outlive main
+    return *map;
+}
+static std::string noteName(const uint8_t* name, uint64_t n) { return std::string(reinterpret_cast<const char*>(name), n); }
+
+int64_t bao_note_len(const uint8_t* name, uint64_t n)
+{
+    std::lock_guard lock(noteLock);
+    auto found = notes().find(noteName(name, n));
+    return found == notes().end() ? -1 : static_cast<int64_t>(found->second.size());
+}
+
+void bao_note_text(const uint8_t* name, uint64_t n, uint8_t* out, uint64_t size)
+{
+    std::lock_guard lock(noteLock);
+    auto found = notes().find(noteName(name, n));
+    if (found != notes().end())
+        memcpy(out, found->second.data(), std::min<size_t>(size, found->second.size()));
+}
+
+void bao_note_put(const uint8_t* name, uint64_t n, const uint8_t* text, uint64_t size)
+{
+    std::lock_guard lock(noteLock);
+    notes().emplace(noteName(name, n), std::string(reinterpret_cast<const char*>(text), size)); // the first stays, so that lengths do too
 }
 
 void bao_fire(int64_t timer)

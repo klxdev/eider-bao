@@ -5,6 +5,14 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bao=$(realpath "${BAO:-$here/../../build/bao}") npm=$here/../npm
 if [ -n "${KEEP:-}" ]; then tmp=$KEEP; mkdir -p "$tmp"; else tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; fi
+failed=0
+for dir in "$here"/cases/*/; do
+  for options in "" --minify --minify-whitespace --minify-identifiers "--minify --sourcemap=inline"; do
+    # shellcheck disable=SC2086
+    "$bao" build "$dir/main.mjs" --outfile "$tmp/case.mjs" $options > "$tmp/case.log" 2>&1 && "$bao" "$tmp/case.mjs" 2>&1 | diff "$dir/expected.out" - > "$tmp/case.diff" ||
+      { failed=1; echo "FAIL $(basename "$dir") ($options)"; cat "$tmp/case.log" "$tmp/case.diff" | head -12; }
+  done
+done
 cp "$npm"/{package.json,bao.lock,programs.mjs} "$tmp" && cd "$tmp" || exit 1
 timeout 300 "$bao" ci > log 2>&1 || { tail -5 log; echo "cannot install"; exit 1; }
 export TZ=UTC NO_COLOR=1; unset DEBUG
@@ -27,7 +35,6 @@ for name in "${names[@]}"; do
   done
 done
 wait
-failed=0
 for form in plain minified; do
   passed=0
   for name in "${names[@]}"; do

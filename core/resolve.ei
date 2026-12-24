@@ -126,7 +126,7 @@ pub fn load(file: List[u8], mocks: bool) -> i32 uses fs, ffi {
 
 // The extension and the package's `type` say it. Where they do not, or where they say CommonJS
 // and the file has import or export statements, the file itself does.
-pub fn kind(file: List[u8], js: List[u8]) -> Result[i32, List[u8]] uses fs {
+pub fn kind(file: List[u8], js: List[u8]) -> Result[i32, List[u8]] uses fs, ffi {
     if bytes.ends_with(file, sys.lit(".mjs")) || bytes.ends_with(file, sys.lit(".mts")) { return Ok(0) }
     if bytes.ends_with(file, sys.lit(".cjs")) { return Ok(3) }
     let mut old = bytes.ends_with(file, sys.lit(".cts"))

@@ -23,7 +23,7 @@ pub fn declared(t: syntax.Tree, i: i32) -> List[i32] {
 }
 
 // The names in a pattern
-fn bound(t: syntax.Tree, i: i32, inout out: List[i32]) {
+pub fn bound(t: syntax.Tree, i: i32, inout out: List[i32]) {
     let n = t.nodes[i as usize]
     match n.k {
         syntax.IDENT => { out.push(n.a) }

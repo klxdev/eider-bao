@@ -11,6 +11,7 @@ pub type Printer = {
     texts: List[Text], // by symbol
     replaced: Map[i32, List[u8]], // nodes for which other text stands; brackets around it are the caller's
     dropped: Map[i32, bool], // statements to leave out
+    lifted: Map[i32, bool], // declarations that only give a value: the names are declared elsewhere
     short: bool,
     out: List[u8],
     marks: List[(i32, i32)], // places in `out` and where in the source they come from
@@ -20,7 +21,7 @@ pub type Printer = {
 }
 
 pub fn printer(t: syntax.Tree, texts: List[Text], short: bool) -> Printer {
-    Printer(t, texts, Map.new(), Map.new(), short, List.new(), List.new(), 0, 1000000000, false)
+    Printer(t, texts, Map.new(), Map.new(), Map.new(), short, List.new(), List.new(), 0, 1000000000, false)
 }
 
 // How tightly an expression holds together. Binary operators are 2 more than in the parser.
@@ -616,7 +617,31 @@ impl Printer {
         false
     }
 
-    fn declaration(inout self, n: syntax.Node) {
+    fn declaration(inout self, i: i32) {
+        let n = self.node(i)
+        if self.lifted.contains(i) {
+            let mut any = false
+            let mut first = -1
+            for k in 0..self.t.count(n.a) {
+                let d = self.node(self.t.kid(n.a, k))
+                if first < 0 && (d.b >= 0 || self.t.count(n.a) == 1) { first = self.node(d.a).k as i32 }
+            }
+            let braces = first == syntax.OBJECT as i32
+            if braces { self.out.push(40) }
+            for k in 0..self.t.count(n.a) {
+                let d = self.node(self.t.kid(n.a, k))
+                if d.b < 0 { continue }
+                if any { self.comma() }
+                any = true
+                self.expression(d.a, ASSIGNMENT)
+                self.gap()
+                self.out.push(61)
+                self.gap()
+                self.expression(d.b, ASSIGNMENT)
+            }
+            if braces { self.out.push(41) }
+            return
+        }
         self.say(if n.f == syntax.VAR { "var" } else if n.f == syntax.LET { "let" } else { "const" })
         self.space()
         for k in 0..self.t.count(n.a) {
@@ -658,13 +683,22 @@ impl Printer {
                 self.out.push(59)
             }
             syntax.DECLARE => {
-                self.declaration(n)
+                self.declaration(i)
                 self.out.push(59)
             }
             syntax.BLOCK => { self.body(i) }
             syntax.EMPTY => { self.out.push(59) }
             syntax.FUNCTION_STATEMENT => { self.function(self.node(n.a)) }
-            syntax.CLASS_STATEMENT => { self.class(self.node(n.a)) }
+            syntax.CLASS_STATEMENT => {
+                if self.lifted.contains(i) {
+                    self.symbol(self.node(n.a).a, false)
+                    self.gap()
+                    self.out.push(61)
+                    self.gap()
+                }
+                self.class(self.node(n.a))
+                if self.lifted.contains(i) { self.out.push(59) }
+            }
             syntax.RETURN | syntax.THROW => {
                 self.say(if n.k == syntax.RETURN { "return" } else { "throw" })
                 if n.a >= 0 {
@@ -695,7 +729,7 @@ impl Printer {
             syntax.FOR => {
                 self.head("for")
                 self.no_in = true
-                if n.a >= 0 { if self.node(n.a).k == syntax.DECLARE { self.declaration(self.node(n.a)) } else { self.first(n.a) } }
+                if n.a >= 0 { if self.node(n.a).k == syntax.DECLARE { self.declaration(n.a) } else { self.first(n.a) } }
                 self.no_in = false
                 self.out.push(59)
                 if n.b >= 0 {
@@ -713,7 +747,7 @@ impl Printer {
             syntax.FOR_IN | syntax.FOR_OF => {
                 self.head(if (n.f & syntax.ASYNC) != 0 { "for await" } else { "for" })
                 self.no_in = true
-                if self.node(n.a).k == syntax.DECLARE { self.declaration(self.node(n.a)) } else {
+                if self.node(n.a).k == syntax.DECLARE && self.lifted.contains(n.a) { self.expression(self.node(self.t.kid(self.node(n.a).a, 0)).a, POSTFIX) } else if self.node(n.a).k == syntax.DECLARE { self.declaration(n.a) } else {
                     // `for (async of` and `for (let of` read as something else
                     let name = self.t.text(n.a)
                     let odd = n.k == syntax.FOR_OF && self.node(n.a).k == syntax.IDENT && (bytes.eq(name, b("async")) || bytes.eq(name, b("let")))
