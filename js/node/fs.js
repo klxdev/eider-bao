@@ -1,13 +1,14 @@
 // node:fs: the promise functions (also node:fs/promises), the synchronous ones and those with
 // a callback, over the same operations.
-const { join, resolve } = require('path');
+const { join, resolve, dirname, isAbsolute, sep } = require('path');
 const { fileURLToPath } = require('url');
-const { operation, codeOf, FILE, asBuffer, fromText, viewOf } = globalThis.__bao_internal;
+const { operation, codeOf, FILE, asBuffer, fromText, viewOf, check } = globalThis.__bao_internal;
 // core/files.ei has the same list.
 const READ = 1, WRITE = 2, APPEND = 3, LIST = 6, MKDIR = 7, REMOVE = 8, RENAME = 9, COPY = 10, REALPATH = 11, SYMLINK = 12, CHMOD = 13;
 // And host/files.cpp these.
 const [OPEN, CLOSE, READ_FD, WRITE_FD, STAT, LSTAT, FSTAT, FTRUNCATE, FSYNC, READLINK, UTIMES, LINK, CHOWN, ACCESS, TRUNCATE, MKDIR_ONE, RMDIR, UNLINK, FUTIMES, FCHMOD, STATFS, FDATASYNC, LUTIMES,
   MKDTEMP, LCHOWN, FCHOWN] = Array.from({ length: 26 }, (_, i) => i + 20);
+const COPY_OVER = 52;
 const ERRORS = {
   EPERM: [1, 'operation not permitted'], ENOENT: [2, 'no such file or directory'], EINTR: [4, 'interrupted system call'], EIO: [5, 'i/o error'], ENXIO: [6, 'no such device or address'],
   EBADF: [9, 'bad file descriptor'], EAGAIN: [11, 'resource temporarily unavailable'], ENOMEM: [12, 'not enough memory'], EACCES: [13, 'permission denied'], EBUSY: [16, 'resource busy or locked'],
@@ -26,14 +27,22 @@ const translate = (error, syscall, path, dest) => {
   if (code === 'EISDIR' && syscall === 'open') return Object.assign(new Error('EISDIR: illegal operation on a directory, read'), { errno: -21, code, syscall: 'read' });
   return code ? make(code, syscall, path, DESCRIPTION[code] ?? error.message, dest) : Object.assign(error, { syscall, path });
 };
-const pathOf = (path) => {
+const pathOf = (path, name = 'path') => {
+  const given = path;
   if (path instanceof URL) path = fileURLToPath(path);
   else if (path instanceof Uint8Array) path = new TextDecoder().decode(path);
-  if (typeof path !== 'string') throw Object.assign(new TypeError('The "path" argument must be of type string or an instance of Buffer or URL.'), { code: 'ERR_INVALID_ARG_TYPE' });
-  if (path.includes('\0')) throw Object.assign(new TypeError('The path must not have null bytes'), { code: 'ERR_INVALID_ARG_VALUE' });
+  if (typeof path !== 'string') throw check.invalidType(name, ['string', 'Buffer', 'URL'], path);
+  if (path.includes('\0')) throw check.invalidValue(name, given, 'must be a string, Uint8Array, or URL without null bytes');
   return path;
 };
-const encodingOf = (options) => (typeof options === 'string' ? options : options?.encoding);
+const encodingOf = (options) => {
+  if (options === undefined || options === null || typeof options === 'function') return undefined;
+  if (typeof options !== 'string' && typeof options !== 'object') throw check.invalidType('options', ['string', 'Object'], options);
+  const encoding = typeof options === 'string' ? options : options.encoding;
+  if (encoding !== undefined && encoding !== null && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) throw check.invalidValue('encoding', encoding, 'is invalid encoding');
+  check.signal(options.signal, 'options.signal');
+  return encoding ?? undefined;
+};
 const bytesOf = (data, options) => (typeof data === 'string' ? fromText(data, encodingOf(options) ?? 'utf8') : viewOf(data));
 
 const KIND = 0o170000, KINDS = { isFile: 0o100000, isDirectory: 0o040000, isSymbolicLink: 0o120000, isFIFO: 0o010000, isSocket: 0o140000, isCharacterDevice: 0o020000, isBlockDevice: 0o060000 };
@@ -99,7 +108,7 @@ const functions = {
     return encoding && encoding !== 'buffer' ? buffer.toString(encoding) : buffer;
   },
   *writeFile(path, data, options) {
-    if (typeof data !== 'string' && !ArrayBuffer.isView(data) && !(data instanceof DataView)) throw Object.assign(new TypeError('The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView.'), { code: 'ERR_INVALID_ARG_TYPE' });
+    if (typeof data !== 'string' && !ArrayBuffer.isView(data)) throw check.invalidType('data', ['string', 'Buffer', 'TypedArray', 'DataView'], data);
     const bytes = bytesOf(data, options), flag = options?.flag ?? 'w';
     if (Number.isInteger(path)) { yield [WRITE_FD, 'write', String(path), bytes]; return; }
     const fd = yield* functions.open(path, flag, options?.mode);
@@ -108,7 +117,7 @@ const functions = {
   *appendFile(path, data, options) { yield* functions.writeFile(path, data, { ...(typeof options === 'string' ? { encoding: options } : options), flag: options?.flag ?? 'a' }); },
   stat: statOf,
   lstat: lstatOf,
-  *access(path, mode = 0) { yield [ACCESS, 'access', pathOf(path), String(mode)]; },
+  *access(path, mode = 0) { path = pathOf(path); yield [ACCESS, 'access', path, String(check.integer(mode, 'mode', 0, 7))]; },
   *readdir(path, options) {
     path = pathOf(path);
     const out = [];
@@ -143,28 +152,29 @@ const functions = {
     if (options?.recursive) return yield* functions.rm(path, { recursive: true });
     yield [RMDIR, 'rmdir', pathOf(path)];
   },
-  *rename(from, to) { yield [RENAME, 'rename', pathOf(from), pathOf(to)]; },
-  *copyFile(from, to) {
-    from = pathOf(from);
-    if ((yield* statOf(from)).isDirectory()) throw make('EISDIR', 'copyfile', from);
-    yield [COPY, 'copyfile', from, pathOf(to)];
+  *rename(from, to) { yield [RENAME, 'rename', pathOf(from, 'oldPath'), pathOf(to, 'newPath')]; },
+  *copyFile(from, to, mode = 0) {
+    from = pathOf(from, 'src');
+    to = pathOf(to, 'dest');
+    check.integer(mode, 'mode', 0, 7);
+    if ((yield* statOf(from)).isDirectory()) throw make('EISDIR', 'copyfile', from, undefined, to);
+    yield [COPY_OVER, 'copyfile', from, (mode & 1) + to];
   },
   *cp(from, to, options) {
-    from = pathOf(from);
-    if ((yield* statOf(from)).isDirectory() && !options?.recursive) throw Object.assign(new Error(`Recursive option not enabled, cannot copy a directory: ${from}`), { code: 'ERR_FS_EISDIR' });
-    yield [COPY, 'cp', from, pathOf(to)];
+    const o = copyOptions(options);
+    yield* copyEntry(pathOf(from, 'src'), pathOf(to, 'dest'), o, true);
   },
   *realpath(path) { return text(yield [REALPATH, 'realpath', pathOf(path)]); },
-  *symlink(target, path) { yield [SYMLINK, 'symlink', pathOf(path), pathOf(target)]; },
-  *chmod(path, mode) { yield [CHMOD, 'chmod', pathOf(path), String((typeof mode === 'string' ? parseInt(mode, 8) : mode) & 0o7777)]; },
-  *mkdtemp(prefix) { return text(yield [MKDTEMP, 'mkdtemp', pathOf(prefix)]); },
+  *symlink(target, path) { target = pathOf(target, 'target'); yield [SYMLINK, 'symlink', pathOf(path), target]; },
+  *chmod(path, mode) { path = pathOf(path); yield [CHMOD, 'chmod', path, String(modeOf(mode) & 0o7777)]; },
+  *mkdtemp(prefix) { prefix = pathOf(prefix, 'prefix'); try { return text(yield [MKDTEMP, 'mkdtemp', prefix]); } catch (error) { throw make(error.code, 'mkdtemp', `${prefix}XXXXXX`); } },
   *readlink(path) { return text(yield [READLINK, 'readlink', pathOf(path)]); },
-  *link(from, to) { yield [LINK, 'link', pathOf(from), pathOf(to)]; },
+  *link(from, to) { yield [LINK, 'link', pathOf(from, 'existingPath'), pathOf(to, 'newPath')]; },
   *truncate(path, length = 0) { yield [TRUNCATE, 'truncate', pathOf(path), String(length)]; },
   *utimes(path, atime, mtime) { yield [UTIMES, 'utime', pathOf(path), `${secondsOf(atime)} ${secondsOf(mtime)}`]; },
   *lutimes(path, atime, mtime) { yield [LUTIMES, 'lutime', pathOf(path), `${secondsOf(atime)} ${secondsOf(mtime)}`]; },
-  *chown(path, uid, gid) { yield [CHOWN, 'chown', pathOf(path), `${uid} ${gid}`]; },
-  *lchown(path, uid, gid) { yield [LCHOWN, 'lchown', pathOf(path), `${uid} ${gid}`]; },
+  *chown(path, uid, gid) { path = pathOf(path); yield [CHOWN, 'chown', path, owners(uid, gid)]; },
+  *lchown(path, uid, gid) { path = pathOf(path); yield [LCHOWN, 'lchown', path, owners(uid, gid)]; },
   *statfs(path) {
     const [bsize, blocks, bfree, bavail, files, ffree] = text(yield [STATFS, 'statfs', pathOf(path)]).split(' ').map(Number);
     return { type: 0, bsize, blocks, bfree, bavail, files, ffree };
@@ -209,14 +219,102 @@ const functions = {
   *fsync(fd) { yield [FSYNC, 'fsync', undefined, String(checkFd(fd))]; },
   *fdatasync(fd) { yield [FDATASYNC, 'fdatasync', undefined, String(checkFd(fd))]; },
   *futimes(fd, atime, mtime) { yield [FUTIMES, 'futime', undefined, `${checkFd(fd)} ${secondsOf(atime)} ${secondsOf(mtime)}`]; },
-  *fchmod(fd, mode) { yield [FCHMOD, 'fchmod', undefined, `${checkFd(fd)} ${modeOf(mode, 0)}`]; },
-  *fchown(fd, uid, gid) { yield [FCHOWN, 'fchown', undefined, `${checkFd(fd)} ${uid} ${gid}`]; },
+  *fchmod(fd, mode) { yield [FCHMOD, 'fchmod', undefined, `${checkFd(fd)} ${modeOf(mode)}`]; },
+  *fchown(fd, uid, gid) { yield [FCHOWN, 'fchown', undefined, `${checkFd(fd)} ${owners(uid, gid)}`]; },
 };
-const checkFd = (fd) => {
-  if (typeof fd !== 'number') throw Object.assign(new TypeError(`The "fd" argument must be of type number. Received ${fd === null ? 'null' : typeof fd}`), { code: 'ERR_INVALID_ARG_TYPE' });
-  return fd;
+// ---- cp, by the rules of Node
+const copyOptions = (options) => {
+  if (options !== undefined) check.object(options, 'options');
+  const o = { dereference: false, errorOnExist: false, force: true, preserveTimestamps: false, recursive: false, verbatimSymlinks: false, ...options };
+  for (const name of ['dereference', 'errorOnExist', 'force', 'preserveTimestamps', 'recursive', 'verbatimSymlinks']) check.boolean(o[name], `options.${name}`);
+  o.mode = check.integer(o.mode ?? 0, 'options.mode', 0, 7);
+  if (o.dereference && o.verbatimSymlinks) throw check.make(TypeError, 'ERR_INCOMPATIBLE_OPTION_PAIR', 'Option "dereference" cannot be used in combination with option "verbatimSymlinks"');
+  if (o.filter !== undefined) check.function(o.filter, 'options.filter');
+  return o;
 };
-const modeOf = (mode, otherwise) => (mode === undefined || mode === null ? otherwise : typeof mode === 'string' ? parseInt(mode, 8) : mode);
+const CP = {
+  ERR_FS_CP_EINVAL: ['Invalid src or dest', 'EINVAL', 22], ERR_FS_CP_DIR_TO_NON_DIR: ['Cannot overwrite non-directory with directory', 'EISDIR', 21],
+  ERR_FS_CP_NON_DIR_TO_DIR: ['Cannot overwrite directory with non-directory', 'ENOTDIR', 20], ERR_FS_CP_EEXIST: ['Target already exists', 'EEXIST', 17], ERR_FS_CP_SOCKET: ['Cannot copy a socket file', 'EINVAL', 22],
+  ERR_FS_CP_FIFO_PIPE: ['Cannot copy a FIFO pipe', 'EINVAL', 22], ERR_FS_CP_UNKNOWN: ['Cannot copy an unknown file type', 'EINVAL', 22], ERR_FS_EISDIR: ['Path is a directory', 'EISDIR', 21],
+  ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY: ['Cannot overwrite symlink in subdirectory of self', 'EINVAL', 22],
+};
+const cannot = (code, why, path) => {
+  const [text, name, errno] = CP[code];
+  return Object.assign(new Error(`${text}: cp returned ${name} (${why}) ${path}`), { name: 'SystemError', code, errno, syscall: 'cp', path, info: { message: why, path, syscall: 'cp', errno, code: name } });
+};
+const inside = (outer, inner) => `${resolve(inner)}${sep}`.startsWith(`${resolve(outer)}${sep}`);
+function* copyEntry(from, to, o, top) {
+  if (o.filter) {
+    const wanted = o.filter(from, to);
+    if (!(typeof wanted?.then === 'function' ? yield wanted : wanted)) return;
+  }
+  const source = yield* (o.dereference ? statOf : lstatOf)(from, { bigint: true });
+  let there;
+  try { there = yield* (o.dereference ? statOf : lstatOf)(to, { bigint: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (there) {
+    if (there.ino === source.ino && there.dev === source.dev) throw cannot('ERR_FS_CP_EINVAL', 'src and dest cannot be the same', to);
+    if (source.isDirectory() && !there.isDirectory()) throw cannot('ERR_FS_CP_DIR_TO_NON_DIR', `cannot overwrite non-directory ${to} with directory ${from}`, to);
+    if (!source.isDirectory() && there.isDirectory()) throw cannot('ERR_FS_CP_NON_DIR_TO_DIR', `cannot overwrite directory ${to} with non-directory ${from}`, to);
+  }
+  if (source.isDirectory() && inside(from, to)) throw cannot('ERR_FS_CP_EINVAL', `cannot copy ${from} to a subdirectory of self ${to}`, to);
+  if (top) {
+    // Nor may a parent of the new one be the directory itself, by another name.
+    for (let at = dirname(resolve(to)), last; source.isDirectory() && at !== last; last = at, at = dirname(at)) {
+      let parent;
+      try { parent = yield* statOf(at, { bigint: true }); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      if (parent.ino === source.ino && parent.dev === source.dev) throw cannot('ERR_FS_CP_EINVAL', `cannot copy ${from} to a subdirectory of self ${to}`, to);
+    }
+    if (!(yield* kindOf(dirname(resolve(to))))) yield* functions.mkdir(dirname(resolve(to)), { recursive: true });
+  }
+  const mode = Number(source.mode) & 0o7777;
+  if (source.isDirectory()) {
+    if (!o.recursive) throw cannot('ERR_FS_EISDIR', `Recursive option not enabled, cannot copy a directory: ${from}`, from);
+    // Closed to others until everything is in it, and open to us, whatever its mode is to be.
+    if (!there) yield [MKDIR_ONE, 'mkdir', to, String(0o700)];
+    for (const { name } of yield* list(from)) yield* copyEntry(join(from, name), join(to, name), o);
+    if (!there) yield* functions.chmod(to, mode);
+  } else if (source.isSymbolicLink()) {
+    let target = yield* functions.readlink(from);
+    if (!o.verbatimSymlinks && !isAbsolute(target)) target = resolve(dirname(from), target);
+    if (there) {
+      let old;
+      try { old = yield* functions.readlink(to); } catch (error) { if (error.code !== 'EINVAL') throw error; }
+      if (old !== undefined) {
+        if (!isAbsolute(old)) old = resolve(dirname(to), old);
+        let directory = false;
+        try { directory = (yield* statOf(from)).isDirectory(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        if (directory && inside(target, old)) throw cannot('ERR_FS_CP_EINVAL', `cannot copy ${target} to a subdirectory of self ${old}`, to);
+        if (directory && inside(old, target)) throw cannot('ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY', `cannot overwrite ${old} with ${target}`, to);
+      } else if (!o.force) {
+        if (o.errorOnExist) throw cannot('ERR_FS_CP_EEXIST', `${to} already exists`, to);
+        return;
+      }
+      yield* functions.unlink(to);
+    }
+    yield* functions.symlink(target, to);
+  } else if (source.isFile() || source.isCharacterDevice() || source.isBlockDevice()) {
+    if (there) {
+      if (o.force) yield* functions.unlink(to);
+      else if (o.errorOnExist) throw cannot('ERR_FS_CP_EEXIST', `${to} already exists`, to);
+      else return;
+    }
+    yield [COPY_OVER, 'cp', from, (o.mode & 1) + to];
+    if (o.preserveTimestamps) { const { atimeMs, mtimeMs } = yield* statOf(from); yield* functions.utimes(to, atimeMs / 1000, mtimeMs / 1000); }
+  } else if (source.isSocket()) throw cannot('ERR_FS_CP_SOCKET', `cannot copy a socket file: ${to}`, to);
+  else if (source.isFIFO()) throw cannot('ERR_FS_CP_FIFO_PIPE', `cannot copy a FIFO pipe: ${to}`, to);
+  else throw cannot('ERR_FS_CP_UNKNOWN', `cannot copy an unknown file type: ${to}`, to);
+}
+
+const checkFd = (fd) => check.integer(fd, 'fd', 0, 2147483647);
+const owners = (uid, gid) => `${check.integer(uid, 'uid', -1, 4294967295)} ${check.integer(gid, 'gid', -1, 4294967295)}`;
+const modeOf = (mode, otherwise, name = 'mode') => {
+  if ((mode === undefined || mode === null) && otherwise !== undefined) return otherwise;
+  if (typeof mode === 'string') {
+    if (!/^[0-7]+$/.test(mode)) throw check.invalidValue(name, mode, 'must be a 32-bit unsigned integer or an octal string');
+    mode = parseInt(mode, 8);
+  }
+  return check.uint32(mode, name);
+};
 const secondsOf = (time) => (time instanceof Date ? time.getTime() / 1000 : Number(time));
 const FLAGS = { r: 0, rs: 1052672, 'r+': 2, 'rs+': 1052674, w: 577, wx: 705, 'w+': 578, 'wx+': 706, a: 1089, ax: 1217, as: 1053761, 'a+': 1090, 'ax+': 1218, 'as+': 1053762 };
 const flagsOf = (flags) => {
@@ -225,11 +323,12 @@ const flagsOf = (flags) => {
   return FLAGS[flags];
 };
 
-const destOf = (op, data) => (op === RENAME || op === LINK || op === COPY ? data : undefined);
+const destOf = (op, data) => (op === RENAME || op === LINK ? data : op === COPY_OVER ? data.slice(1) : undefined);
 const now = (run) => (...args) => {
   const steps = run(...args);
   let step = steps.next();
   while (!step.done) {
+    if (!Array.isArray(step.value)) throw check.make(TypeError, 'ERR_INVALID_RETURN_VALUE', 'Expected boolean to be returned from the "filter" function but got an instance of Promise.');
     const [op, syscall, path, data] = step.value;
     let result, failed;
     try { result = __bao_file(op, path ?? '', data); } catch (error) { failed = translate(error, syscall, path, destOf(op, data)); }
@@ -241,6 +340,7 @@ const later = (run) => async (...args) => {
   const steps = run(...args);
   let step = steps.next();
   while (!step.done) {
+    if (!Array.isArray(step.value)) { step = steps.next(await step.value); continue; }
     const [op, syscall, path, data] = step.value;
     let result, failed;
     try { result = await operation(FILE, op, path ?? '', data); } catch (error) { failed = translate(error, syscall, path, destOf(op, data)); }
@@ -253,7 +353,7 @@ const SPREAD = { read: ['bytesRead', 'buffer'], write: ['bytesWritten', 'buffer'
 const withCallback = (run, name) => (...args) => {
   let callback = args.pop();
   if (typeof callback !== 'function' && name === 'close') { args.push(callback); callback = (error) => { if (error) throw error; }; }
-  if (typeof callback !== 'function') throw Object.assign(new TypeError(`The "cb" argument must be of type function. Received ${callback === null ? 'null' : typeof callback}`), { code: 'ERR_INVALID_ARG_TYPE' });
+  check.function(callback, 'cb');
   // Wrong arguments are thrown at once.
   const steps = run(...args);
   let first;

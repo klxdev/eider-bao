@@ -32,7 +32,7 @@ enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
-    ChDir = 50, CopyTree,
+    ChDir = 50, CopyTree, CopyOver,
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -82,6 +82,48 @@ static int copyFile(const char* from, const char* to)
             for (ssize_t n; !error && (n = read(in, buffer, sizeof buffer)) != 0;) {
                 if (n < 0 || write(out, buffer, static_cast<size_t>(n)) != n)
                     error = errno ? errno : EIO;
+            }
+        }
+    }
+    close(in);
+    if (out >= 0 && close(out) && !error)
+        error = errno;
+    return error;
+}
+
+// As copyFile, but over a file that is there, unless `exclusive`; the new one gets the mode of the
+// other, whatever the umask is. A file that others may not read is at no time open to them.
+static int copyOver(const char* from, const char* to, bool exclusive)
+{
+    int in = open(from, O_RDONLY | O_CLOEXEC);
+    struct stat s, t;
+    if (in < 0)
+        return errno;
+    int error = fstat(in, &s) ? errno : 0;
+    int out = error ? -1 : open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (exclusive ? O_EXCL : 0), s.st_mode & 0777);
+    if (!error && out < 0)
+        error = errno;
+    if (!error && fstat(out, &t))
+        error = errno;
+    bool same = !error && s.st_dev == t.st_dev && s.st_ino == t.st_ino; // there is nothing to do
+    if (!error && !same && fchmod(out, s.st_mode & 07777) && errno != EPERM)
+        error = errno;
+    if (!error && !same && ftruncate(out, 0))
+        error = errno;
+    if (!error && !same && ioctl(out, FICLONE, in)) {
+        char buffer[65536];
+        for (ssize_t n; !error && (n = read(in, buffer, sizeof buffer)) != 0;) {
+            if (n < 0) {
+                if (errno != EINTR)
+                    error = errno;
+                continue;
+            }
+            for (ssize_t done = 0; done < n && !error;) {
+                ssize_t m = write(out, buffer + done, static_cast<size_t>(n - done));
+                if (m >= 0)
+                    done += m;
+                else if (errno != EINTR)
+                    error = errno;
             }
         }
     }
@@ -238,6 +280,8 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
             return kept;
     case ChDir:
         return result(chdir(path.c_str()));
+    case CopyOver: // data: 1 if the new file must not be there yet, and its path
+        return -copyOver(path.c_str(), data.c_str() + 1, data[0] == '1');
     case CopyTree: // data: 1 for a project, and the new directory
         return -copyTree(path, data.substr(1), data[0] == '1');
     case StatFS: {

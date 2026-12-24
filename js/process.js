@@ -103,6 +103,14 @@ const process = {
   get exitCode() { return exitCode; },
   set exitCode(code) { exitCode = code; __bao_exit_code(checkCode(code)); },
   cwd: () => __bao_system('cwd'),
+  chdir(directory) {
+    checks.string(directory, 'directory');
+    if (internal.worker) throw checks.make(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', 'process.chdir() is not supported in workers');
+    try { __bao_file(50, directory); } catch (error) {
+      const number = Number(/^errno (\d+)$/.exec(error.message)?.[1]), [code, why] = { 2: ['ENOENT', 'no such file or directory'], 13: ['EACCES', 'permission denied'], 20: ['ENOTDIR', 'not a directory'], 36: ['ENAMETOOLONG', 'name too long'] }[number] ?? [`E${number}`, 'cannot change the directory'];
+      throw Object.assign(new Error(`${code}: ${why}, chdir ${process.cwd()} -> '${directory}'`), { errno: -number, code, syscall: 'chdir', path: process.cwd(), dest: directory });
+    }
+  },
   uptime: () => performance.now() / 1000,
   hrtime,
   memoryUsage: Object.assign(() => ({ rss: __bao_system('rss') }), { rss: () => __bao_system('rss') }),
