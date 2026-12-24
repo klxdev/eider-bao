@@ -51,18 +51,18 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
       const isClass = /^class\b/.test(Function.prototype.toString.call(v));
       const parent = isClass && Object.getPrototypeOf(v)?.name;
       prefix = isClass ? `[class ${v.name || '(anonymous)'}${parent ? ` extends ${parent}` : ''}]` : `[${name ?? 'Function'}${v.name ? `: ${v.name}` : ' (anonymous)'}]`;
-    } else if (v instanceof Error) {
+    } else if (v instanceof Error || Error.isError(v)) {
       return inspectError(v, inner);
-    } else if (v instanceof RegExp) prefix = String(v);
-    else if (v instanceof Date) prefix = Number.isNaN(+v) ? 'Invalid Date' : v.toISOString();
-    else if (v instanceof Number || v instanceof String || v instanceof Boolean || v instanceof BigInt || v instanceof Symbol) {
+    } else if (isA(v, RegExp)) prefix = String(v);
+    else if (isA(v, Date)) prefix = Number.isNaN(+v) ? 'Invalid Date' : v.toISOString();
+    else if (isA(v, Number) || isA(v, String) || isA(v, Boolean) || isA(v, BigInt) || isA(v, Symbol)) {
       prefix = `[${name}: ${show(v.valueOf(), level)}]`;
-      if (v instanceof String) skip = (key) => /^\d+$/.test(key);
+      if (isA(v, String)) skip = (key) => /^\d+$/.test(key);
     } else if (v instanceof URL) prefix = `URL { href: ${quote(v.href)} }`;
-    else if (v instanceof Promise) {
+    else if (isA(v, Promise)) {
       open = 'Promise {';
-    } else if (v instanceof WeakMap || v instanceof WeakSet || v instanceof WeakRef) return `${name} { <items unknown> }`;
-    const empty = !(v instanceof Map || v instanceof Set ? v.size : v.length) && !Object.keys(v).length;
+    } else if (isA(v, WeakMap) || isA(v, WeakSet) || v instanceof WeakRef) return `${name} { <items unknown> }`;
+    const empty = !(isA(v, Map) || isA(v, Set) ? v.size : v.length) && !Object.keys(v).length;
     if (level <= depth && !empty) deepest = level;
     if (prefix) {
       const own = Object.keys(v).filter((key) => !skip(key));
@@ -85,13 +85,13 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
       }
       flush();
       skip = (key) => /^\d+$/.test(key);
-    } else if (v instanceof Map) {
+    } else if (isA(v, Map)) {
       prefix = `${name}(${v.size}) ${name === 'Map' ? '' : '[Map] '}`;
       items = Array.from(v, ([key, x]) => `${inner(key)} => ${inner(x)}`);
-    } else if (v instanceof Set) {
+    } else if (isA(v, Set)) {
       prefix = `${name}(${v.size}) ${name === 'Set' ? '' : '[Set] '}`;
       items = Array.from(v, inner);
-    } else if (v instanceof ArrayBuffer) {
+    } else if (isA(v, ArrayBuffer)) {
       prefix = 'ArrayBuffer ';
       items = [`byteLength: ${v.byteLength}`];
     } else if (v instanceof URLSearchParams) {
@@ -160,7 +160,7 @@ const format = function (...args) { // `this`: the options for inspect, if any
       if (!rest.length) return mark;
       const value = rest.shift();
       switch (mark) {
-        case '%s': return typeof value === 'string' ? value : isObject(value) && !(value instanceof Error) ? inspect(value, { depth: 0 }) : typeof value === 'bigint' ? `${value}n` : String(value);
+        case '%s': return typeof value === 'string' ? value : isObject(value) && !Error.isError(value) && !(value instanceof Error) ? inspect(value, { depth: 0 }) : typeof value === 'bigint' ? `${value}n` : String(value);
         case '%d': return typeof value === 'bigint' ? `${value}n` : isObject(value) || typeof value === 'symbol' ? 'NaN' : Object.is(Number(value), -0) ? '-0' : String(Number(value));
         case '%i': return typeof value === 'bigint' ? `${value}n` : String(parseInt(value));
         case '%f': return String(parseFloat(value));

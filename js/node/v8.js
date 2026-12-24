@@ -1,5 +1,6 @@
 // node:v8, for those who ask about memory or copy values. The engine is JavaScriptCore; the bytes
 // that `serialize` makes are V8's, so Node can read them and the other way round.
+const { isA } = globalThis.__bao_internal;
 const heap = () => { const used = process.memoryUsage().rss; return { total_heap_size: used, used_heap_size: used, heap_size_limit: 4345298944, total_available_size: 4345298944, total_physical_size: used, malloced_memory: 0, peak_malloced_memory: 0, number_of_native_contexts: 1, number_of_detached_contexts: 0 }; };
 
 const VERSION = 15;
@@ -97,7 +98,7 @@ class Serializer {
       this.#tag('V'); this.#tag(kinds[value[Symbol.toStringTag]] ?? '?'); this.#varint(value.byteOffset); this.#varint(value.byteLength); this.#varint(0);
       return true;
     }
-    if (value instanceof ArrayBuffer) {
+    if (isA(value, ArrayBuffer)) {
       if (this.#transferred.has(value)) { this.#tag('t'); this.#varint(this.#transferred.get(value)); return true; }
       this.#tag('B'); this.#varint(value.byteLength); this.writeRawBytes(new Uint8Array(value));
     } else if (isShared(value)) {
@@ -118,15 +119,15 @@ class Serializer {
         this.#tag('@'); this.#varint(n);
       }
       this.#varint(length);
-    } else if (value instanceof Date) { this.#tag('D'); this.writeDouble(value.getTime()); }
-    else if (value instanceof RegExp) { this.#tag('R'); this.#string(value.source); this.#varint([...value.flags].reduce((bits, flag) => bits | (1 << REGEXP_FLAGS.indexOf(flag)), 0)); }
-    else if (value instanceof Number) { this.#tag('n'); this.writeDouble(value.valueOf()); }
-    else if (value instanceof Boolean) this.#tag(value.valueOf() ? 'y' : 'x');
-    else if (value instanceof String) { this.#tag('s'); this.#string(value.valueOf()); }
-    else if (value instanceof BigInt) { this.#tag('z'); this.#bigint(value.valueOf()); }
+    } else if (isA(value, Date)) { this.#tag('D'); this.writeDouble(value.getTime()); }
+    else if (isA(value, RegExp)) { this.#tag('R'); this.#string(value.source); this.#varint([...value.flags].reduce((bits, flag) => bits | (1 << REGEXP_FLAGS.indexOf(flag)), 0)); }
+    else if (isA(value, Number)) { this.#tag('n'); this.writeDouble(value.valueOf()); }
+    else if (isA(value, Boolean)) this.#tag(value.valueOf() ? 'y' : 'x');
+    else if (isA(value, String)) { this.#tag('s'); this.#string(value.valueOf()); }
+    else if (isA(value, BigInt)) { this.#tag('z'); this.#bigint(value.valueOf()); }
     else if (isMap(value)) { this.#tag(';'); const all = [...value].flat(1); for (const one of all) this.writeValue(one); this.#tag(':'); this.#varint(all.length); }
     else if (isSet(value)) { this.#tag("'"); const all = [...value]; for (const one of all) this.writeValue(one); this.#tag(','); this.#varint(all.length); }
-    else if (value instanceof Error) {
+    else if (Error.isError(value)) {
       this.#tag('r');
       const kind = ERRORS[value.name];
       if (kind) this.#tag(kind);

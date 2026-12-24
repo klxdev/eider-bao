@@ -1,0 +1,47 @@
+// node:vm: contexts have a global object of their own over the program's object.
+const vm = require('vm');
+const show = (name, run) => { try { console.log(name, run()); } catch (error) { console.log(name, 'throws', error.name, error.code); } };
+
+const sandbox = { given: 1, log: [] };
+const context = vm.createContext(sandbox);
+const run = (code, options) => vm.runInContext(code, context, options);
+show('the same object', () => context === sandbox && vm.isContext(sandbox) && !vm.isContext({}));
+show('var and function', () => run('var a = given + 1; function twice(n) { return 2 * n; } twice(a)'));
+show('on the object', () => [sandbox.a, typeof sandbox.twice, Object.keys(sandbox)]);
+show('again', () => run('function twice(n) { return 3 * n; } var a; twice(a)'));
+show('let and const stay', () => (run('let l = 1; const c = 2; class K {}'), run('[l + c, typeof K].join()')));
+show('not on the object', () => ['l' in sandbox, 'K' in sandbox]);
+show('assigned from outside', () => { sandbox.a = 10; return run('a + globalThis.a + this.a'); });
+show('assigned without var', () => (run('loose = 5'), sandbox.loose));
+show('strict and unknown', () => run('"use strict"; unknown = 1'));
+show('typeof an unknown name', () => run('typeof unknown + typeof process + typeof require + typeof setTimeout'));
+show('unknown name', () => run('unknown'));
+show('delete', () => [run('delete loose'), 'loose' in sandbox, run('var kept = 1; delete kept')]);
+show('its own classes', () => [run('[]') instanceof Array, Array.isArray(run('[]')), run('[] instanceof Array'), run('Array') === Array]);
+show('names of the language', () => run('[typeof eval, typeof JSON, typeof Map, globalThis.eval === eval, "Map" in globalThis].join()'));
+show('indirect eval', () => run('(0, eval)("var made = 3; var empty; [made, typeof empty].join()")') + sandbox.made);
+show('a function called later', () => { const read = run('(() => a)'); sandbox.a = 'later'; return read(); });
+show('a hot loop', () => { sandbox.n = 0; run('for (let i = 0; i < 200000; i++) n++;'); return sandbox.n; });
+show('its global object', () => { sandbox.self = sandbox; return run('self === this && this === globalThis'); });
+show('an accessor', () => { let got = 0; Object.defineProperty(sandbox, 'next', { get: () => ++got, set(value) { got = value; }, configurable: true }); return [run('next'), run('next = 7; next'), got]; });
+show('a frozen object', () => { const frozen = vm.createContext(Object.freeze({ x: 1 })); return vm.runInContext('x = 2; x', frozen); });
+show('a proxy', () => { const asked = []; const proxy = vm.createContext(new Proxy({ here: 1 }, { get(target, name) { asked.push(name); return target[name]; } })); return [vm.runInContext('here + typeof nothing', proxy), asked.includes('here')]; });
+show('no object', () => vm.runInNewContext('typeof given + (globalThis.x = 4)'));
+show('kept apart', () => { const other = vm.createContext(); vm.runInContext('Array.prototype.extra = 1; var a = 0', other); return [run('[].extra'), [].extra, run('a')]; });
+show('this program', () => { vm.runInThisContext('var shared = 1; function here() { return shared; }'); return [globalThis.shared, vm.runInThisContext('here()'), vm.runInThisContext('Array') === Array]; });
+show('a script twice', () => { const script = new vm.Script('count = (typeof count === "number" ? count : 0) + 1'); const one = vm.createContext({}); script.runInContext(one); script.runInContext(one); return [one.count, script.runInNewContext()]; });
+show('not a script', () => new vm.Script('let = = 1'));
+show('not a context', () => vm.runInContext('1', {}));
+show('an error inside', () => run('null.x'));
+show('is it an error here', () => { try { run('throw new TypeError("inside")'); } catch (error) { return [error instanceof TypeError, error.name, error.message, /TypeError: inside/.test(require('util').inspect(error))]; } });
+show('its values here', () => {
+  const values = run('({ map: new Map([[1, 2]]), set: new Set([1]), date: new Date(0), regexp: /x/g, number: new Number(1), text: new String("x"), bytes: new Uint8Array(2) })');
+  const { types } = require('util');
+  const copy = structuredClone(values), again = require('v8').deserialize(require('v8').serialize({ map: values.map, date: values.date }));
+  console.log(copy.map instanceof Map, copy.map.get(1), copy.set.size, copy.date instanceof Date, String(copy.regexp), again.map.get(1), again.date.getTime());
+  return [values, types.isMap(values.map), types.isDate(values.date), types.isPromise(run('Promise.resolve()')), types.isMap({ [Symbol.toStringTag]: 'Map' }), Buffer.byteLength(run('new ArrayBuffer(3)')), Buffer.from(run('new ArrayBuffer(3)')).length];
+});
+show('its file', () => { try { run('\nthrow new Error()', { filename: 'some.js', lineOffset: 10 }); } catch (error) { return /some\.js:12/.test(error.stack); } });
+run('Promise.resolve(1).then((one) => log.push(one)); (async () => { await null; log.push(2); })()');
+run('import("node:fs")').catch((error) => { console.log('import', error.code); });
+setTimeout(() => console.log('promises', sandbox.log), 10);

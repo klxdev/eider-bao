@@ -228,6 +228,8 @@ static String describeModule(JSGlobalObject* globalObject, const std::string& ke
     RELEASE_AND_RETURN(scope, source.toWTFString(globalObject));
 }
 
+static JSObject* codedError(JSGlobalObject*, JSObject*, ASCIILiteral code);
+
 JSPromise* GlobalObject::importModule(JSGlobalObject* globalObject, JSModuleLoader*, JSString* name, RefPtr<ScriptFetchParameters> parameters, const SourceOrigin& origin, bool deferred)
 {
     VM& vm = globalObject->vm();
@@ -240,6 +242,10 @@ JSPromise* GlobalObject::importModule(JSGlobalObject* globalObject, JSModuleLoad
     auto specifier = name->value(globalObject);
     if (scope.exception()) [[unlikely]]
         return rejected();
+    if (origin.url().isEmpty()) { // from node:vm, which has no place to look from
+        throwException(globalObject, scope, codedError(globalObject, createTypeError(globalObject, "A dynamic import callback was not specified."_s), "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING"_s));
+        return rejected();
+    }
     auto* result = JSC::importModule(globalObject, Identifier::fromString(vm, specifier),
         Identifier::fromString(vm, origin.url().string()), WTF::move(parameters), nullptr, deferred);
     if (scope.exception()) [[unlikely]]
@@ -1350,6 +1356,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_serve"_s, serve, 5);
     add("__bao_respond"_s, respond, 4);
     addWorkerFunctions(vm, this);
+    addContextFunctions(vm, this);
 }
 
 GlobalObject* createGlobalObject(VM& vm)

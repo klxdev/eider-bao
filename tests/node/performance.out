@@ -1,0 +1,21 @@
+3 timerified add 2 []
+[
+  [ 'mark start', 'measure between', 'mark end', 'function add' ],
+  true
+]
+2
+buffered 1 3
+TypeError ERR_INVALID_ARG_TYPE
+TypeError ERR_MISSING_ARGS
+TypeError ERR_INVALID_ARG_VALUE
+0 9223372036854776000 0 NaN Map(1) { 100 => 0 }
+6 0 700 251 319.3796069465509 0
+5 700 5n Map(4) { 0 => 0, 50 => 5, 75 => 700, 100 => 700 }
+ERR_OUT_OF_RANGE The value of "val" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+ERR_OUT_OF_RANGE The value of "val" is out of range. It must be an integer. Received 1.5
+ERR_INVALID_ARG_TYPE The "val" argument must be of type number. Received type string ('a')
+1
+7 700
+0
+true false true
+true false true true

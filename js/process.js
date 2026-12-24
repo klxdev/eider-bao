@@ -17,12 +17,87 @@ class PerformanceMark extends PerformanceEntry {
   }
 }
 class PerformanceMeasure extends PerformanceEntry {}
+class PerformanceResourceTiming extends PerformanceEntry {}
+
+// PerformanceObserver. Entries are handed over after the current turn, all of them at once.
+const ENTRY_TYPES = Object.freeze(['function', 'mark', 'measure']);
+const observers = new Set();
+class PerformanceObserverEntryList {
+  #entries;
+  constructor(token, entries) { if (token !== started) throw new TypeError('Illegal constructor'); this.#entries = entries.toSorted((a, b) => a.startTime - b.startTime); }
+  getEntries() { return [...this.#entries]; }
+  getEntriesByType(type) { return this.#entries.filter(({ entryType }) => entryType === `${type}`); }
+  getEntriesByName(name, type) { return this.#entries.filter((entry) => entry.name === `${name}` && (type === undefined || entry.entryType === type)); }
+}
+class PerformanceObserver {
+  #callback; #types = new Set(); #entries = []; #waiting = false; #mode;
+  static get supportedEntryTypes() { return ENTRY_TYPES; }
+  constructor(callback) {
+    if (typeof callback !== 'function') throw internal.check.invalidType('callback', 'Function', callback);
+    this.#callback = callback;
+  }
+  observe(options = {}) {
+    if (!isObject(options)) throw internal.check.invalidType('options', 'Object', options);
+    const { entryTypes, type, buffered } = options;
+    if (entryTypes === undefined && type === undefined) throw internal.check.make(TypeError, 'ERR_MISSING_ARGS', 'The "options.entryTypes" or "options.type" argument must be specified');
+    if (entryTypes !== undefined && type !== undefined) throw internal.check.invalidValue('options.entryTypes', entryTypes, 'options.entryTypes can not set with options.type together');
+    const mode = entryTypes === undefined ? 'one' : 'many';
+    if (this.#mode && this.#mode !== mode) throw new DOMException(`PerformanceObserver can not change to ${mode === 'one' ? 'single' : 'multiple'} observations`, 'InvalidModificationError');
+    if (mode === 'many') {
+      if (!Array.isArray(entryTypes)) throw internal.check.invalidType('options.entryTypes', 'string[]', entryTypes);
+      this.#types = new Set(entryTypes.filter((name) => ENTRY_TYPES.includes(name)));
+    } else if (ENTRY_TYPES.includes(`${type}`)) {
+      this.#types.add(`${type}`);
+      if (buffered) for (const entry of performance.getEntriesByType(`${type}`)) this.#take(entry);
+    }
+    this.#mode = mode;
+    if (this.#types.size) observers.add(this);
+  }
+  disconnect() { observers.delete(this); this.#types.clear(); this.#entries = []; this.#mode = undefined; }
+  takeRecords() { const entries = this.#entries; this.#entries = []; return entries; }
+  #take(entry) {
+    this.#entries.push(entry);
+    if (this.#waiting) return;
+    this.#waiting = true;
+    setImmediate(() => {
+      this.#waiting = false;
+      const entries = this.takeRecords();
+      if (entries.length) this.#callback.call(this, new PerformanceObserverEntryList(started, entries), this);
+    }).unref();
+  }
+  static tell(token, entry) { if (token === started) for (const observer of observers) if (observer.#types.has(entry.entryType)) observer.#take(entry); }
+  get [Symbol.toStringTag]() { return 'PerformanceObserver'; }
+}
+const tellObservers = PerformanceObserver.tell.bind(null, started);
+delete PerformanceObserver.tell;
+
+function timerify(fn, { histogram } = {}) {
+  if (typeof fn !== 'function') throw internal.check.invalidType('fn', 'Function', fn);
+  if (histogram !== undefined && typeof histogram?.record !== 'function') throw internal.check.invalidType('options.histogram', 'RecordableHistogram', histogram);
+  const finish = (start, values) => {
+    const duration = performance.now() - start;
+    histogram?.record(Math.max(1, Math.round(duration * 1e6)));
+    if (!observers.size) return;
+    const entry = new PerformanceEntry(started, { name: fn.name, entryType: 'function', startTime: start, duration, detail: values });
+    values.forEach((value, i) => { entry[i] = value; });
+    tellObservers(entry);
+  };
+  function timerified(...values) {
+    const start = performance.now();
+    const result = new.target ? Reflect.construct(fn, values, new.target === timerified ? fn : new.target) : Reflect.apply(fn, this, values);
+    if (typeof result?.finally === 'function') return result.finally(() => finish(start, values));
+    finish(start, values);
+    return result;
+  }
+  return Object.defineProperties(timerified, { length: { value: fn.length, configurable: true }, name: { value: `timerified ${fn.name}`, configurable: true } });
+}
+
 class Performance extends EventTarget {
   #entries = [];
   get timeOrigin() { return timeOrigin; }
   now() { return __bao_now() - started; }
   toJSON() { return { timeOrigin }; }
-  mark(name, options) { const mark = new PerformanceMark(name, options ?? undefined); this.#entries.push(mark); return mark; }
+  mark(name, options) { const mark = new PerformanceMark(name, options ?? undefined); this.#entries.push(mark); tellObservers(mark); return mark; }
   #at(place) {
     if (typeof place === 'number') return place;
     const mark = this.#entries.findLast(({ name, entryType }) => entryType === 'mark' && name === `${place}`);
@@ -36,6 +111,7 @@ class Performance extends EventTarget {
     const start = from !== undefined ? this.#at(from) : duration !== undefined ? end - duration : 0;
     const measure = new PerformanceMeasure(started, { name: `${name}`, entryType: 'measure', startTime: start, duration: end - start, detail: structuredClone(detail) });
     this.#entries.push(measure);
+    tellObservers(measure);
     return measure;
   }
   #clear(type, name) { this.#entries = this.#entries.filter((entry) => entry.entryType !== type || (name !== undefined && entry.name !== `${name}`)); }
@@ -44,11 +120,11 @@ class Performance extends EventTarget {
   getEntries() { return this.#entries.toSorted((a, b) => a.startTime - b.startTime); }
   getEntriesByType(type) { return this.getEntries().filter(({ entryType }) => entryType === type); }
   getEntriesByName(name, type) { return this.getEntries().filter((entry) => entry.name === `${name}` && (type === undefined || entry.entryType === type)); }
-  timerify(run) { return run; }
   eventLoopUtilization() { return { idle: 0, active: 0, utilization: 0 }; }
   get [Symbol.toStringTag]() { return 'Performance'; }
 }
 const performance = new Performance();
+Object.defineProperty(Performance.prototype, 'timerify', { value: timerify, writable: true, enumerable: true, configurable: true });
 
 // `node`: the version whose behaviour is followed. `openssl`: the version whose
 // interface AWS-LC, the library in use, says it is compatible with.
@@ -256,7 +332,7 @@ __bao_at_exit((code) => {
   exiting = true;
   process.emit('exit', code);
 });
-expose({ Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, performance, process, global: globalThis });
+expose({ Performance, PerformanceEntry, PerformanceObserver, PerformanceObserverEntryList, PerformanceResourceTiming, PerformanceMark, PerformanceMeasure, performance, process, global: globalThis });
 Object.assign(internal, { SIGNALS, parseEnvFile });
 
 // What packages that look at their callers use: V8's CallSite objects, from the engine's text.

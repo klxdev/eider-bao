@@ -108,6 +108,7 @@ void dropEngine();
 // Lets other threads send to this one.
 void registerThread();
 void addWorkerFunctions(JSC::VM&, JSC::JSGlobalObject*);
+void addContextFunctions(JSC::VM&, JSC::JSGlobalObject*);
 // Runs the next message from another thread; false if there is none.
 bool nextMessage(JSC::JSGlobalObject*);
 size_t waitingMessages();

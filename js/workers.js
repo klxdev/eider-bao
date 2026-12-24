@@ -28,16 +28,16 @@ const pack = ({ data, ports }) => {
     if (Object.getPrototypeOf(v) !== Object.prototype) {
       if (isArrayBuffer(v)) return ['B', buffers.push(v) - 1];
       if (ArrayBuffer.isView(v)) return ['v', v instanceof DataView ? 'DataView' : v[Symbol.toStringTag], put(v.buffer), v.byteOffset, isTracking(v, v) ? null : v instanceof DataView ? v.byteLength : v.length];
-      if (v instanceof Map) return ['m', ...[...v].flatMap(([key, value]) => [put(key), put(value)])];
-      if (v instanceof Set) return ['s', ...Array.from(v, put)];
-      if (v instanceof Date) return ['d', put(+v)];
-      if (v instanceof RegExp) return ['r', v.source, v.flags];
+      if (isA(v, Map)) return ['m', ...[...v].flatMap(([key, value]) => [put(key), put(value)])];
+      if (isA(v, Set)) return ['s', ...Array.from(v, put)];
+      if (isA(v, Date)) return ['d', put(+v)];
+      if (isA(v, RegExp)) return ['r', v.source, v.flags];
       if (v instanceof MessagePort) return ['p', exportPort(v)];
       if (v instanceof DOMException) return ['D', v.message, v.name];
-      if (v instanceof Error) return ['e', v.name, Object.hasOwn(v, 'message') ? v.message : null, `${v.stack ?? ''}`, ...('cause' in v ? [put(v.cause)] : [])];
+      if (Error.isError(v)) return ['e', v.name, Object.hasOwn(v, 'message') ? v.message : null, `${v.stack ?? ''}`, ...('cause' in v ? [put(v.cause)] : [])];
       if (v instanceof File) return ['f', put(blobBytes(v).slice().buffer), v.type, v.name, v.lastModified];
       if (v instanceof Blob) return ['b', put(blobBytes(v).slice().buffer), v.type];
-      if (v instanceof Boolean || v instanceof Number || v instanceof String || v instanceof BigInt) return ['w', put(v.valueOf())];
+      if (isA(v, Boolean) || isA(v, Number) || isA(v, String) || isA(v, BigInt)) return ['w', put(v.valueOf())];
       if (v instanceof CryptoKey) throw new DOMException('A CryptoKey cannot be sent to another thread yet', 'DataCloneError');
     }
     return ['o', ...Object.keys(v).flatMap((key) => [key, put(v[key])])];

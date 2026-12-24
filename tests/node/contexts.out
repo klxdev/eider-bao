@@ -1,0 +1,50 @@
+the same object true
+var and function 4
+on the object [ 2, 'function', [ 'given', 'log', 'twice', 'a' ] ]
+again 6
+let and const stay 3,function
+not on the object [ false, false ]
+assigned from outside 30
+assigned without var 5
+strict and unknown throws ReferenceError undefined
+typeof an unknown name undefinedundefinedundefinedundefined
+unknown name throws ReferenceError undefined
+delete [ true, false, false ]
+its own classes [ false, true, true, false ]
+names of the language function,object,function,true,true
+indirect eval 3,undefined3
+a function called later later
+a hot loop 200000
+its global object true
+an accessor [ 1, 8, 8 ]
+a frozen object 1
+a proxy [ '1undefined', true ]
+no object undefined4
+kept apart [ undefined, undefined, 'later' ]
+this program [ 1, 1, true ]
+a script twice [ 2, 1 ]
+not a script throws SyntaxError undefined
+not a context throws TypeError ERR_INVALID_ARG_TYPE
+an error inside throws TypeError undefined
+is it an error here [ false, 'TypeError', 'inside', true ]
+true 2 1 true /x/g 2 0
+its values here [
+  {
+    map: Map(1) { 1 => 2 },
+    set: Set(1) { 1 },
+    date: 1970-01-01T00:00:00.000Z,
+    regexp: /x/g,
+    number: [Number: 1],
+    text: [String: 'x'],
+    bytes: Uint8Array(2) [ 0, 0 ]
+  },
+  true,
+  true,
+  true,
+  false,
+  3,
+  3
+]
+its file true
+import ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING
+promises [ 1, 2 ]

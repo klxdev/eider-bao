@@ -18,7 +18,7 @@ class TextEncoder {
 }
 
 // The engine has SharedArrayBuffer only when it is turned on.
-const isArrayBuffer = (value) => value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object SharedArrayBuffer]';
+const isArrayBuffer = (value) => isA(value, ArrayBuffer) || Object.prototype.toString.call(value) === '[object SharedArrayBuffer]';
 const viewOf = (data) => {
   if (data instanceof Uint8Array) return data;
   if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -152,7 +152,7 @@ const cloneWith = (value, transfer) => {
   const seen = new Map(), refuse = (what) => { throw new DOMException(`${what} could not be cloned.`, 'DataCloneError'); };
   if (new Set(transfer).size !== transfer.length) throw new DOMException('An object is there twice in the transfer list', 'DataCloneError');
   const check = (one) => {
-    if (one instanceof ArrayBuffer) {
+    if (isA(one, ArrayBuffer)) {
       if (one.detached) throw new DOMException('The buffer is detached', 'DataCloneError');
     } else if (!(one instanceof MessagePort)) throw new DOMException('The value cannot be transferred', 'DataCloneError');
     else if (!portUsable(one)) throw new DOMException('The port is closed or was transferred', 'DataCloneError');
@@ -163,13 +163,13 @@ const cloneWith = (value, transfer) => {
     if (!isObject(v)) return v;
     if (seen.has(v)) return seen.get(v);
     const keep = (copy) => { seen.set(v, copy); return copy; };
-    if (transfer.includes(v)) { check(v); return keep(v instanceof ArrayBuffer ? v.transfer() : movePort(v)); }
+    if (transfer.includes(v)) { check(v); return keep(isA(v, ArrayBuffer) ? v.transfer() : movePort(v)); }
     const prototype = Object.getPrototypeOf(v);
     if (prototype !== Object.prototype && !Array.isArray(v)) {
-      if (v instanceof Date) return keep(new Date(+v));
-      if (v instanceof RegExp) return keep(new RegExp(v.source, v.flags));
-      if (v instanceof Boolean || v instanceof Number || v instanceof String || v instanceof BigInt) return keep(Object(v.valueOf()));
-      if (v instanceof ArrayBuffer) {
+      if (isA(v, Date)) return keep(new Date(+v));
+      if (isA(v, RegExp)) return keep(new RegExp(v.source, v.flags));
+      if (isA(v, Boolean) || isA(v, Number) || isA(v, String) || isA(v, BigInt)) return keep(Object(v.valueOf()));
+      if (isA(v, ArrayBuffer)) {
         if (v.detached) refuse('A detached ArrayBuffer');
         if (!v.resizable) return keep(v.slice(0));
         const copy = keep(new ArrayBuffer(v.byteLength, { maxByteLength: v.maxByteLength }));
@@ -184,18 +184,18 @@ const cloneWith = (value, transfer) => {
         const Type = isData ? DataView : globalThis[v[Symbol.toStringTag]];
         return keep(new Type(clone(v.buffer), byteOffset, length));
       }
-      if (v instanceof Map) {
+      if (isA(v, Map)) {
         const copy = keep(new Map());
         for (const [key, inner] of [...v]) copy.set(clone(key), clone(inner));
         return copy;
       }
-      if (v instanceof Set) {
+      if (isA(v, Set)) {
         const copy = keep(new Set());
         for (const inner of [...v]) copy.add(clone(inner));
         return copy;
       }
       if (v instanceof DOMException) return keep(v instanceof QuotaExceededError ? new QuotaExceededError(v.message, v) : new DOMException(v.message, v.name));
-      if (v instanceof Error) {
+      if (Error.isError(v)) {
         const Type = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[v.name] ?? Error, message = Object.getOwnPropertyDescriptor(v, 'message');
         const copy = keep(message && 'value' in message ? new Type(message.value) : new Type());
         Object.defineProperty(copy, 'stack', { value: v.stack, writable: true, configurable: true });
@@ -215,7 +215,7 @@ const cloneWith = (value, transfer) => {
   const data = clone(value), ports = [];
   for (const one of transfer) {
     const moved = seen.get(one);
-    if (one instanceof ArrayBuffer) { if (!moved) { check(one); one.transfer(); } } else { if (!moved) check(one); ports.push(moved ?? movePort(one)); }
+    if (isA(one, ArrayBuffer)) { if (!moved) { check(one); one.transfer(); } } else { if (!moved) check(one); ports.push(moved ?? movePort(one)); }
   }
   return { data, ports };
 };

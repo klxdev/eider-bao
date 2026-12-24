@@ -1,5 +1,5 @@
 // node:util
-const { inspect: show, format, check } = globalThis.__bao_internal;
+const { inspect: show, format, check, isA } = globalThis.__bao_internal;
 const custom = Symbol.for('nodejs.util.inspect.custom');
 const inspect = (value, options, ...old) => {
   if (typeof options === 'boolean') options = { depth: old[0] }; // showHidden, depth, colors
@@ -79,14 +79,14 @@ const typed = (name) => (value) => ArrayBuffer.isView(value) && !(value instance
 const types = {
   isKeyObject: (value) => value !== null && typeof value === 'object' && value instanceof require('crypto').KeyObject,
   isCryptoKey: (value) => value instanceof CryptoKey,
-  isDate: (v) => v instanceof Date, isRegExp: (v) => v instanceof RegExp, isMap: (v) => v instanceof Map, isSet: (v) => v instanceof Set, isPromise: (v) => v instanceof Promise,
-  isWeakMap: (v) => v instanceof WeakMap, isWeakSet: (v) => v instanceof WeakSet, isNativeError: (v) => Error.isError?.(v) ?? v instanceof Error, isDataView: (v) => v instanceof DataView,
-  isArrayBuffer: (v) => v instanceof ArrayBuffer, isAnyArrayBuffer: (v) => v instanceof ArrayBuffer || tag(v) === 'SharedArrayBuffer', isSharedArrayBuffer: (v) => tag(v) === 'SharedArrayBuffer',
+  isDate: (v) => isA(v, Date), isRegExp: (v) => isA(v, RegExp), isMap: (v) => isA(v, Map), isSet: (v) => isA(v, Set), isPromise: (v) => isA(v, Promise),
+  isWeakMap: (v) => isA(v, WeakMap), isWeakSet: (v) => isA(v, WeakSet), isNativeError: (v) => Error.isError?.(v) ?? v instanceof Error, isDataView: (v) => v instanceof DataView,
+  isArrayBuffer: (v) => isA(v, ArrayBuffer), isAnyArrayBuffer: (v) => isA(v, ArrayBuffer) || tag(v) === 'SharedArrayBuffer', isSharedArrayBuffer: (v) => tag(v) === 'SharedArrayBuffer',
   isTypedArray: (v) => ArrayBuffer.isView(v) && !(v instanceof DataView), isArrayBufferView: ArrayBuffer.isView,
   isAsyncFunction: (v) => typeof v === 'function' && /^Async/.test(tag(v)), isGeneratorFunction: (v) => typeof v === 'function' && /GeneratorFunction$/.test(tag(v)),
   isGeneratorObject: (v) => tag(v) === 'Generator', isMapIterator: (v) => tag(v) === 'Map Iterator', isSetIterator: (v) => tag(v) === 'Set Iterator', isModuleNamespaceObject: (v) => tag(v) === 'Module',
-  isNumberObject: (v) => v instanceof Number, isStringObject: (v) => v instanceof String, isBooleanObject: (v) => v instanceof Boolean, isSymbolObject: (v) => v instanceof Symbol, isBigIntObject: (v) => v instanceof BigInt,
-  isBoxedPrimitive: (v) => [Number, String, Boolean, Symbol, BigInt].some((Type) => v instanceof Type), isArgumentsObject: (v) => tag(v) === 'Arguments', isProxy: () => false, isExternal: () => false,
+  isNumberObject: (v) => isA(v, Number), isStringObject: (v) => isA(v, String), isBooleanObject: (v) => isA(v, Boolean), isSymbolObject: (v) => isA(v, Symbol), isBigIntObject: (v) => isA(v, BigInt),
+  isBoxedPrimitive: (v) => [Number, String, Boolean, Symbol, BigInt].some((Type) => isA(v, Type)), isArgumentsObject: (v) => tag(v) === 'Arguments', isProxy: () => false, isExternal: () => false,
 };
 for (const name of ['Uint8', 'Uint8Clamped', 'Uint16', 'Uint32', 'Int8', 'Int16', 'Int32', 'Float16', 'Float32', 'Float64', 'BigInt64', 'BigUint64']) types[`is${name}Array`] = typed(`${name}Array`);
 
@@ -99,17 +99,17 @@ const isDeepEqual = (a, b, loose = false, seen = new Map()) => {
   if (seen.get(a) === b) return true;
   seen.set(a, b);
   const same = (x, y) => isDeepEqual(x, y, loose, seen);
-  if (a instanceof Date && b instanceof Date) { if (!Object.is(+a, +b)) return false; }
-  else if (a instanceof RegExp) { if (String(a) !== String(b) || a.lastIndex !== b.lastIndex) return false; }
+  if (isA(a, Date) && b instanceof Date) { if (!Object.is(+a, +b)) return false; }
+  else if (isA(a, RegExp)) { if (String(a) !== String(b) || a.lastIndex !== b.lastIndex) return false; }
   else if (a instanceof Error) { if (a.message !== b.message || a.name !== b.name || !same(a.cause, b.cause) || !same(a.errors, b.errors)) return false; }
   else if (types.isBoxedPrimitive(a)) { try { if (!Object.is(a.valueOf(), b.valueOf())) return false; } catch { return false; } } // one that only has the prototype
-  else if (a instanceof ArrayBuffer) return same(new Uint8Array(a), new Uint8Array(b));
-  else if (a instanceof Set || a instanceof Map) {
+  else if (isA(a, ArrayBuffer)) return same(new Uint8Array(a), new Uint8Array(b));
+  else if (isA(a, Set) || isA(a, Map)) {
     if (a.size !== b.size) return false;
     const rest = [...b];
     for (const item of a) {
-      if (a instanceof Set ? b.has(item) : b.has(item[0]) && same(item[1], b.get(item[0]))) continue;
-      const at = rest.findIndex((other) => !(a instanceof Set ? a.has(other) : a.has(other[0])) && same(item, other));
+      if (isA(a, Set) ? b.has(item) : b.has(item[0]) && same(item[1], b.get(item[0]))) continue;
+      const at = rest.findIndex((other) => !(isA(a, Set) ? a.has(other) : a.has(other[0])) && same(item, other));
       if (at < 0) return false;
       rest.splice(at, 1);
     }
@@ -131,7 +131,7 @@ const isPartialDeepEqual = (a, b, seen = new Map()) => {
   if (seen.get(a) === b) return true;
   seen.set(a, b);
   const same = (x, y) => isPartialDeepEqual(x, y, seen);
-  if (a instanceof Map) { for (const [key, value] of b) if (!(a.has(key) ? same(a.get(key), value) : [...a].some(([k, v]) => isDeepEqual(k, key) && same(v, value)))) return false; } else if (a instanceof Set) {
+  if (isA(a, Map)) { for (const [key, value] of b) if (!(a.has(key) ? same(a.get(key), value) : [...a].some(([k, v]) => isDeepEqual(k, key) && same(v, value)))) return false; } else if (isA(a, Set)) {
     const left = [...a];
     for (const item of b) { const at = left.findIndex((one) => same(one, item)); if (at < 0) return false; left.splice(at, 1); }
   } else if (Array.isArray(a) || types.isTypedArray(a) || types.isAnyArrayBuffer(a) || a instanceof DataView) { // the same order
@@ -140,7 +140,7 @@ const isPartialDeepEqual = (a, b, seen = new Map()) => {
     let at = 0;
     for (let i = 0; i < b.length; i++) { while (at < a.length && !same(a[at], b[i])) at++; if (at++ >= a.length) return false; }
     return Object.keys(b).slice(b.length).every((key) => Object.hasOwn(a, key) && same(a[key], b[key]));
-  } else if (a instanceof Date || a instanceof RegExp || types.isBoxedPrimitive(a) || a instanceof WeakMap || a instanceof WeakSet || a instanceof Promise) { if (!isDeepEqual(a, b)) return false; } else if (a instanceof Error && (a.message !== b.message || a.name !== b.name)) return false;
+  } else if (isA(a, Date) || isA(a, RegExp) || types.isBoxedPrimitive(a) || a instanceof WeakMap || a instanceof WeakSet || a instanceof Promise) { if (!isDeepEqual(a, b)) return false; } else if (a instanceof Error && (a.message !== b.message || a.name !== b.name)) return false;
   for (const key of [...Object.keys(b), ...Object.getOwnPropertySymbols(b).filter((one) => Object.prototype.propertyIsEnumerable.call(b, one))]) if (!(key in a) || !same(a[key], b[key])) return false;
   return true;
 };

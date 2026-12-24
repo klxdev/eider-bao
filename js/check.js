@@ -83,6 +83,25 @@ const checks = (() => {
   };
 })();
 internal.check = checks;
+// `value instanceof Class` for the language's classes, also those of another context, once
+// node:vm has made one.
+const isA = (() => {
+  const getter = (Class, name) => Object.getOwnPropertyDescriptor(Class.prototype, name).get, KEY = {};
+  // What only the real ones allow, where the tag could be a program's own.
+  const PROBES = new Map([
+    [Map, getter(Map, 'size')], [Set, getter(Set, 'size')], [ArrayBuffer, getter(ArrayBuffer, 'byteLength')], [Promise, null],
+    [WeakMap, WeakMap.prototype.has], [WeakSet, WeakSet.prototype.has], [Symbol, Symbol.prototype.valueOf], [BigInt, BigInt.prototype.valueOf],
+  ]);
+  return (value, Class) => {
+    if (value instanceof Class) return true;
+    if (!internal.contexts || value === null || typeof value !== 'object' || Object.prototype.toString.call(value) !== `[object ${Class.name}]`) return false;
+    const probe = PROBES.get(Class);
+    if (probe === undefined) return value[Symbol.toStringTag] === undefined;
+    if (probe === null) return typeof value.then === 'function';
+    try { Reflect.apply(probe, value, [KEY]); return true; } catch { return false; }
+  };
+})();
+internal.isA = isA;
 // The class, which older programs call without `new`. A class cannot set up an object that
 // another constructor made, so `Class.call(this)` is still an error.
 const callableClass = (Class) => {
