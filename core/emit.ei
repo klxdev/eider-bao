@@ -59,6 +59,9 @@ pub fn emit(l: link.Linker, entry: i32) -> Result[link.Output, List[u8]] {
     e.write(entry)
 }
 
+// How many columns a byte of UTF-8 stands for: a source map counts in UTF-16.
+fn width(c: u8) -> i32 { if c >= 240 { 2 } else if c < 128 || c >= 192 { 1 } else { 0 } }
+
 fn base64_vlq(inout out: List[u8], value: i32) {
     let mut v = if value < 0 { (0 - value) * 2 + 1 } else { value * 2 }
     let digits = b("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
@@ -716,6 +719,8 @@ impl Emitter {
         let mut sources: List[i32] = List.new()
         let mut number: Map[i32, i32] = Map.new()
         let mut lines: List[List[i32]] = List.new()
+        // For each source the last place and its column: a line can have a megabyte
+        let mut cursors: List[(i32, i32)] = List.new()
         let mut out: List[u8] = List.new()
         // Where the output is while going through it, and what was written last
         let mut at: usize = 0
@@ -731,10 +736,7 @@ impl Emitter {
                     column = 0
                     last_column = 0
                     first = true
-                } else if c < 128 || c >= 192 {
-                    column += 1
-                    if c >= 240 { column += 1 }
-                }
+                } else { column += width(c) }
                 at += 1
             }
             if self.l.all[m as usize].data || from < 0 || from as usize >= self.l.all[m as usize].text.len() { continue }
@@ -748,6 +750,7 @@ impl Emitter {
                     let text = self.l.all[m as usize].t.src
                     for i in 0..text.len() { if text[i] == 10 { starts.push(i as i32 + 1) } }
                     lines.push(starts)
+                    cursors.push((0, 0))
                     k
                 }
             }
@@ -759,12 +762,15 @@ impl Emitter {
                 if lines[source as usize][middle] <= from { low = middle } else { high = middle }
             }
             let text = self.l.all[m as usize].t.src
-            let mut from_column = 0
-            for i in lines[source as usize][low]..from {
-                let c = text[i as usize]
-                if c < 128 || c >= 192 { from_column += 1 }
-                if c >= 240 { from_column += 1 }
+            let begin = lines[source as usize][low]
+            let (mut near, mut from_column) = cursors[source as usize]
+            if near < begin || (near > from && near - from > from - begin) {
+                near = begin
+                from_column = 0
             }
+            for i in near..from { from_column += width(text[i as usize]) }
+            for i in from..near { from_column -= width(text[i as usize]) }
+            cursors[source as usize] = (from, from_column)
             if !first { out.push(44) }
             first = false
             base64_vlq(inout out, column - last_column)
