@@ -38,8 +38,10 @@ class ReadStream extends Readable {
 class WriteStream extends Writable {
   constructor(fd) {
     super({ decodeStrings: false, write: (chunk, encoding, callback) => {
-      __bao_write(fd, typeof chunk === 'string' && !/^utf-?8$/i.test(encoding) ? Buffer.from(chunk, encoding) : chunk);
-      callback();
+      const error = __bao_write(fd, typeof chunk === 'string' && !/^utf-?8$/i.test(encoding) ? Buffer.from(chunk, encoding) : chunk);
+      if (!error) return callback();
+      const code = { 5: 'EIO', 9: 'EBADF', 11: 'EAGAIN', 28: 'ENOSPC', 32: 'EPIPE' }[error] ?? `E${error}`;
+      callback(Object.assign(new Error(`write ${code}`), { errno: -error, code, syscall: 'write' }));
     } });
     this.fd = fd;
     if (isatty(fd)) this.isTTY = true;

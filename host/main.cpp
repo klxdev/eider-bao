@@ -11,6 +11,7 @@
 #include <wtf/FileHandle.h>
 #include <wtf/MainThread.h>
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -186,6 +187,12 @@ static bool isFile(const std::string& name)
 
 int main(int argc, char** argv)
 {
+    // Writing to a pipe that nobody reads is an error, not the end. A handler, as programs that
+    // are started would inherit that the signal is ignored.
+    struct sigaction nothing { };
+    nothing.sa_handler = [](int) { };
+    nothing.sa_flags = SA_RESTART;
+    sigaction(SIGPIPE, &nothing, nullptr);
     std::vector<std::string> arguments(argv + std::min(argc, 1), argv + argc);
     std::string called = argc ? argv[0] : "";
     // Packages' commands ask for Node, and may give it options that mean nothing here.

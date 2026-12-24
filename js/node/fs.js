@@ -596,6 +596,15 @@ const watch = (path, options, listener) => {
   if (typeof options === 'function') [options, listener] = [{}, options];
   const root = pathOf(path), watcher = new EventEmitter();
   const single = !sync.statSync(root).isDirectory();
+  // Globs (one without a slash is for the last part), patterns and functions
+  const rules = [options?.ignore ?? []].flat().map((rule) => {
+    if (typeof rule === 'function') return rule;
+    if (rule instanceof RegExp) return (name) => rule.test(name);
+    if (typeof rule !== 'string' || !rule) throw Object.assign(new TypeError('The "options.ignore" property must be a string, a RegExp, a function or an array of these'), { code: 'ERR_INVALID_ARG_TYPE' });
+    const { matchesGlob, basename } = require('path');
+    return (name) => matchesGlob(name, rule) || (!rule.includes('/') && matchesGlob(basename(name), rule));
+  });
+  const ignored = (name) => rules.some((rule) => rule(name));
   const scan = () => {
     const found = new Map(), add = (name, full) => {
       const s = sync.lstatSync(full, { throwIfNoEntry: false });
@@ -606,7 +615,7 @@ const watch = (path, options, listener) => {
     const walk = (directory, prefix) => {
       let names = [];
       try { names = sync.readdirSync(directory); } catch {}
-      for (const name of names) if (add(prefix + name, join(directory, name))?.isDirectory() && options?.recursive && name !== 'node_modules' && name !== '.git') walk(join(directory, name), `${prefix}${name}/`);
+      for (const name of names) if (!ignored(prefix + name) && add(prefix + name, join(directory, name))?.isDirectory() && options?.recursive && name !== 'node_modules' && name !== '.git') walk(join(directory, name), `${prefix}${name}/`);
     };
     walk(root, '');
     return found;

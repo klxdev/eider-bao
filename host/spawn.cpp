@@ -91,7 +91,6 @@ int64_t spawnProgram(const std::string& what, std::string& answer)
 
     pid_t pid = -1;
     if (!error) {
-        signal(SIGPIPE, SIG_IGN);
         posix_spawn_file_actions_t actions;
         posix_spawnattr_t attributes;
         posix_spawn_file_actions_init(&actions);

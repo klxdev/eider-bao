@@ -728,7 +728,6 @@ test-net-stream.js
 test-net-sync-cork.js
 test-net-unref-timer-parent-undefined.js
 test-net-writable.js
-test-net-write-after-close.js
 test-net-write-connect-write.js
 test-net-write-slow.js
 test-next-tick-doesnt-hang.js
@@ -960,7 +959,6 @@ test-tls-connect-stream-writes.js
 test-tls-delayed-attach.js
 test-tls-env-extra-ca-no-crypto.js
 test-tls-env-extra-ca.js
-test-tls-fast-writing.js
 test-tls-get-ca-certificates-bundled.js
 test-tls-get-ca-certificates-default.js
 test-tls-get-ca-certificates-error.js

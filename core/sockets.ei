@@ -349,11 +349,21 @@ fn greeting(t: transport.Transport, note: List[u8]) -> List[u8] {
 /// A plain or TLS socket that is open already. `note`: on a server the name that the client asked
 /// for, on a client what is wrong with a certificate that was accepted all the same.
 pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+    // Nothing is read once the socket is shut down: Linux then would not tell the other side that
+    // what it still sends goes nowhere, and it would wait for room for ever.
+    let gone = sync.lock(false)
     carry(id, greeting(t, note), l, tell, settle, || -> Result[List[u8], String] {
-        match t.read_by(65536, time.never())? {
-            Some(b) => Ok(b)
-            None => Err(String.from("timed out"))
+        while true {
+            let ready = t.wait_readable(time.never())?
+            let got = gone.modify(|inout g: bool| -> Result[Option[List[u8]], String] {
+                if g { Ok(Some(List.new())) } else { t.try_recv(65536) }
+            })
+            match got? {
+                Some(b) => { return Ok(b) }
+                None => {}
+            }
         }
+        Ok(List.new())
     }, |b: List[u8]| -> Result[(), String] {
         if t.send_by(b, time.after(time.seconds(300))) { Ok(()) } else { Err(String.from("Broken pipe")) }
     }, || {
@@ -365,7 +375,12 @@ pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Te
             None => {}
         }
         quietly(net.shutdown(t.fd, net.SHUT_WRITE))
-    }, || { quietly(net.shutdown(t.fd, net.SHUT_BOTH)) })
+    }, || {
+        gone.modify(|inout g: bool| -> () {
+            g = true
+            quietly(net.shutdown(t.fd, net.SHUT_BOTH))
+        })
+    })
     t.close_now()
 }
 

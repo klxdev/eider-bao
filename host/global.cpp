@@ -711,8 +711,11 @@ JSC_DEFINE_HOST_FUNCTION(write, (JSGlobalObject* globalObject, CallFrame* callFr
     FILE* out = callFrame->argument(0).asNumber() == 2 ? stderr : stdout;
     std::string bytes = bytesOf(globalObject, callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
+    errno = 0;
     fwrite(bytes.data(), 1, bytes.size(), out);
-    return JSValue::encode(jsUndefined());
+    int error = ferror(out) ? errno ? errno : EIO : 0;
+    clearerr(out);
+    return JSValue::encode(jsNumber(error)); // 0, or why it could not be written
 }
 
 // __bao_error(value): prints it as an uncaught error is printed

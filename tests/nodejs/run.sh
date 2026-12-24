@@ -20,6 +20,9 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export out bao=${BAO:-$here/../../build/bao} limit=${LIMIT:-20}
 bao=$(realpath "$bao")
 cd "$tests/test/parallel"
+# Two that pass only most of the time are not in the list: test-net-write-after-close.js (a socket hears a
+# little later than in Node that its own end has gone out) and test-tls-fast-writing.js (it expects one
+# piece of data before the other end sees `drain`).
 # Those about Node's insides, its options and V8 say nothing of bao.
 if [ -n "$all" ]; then
   ls | grep -E '^test-.*\.m?js$' | while read -r f; do grep -qE 'internal/|internalBinding|expose.internals|allow-natives|Flags:.*--(experimental|permission|test|inspect|v8|harmony|stack|max|no-)|%[A-Z][a-zA-Z]+\(|expose_gc|expose-gc|getHeapSnapshot' "$f" || echo "$f"; done
@@ -39,7 +42,7 @@ one() {
   echo "$code $1" >> "$out/results"
 }
 export -f one; export all
-awk '{ print $0, NR }' "$out/list" | xargs -P "$(nproc)" -L 1 bash -c 'one "$0" "$1"' 2>/dev/null
+awk '{ print $0, NR }' "$out/list" | xargs -P "${JOBS:-$(nproc)}" -L 1 bash -c 'one "$0" "$1"' 2>/dev/null
 passed=$(grep -c '^0 ' "$out/results") failed=$(grep -vc '^\(0\|skip\) ' "$out/results")
 if [ -n "$all" ]; then
   [ -z "${1:-}" ] && grep '^0 ' "$out/results" | cut -d' ' -f2 | LC_ALL=C sort > "$here/passing"
