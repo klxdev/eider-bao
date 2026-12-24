@@ -15,7 +15,10 @@ import http.client
 import http.secure
 import http.transport
 import http.ws
+import tls.alert
 import tls.config
+import tls.server
+import tls.x509
 
 /// Something to send. `op` is the operation to settle when it is written.
 pub type Piece = { op: i64, kind: i32, data: List[u8] }
@@ -36,6 +39,7 @@ pub const OPENED: i32 = 4
 pub const FAILED: i32 = 5 // why there is no connection
 pub const ACCEPTED: i32 = 6
 pub const ENDED: i32 = 7 // the other side sends nothing more
+pub const LEFT: i32 = 8 // the client of a request that has no answer yet
 
 pub type Tell = fn(i64, i32, List[u8]) -> ()
 /// Settles an operation.
@@ -322,10 +326,16 @@ fn carry(id: i64, hello: List[u8], l: Line, tell: Tell, settle: Settle, read: fn
 
 fn quietly(r: Result[bool, String]) {}
 
-/// A plain or TLS socket that is open already.
-// The certificates of the other end, its own first: for each its length in four bytes and its DER.
-fn certificates(t: transport.Transport) -> List[u8] {
+// What JavaScript is told of a connection that opens: the protocol agreed on (ALPN) and `note`,
+// each after its length in one byte; then the certificates of the other end, its own first: for
+// each its length in four bytes and its DER.
+fn greeting(t: transport.Transport, note: List[u8]) -> List[u8] {
     let mut out: List[u8] = List.new()
+    for text in List[t.alpn(), note] {
+        let n = if text.len() < 256 { text.len() } else { 255 }
+        out.push(n as u8)
+        bytes.append(inout out, bytes.slice(text, 0, n))
+    }
     if let Some(s) = t.sec {
         for c in s.peer_certs {
             let n = c.len()
@@ -336,8 +346,10 @@ fn certificates(t: transport.Transport) -> List[u8] {
     out
 }
 
-pub fn socket(id: i64, t: transport.Transport, l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
-    carry(id, certificates(t), l, tell, settle, || -> Result[List[u8], String] {
+/// A plain or TLS socket that is open already. `note`: on a server the name that the client asked
+/// for, on a client what is wrong with a certificate that was accepted all the same.
+pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+    carry(id, greeting(t, note), l, tell, settle, || -> Result[List[u8], String] {
         match t.read_by(65536, time.never())? {
             Some(b) => Ok(b)
             None => Err(String.from("timed out"))
@@ -395,27 +407,75 @@ pub fn pipe(id: i64, f: i32, way: i32, l: Line, tell: Tell, settle: Settle) uses
     close()
 }
 
+fn text_of(e: alert.Error) -> String {
+    let mut s = String.from("")
+    e.show(inout s)
+    s
+}
+
+/// The server's side of a TLS handshake.
+pub type Acceptor = fn(i32) -> Result[(transport.Transport, List[u8]), String]
+
+/// `how`, each part ended by a NUL: the certificates and the key; whom clients' certificates must
+/// come from; "require" or "request" if clients are asked for one; and the protocols on offer
+/// (ALPN) with a byte 1 between them.
+pub fn acceptor(how: List[u8]) -> Result[Acceptor, String] uses io, clock {
+    let parts = bytes.split(how, 0)
+    if parts.len() < 5 { return Err(String.from("tls: the options are not valid")) }
+    let mut cfg = config.server_config(config.identity_from_pem(parts[0], parts[1])?)
+    if parts[3].len() > 0 {
+        let roots = x509.store_from_pem(parts[2])?
+        if roots.roots.len() == 0 { return Err(String.from("tls: there is no certificate in `ca`")) }
+        cfg.client_auth = if bytes.eq(parts[3], "require".bytes()) { config.RequireClientAuth(roots) } else { config.RequestClientAuth(roots) }
+    }
+    if parts[4].len() > 0 { cfg.alpn = bytes.split(parts[4], 1) }
+    Ok(|s: i32| -> Result[(transport.Transport, List[u8]), String] {
+        match server.accept(stream.fd(s), cfg, time.after(time.seconds(30))) {
+            Ok(c) => {
+                let name = c.server_name.unwrap_or(List.new())
+                Ok((transport.Transport(s, Some(secure.wrap(c))), name))
+            }
+            Err(e) => Err(text_of(e))
+        }
+    })
+}
+
 /// A socket that a listener accepted; with `tls`, after the handshake.
-pub fn accepted(id: i64, s: i32, tls: Option[transport.Acceptor], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+pub fn accepted(id: i64, s: i32, tls: Option[Acceptor], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
     match tls {
-        None => { socket(id, transport.plain(s), l, tell, settle) }
-        Some(a) => {
-            let accept = a.accept
+        None => { socket(id, transport.plain(s), List.new(), l, tell, settle) }
+        Some(accept) => {
             match accept(s) {
-                Ok(t) => { socket(id, t, l, tell, settle) }
-                Err(e) => {
-                    give_up(l, settle)
-                    quietly(fd.close(s))
-                    tell(id, FAILED, e.bytes())
-                }
+                Ok((t, name)) => { socket(id, t, name, l, tell, settle) }
+                Err(e) => { refuse(id, s, e, l, tell, settle) }
             }
         }
     }
 }
 
+fn refuse(id: i64, s: i32, why: String, l: Line, tell: Tell, settle: Settle) uses io, clock {
+    give_up(l, settle)
+    quietly(fd.close(s))
+    tell(id, FAILED, why.bytes())
+}
+
+/// The server's side of TLS on a socket that is open already; `how` is as for `acceptor`.
+pub fn secured(id: i64, s: i32, how: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+    quietly(fd.set_nonblocking(s, true))
+    match acceptor(how) {
+        Ok(a) => { accepted(id, s, Some(a), l, tell, settle) }
+        Err(e) => { refuse(id, s, e, l, tell, settle) }
+    }
+}
+
 pub fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {
-    // The first, unless it is empty, has four parts with a byte 1 between them: "insecure" or
-    // nothing, certificates in PEM to trust instead of the system's, and the program's own
+    if options.len() > 0 && bytes.starts_with(options[0], "unnamed".bytes()) { return Err(String.from("tls: the options are not valid")) }
+    client_tls(options)
+}
+
+fn client_tls(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {
+    // The first, unless it is empty, has four parts with a byte 1 between them: "insecure",
+    // "unnamed" (only for `reach`, whose caller verifies the chain itself) or nothing, certificates in PEM to trust instead of the system's, and the program's own
     // certificate and key.
     if options.len() == 0 || options[0].len() == 0 { return secure.client_system() }
     let parts = bytes.split(options[0], 1)
@@ -431,12 +491,13 @@ pub fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses
     Ok(made)
 }
 
-/// Connects a socket. `to` has the host (or a path, for a Unix socket), whether to speak TLS
-/// ("1"), the name to verify, and what `tls_for` takes, each ended by a NUL.
+/// Connects a socket. `to` has the host (or a path for a Unix socket, or a byte 1 and the number
+/// of a socket that is open already), whether to speak TLS ("1"), the name to verify, what
+/// `tls_for` takes, and the protocols to offer with a byte 1 between them, each ended by a NUL.
 pub fn connect(id: i64, port: i32, to: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, fs, clock, threads {
     let parts = bytes.split(to, 0)
     match open(parts, port) {
-        Ok(t) => { socket(id, t, l, tell, settle) }
+        Ok((t, note)) => { socket(id, t, note, l, tell, settle) }
         Err(e) => {
             l.pieces.close()
             tell(id, FAILED, e.bytes())
@@ -444,11 +505,83 @@ pub fn connect(id: i64, port: i32, to: List[u8], l: Line, tell: Tell, settle: Se
     }
 }
 
-fn open(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String] uses net, io, fs, clock {
+// The number of the socket, if that is what `host` stands for.
+fn given(host: List[u8]) -> Option[i32] {
+    if host.len() < 2 || host[0] != 1 { return None }
+    match bytes.parse_u64(bytes.slice(host, 1, host.len())) {
+        Some(n) => Some(n as i32)
+        None => None
+    }
+}
+
+// What is wrong with the certificates of the other end, for a program that connects anyway.
+fn doubts(t: transport.Transport, parts: List[List[u8]]) -> List[u8] uses fs, clock {
+    if t.sec.is_none() { return List.new() }
+    let unnamed = bytes.starts_with(parts[3], "unnamed".bytes())
+    if !unnamed && !bytes.starts_with(parts[3], "insecure".bytes()) { return List.new() }
+    let name = if unnamed { None } else { Some(parts[2].copy()) }
+    let ca = bytes.split(parts[3], 1)[1]
+    let read = if ca.len() > 0 { x509.store_from_pem(ca) } else { x509.system_store() }
+    let store = match read {
+        Ok(s) => s
+        Err(e) => { return e.bytes() }
+    }
+    let mut chain: List[x509.Cert] = List.new()
+    if let Some(s) = t.sec {
+        for c in s.peer_certs {
+            match x509.parse(c) {
+                Ok(x) => { chain.push(x) }
+                Err(e) => { return e.bytes() }
+            }
+        }
+    }
+    match x509.verify_chain(chain, store, time.unix_seconds(), x509.ServerAuth, name) {
+        Ok(_) => List.new()
+        Err(f) => f.detail.bytes()
+    }
+}
+
+fn open(parts: List[List[u8]], port: i32) -> Result[(transport.Transport, List[u8]), String] uses net, io, fs, clock {
+    let t = reach(parts, port)?
+    let note = doubts(t, parts)
+    // A program with a check of its own for the name leaves the rest to us: nothing may reach it,
+    // or be sent, when the chain is not good.
+    if note.len() > 0 && bytes.starts_with(parts[3], "unnamed".bytes()) {
+        t.close_now()
+        return Err(String.from_bytes(bytes.concat("tls: ".bytes(), note)).unwrap_or(String.from("tls: the certificate is not valid")))
+    }
+    Ok((t, note))
+}
+
+fn reach(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String] uses net, io, fs, clock {
     let dl = time.after(time.seconds(120))
     if parts[0].len() > 0 && parts[0][0] == 47 { return Ok(client.connect(net.unix(parts[0]), dl)?.transport()) }
     let mut connector: Option[transport.Connector] = None
-    if parts[1].len() > 0 { connector = Some(tls_for(List[parts[3]])?.connector_alpn(parts[2], List.new())) }
+    if parts[1].len() > 0 {
+        let protocols = if parts[4].len() > 0 { bytes.split(parts[4], 1) } else { List.new() }
+        match client_tls(List[parts[3]]) {
+            Ok(tls) => { connector = Some(tls.connector_alpn(parts[2], protocols)) }
+            Err(e) => {
+                if let Some(s) = given(parts[0]) { quietly(fd.close(s)) }
+                return Err(e)
+            }
+        }
+    }
+    if let Some(s) = given(parts[0]) {
+        quietly(fd.set_nonblocking(s, true))
+        match connector {
+            None => { return Ok(transport.plain(s)) }
+            Some(shake) => {
+                match shake(s, dl) {
+                    Ok(session) => { return Ok(transport.Transport(s, Some(session))) }
+                    Err(e) => {
+                        quietly(fd.close(s))
+                        return Err(e)
+                    }
+                }
+            }
+        }
+    }
     let c = client.connect_bytes(parts[0], port, http.limits(), connector, dl)?
     let t = c.transport()
     quietly(net.set_option(t.fd, net.NODELAY, 1))

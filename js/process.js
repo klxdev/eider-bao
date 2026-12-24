@@ -50,7 +50,9 @@ class Performance extends EventTarget {
 }
 const performance = new Performance();
 
-const VERSIONS = { bao: '0.0.1', node: '24.0.0' }; // the Node version whose behaviour is followed
+// `node`: the version whose behaviour is followed. `openssl`: the version whose
+// interface AWS-LC, the library in use, says it is compatible with.
+const VERSIONS = { bao: '0.0.1', node: '24.0.0', openssl: '1.1.1', awslc: '5.12.0' };
 const env = Object.fromEntries(__bao_env().map((entry) => {
   const at = entry.indexOf('=', 1);
   return [entry.slice(0, at), entry.slice(at + 1)];

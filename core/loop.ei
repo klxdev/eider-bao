@@ -11,6 +11,7 @@ import std.chan
 import std.fd
 import std.fs
 import std.signal
+import std.sync
 import std.task
 import std.time
 import http
@@ -89,13 +90,24 @@ const UNLISTEN: i32 = 19 // id of a LISTEN
 const MORE: i32 = 20 // id of a socket that is ready for its next piece
 const CODER: i32 = 21 // id, text: what a stream of pieces is to become (jobs.ei)
 const WORKER: i32 = 23 // id, number: what __bao_worker answered; settles with its exit code
-const ADOPT: i32 = 22 // id, number: a descriptor times 4, plus 0 to read, 1 to write, 2 for both
+const ADOPT: i32 = 22 // id, number: a descriptor times 4, plus 0 to read, 1 to write, 2 for both, 3 for the server's side of TLS with text: as for LISTEN
+const RESECURE: i32 = 24 // id of a LISTEN, text: as for LISTEN, for the connections from now on; nothing for no TLS
 
 const NEVER: i64 = 9223372036854775807
 
 type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Told(id: i64, kind: i32, data: List[u8]) | Accepted(id: i64, socket: i32, peer: List[u8]) | Engine | Ended(id: i64)
 
 type Timer = { at: i64, keeps: bool }
+
+// A request that waits for an answer.
+type Pending = { reply: chan.Channel[serve.Answer], wake: Option[sync.Parker] }
+
+impl Pending {
+    fn woken(self) uses io { if let Some(k) = self.wake { k.unpark() } }
+}
+
+/// After how long the task of a request without an answer looks after its client.
+const LOOK: i64 = 100000000
 
 type Line = { line: sockets.Line, task: List[Task[()]] }
 
@@ -113,14 +125,17 @@ type Loop = {
     // Tasks whose result nobody waits for. They are kept, as dropping one waits for its end.
     abandoned: Map[i64, Task[()]],
     clients: Map[List[u8], pool.Client], // for fetch, by whom they trust; made when first needed
-    replies: Map[i64, chan.Channel[serve.Answer]], // requests that wait for an answer
+    replies: Map[i64, Pending], // requests that wait for an answer
     requests: i64, // the last request's id
+    look_at: i64, // when to look for requests that wait long; 0 if there are none
+    look_to: i64, // the last of those that are looked at then
+    looked: i64, // the last that was looked at
     used: i64, // events since the maps were last made anew
     servers: Map[i64, serve.Server],
     watcher: List[Task[()]],
     lines: Map[i64, Line], // connections, until they are closed
     listeners: Map[i64, serve.Server],
-    acceptors: Map[i64, transport.Acceptor], // of the listeners that speak TLS
+    acceptors: Map[i64, sockets.Acceptor], // of the listeners that speak TLS
     workers: Map[i64, Task[()]], // their threads, until they have ended
     loose: Map[i64, bool], // lines and listeners that do not keep the program alive
 }
@@ -234,16 +249,17 @@ impl Loop {
                 self.stop(id, number, text(0).len() > 0)
             } else if kind == RESPOND {
                 match self.replies.get(id) {
-                    Some(reply) => {
+                    Some(p) => {
                         self.replies.remove(id)
                         let way = (number / 1000) as i32
                         let mut line: Option[sockets.Line] = None
-                        if way != serve.WHOLE && way != serve.FILE {
+                        if way != serve.WHOLE && way != serve.FILE && way != serve.CUT {
                             let l = sockets.line()
                             self.lines.insert(-id, Line(l, List.new()))
                             line = Some(l)
                         }
-                        let sent = reply.try_send(serve.Answer((number % 1000) as i32, text(0), text(1), way, -id, line))
+                        let sent = p.reply.try_send(serve.Answer((number % 1000) as i32, text(0), text(1), way, -id, line, None))
+                        p.woken()
                     }
                     None => {}
                 }
@@ -264,15 +280,28 @@ impl Loop {
                 let (l, how) = (sockets.line(), text(0))
                 let (tell, settle) = (self.tell(), self.settler())
                 self.lines.insert(id, Line(l, List[spawn(|| -> () {
-                    if kind == CODER { jobs.code(id, how, l, tell, settle) } else { sockets.pipe(id, (number / 4) as i32, (number % 4) as i32, l, tell, settle) }
+                    if kind == CODER { jobs.code(id, how, l, tell, settle) } else if number % 4 == 3 { sockets.secured(id, (number / 4) as i32, how, l, tell, settle) } else { sockets.pipe(id, (number / 4) as i32, (number % 4) as i32, l, tell, settle) }
                 })]))
+            } else if kind == RESECURE {
+                let tls = text(0)
+                self.acceptors.remove(id)
+                if tls.len() > 0 {
+                    // JavaScript has looked at the certificate before; without this, connections would be plain.
+                    match sockets.acceptor(tls) {
+                        Ok(a) => { self.acceptors.insert(id, a) }
+                        Err(e) => {
+                            let why = e.copy()
+                            self.acceptors.insert(id, |s: i32| -> Result[(transport.Transport, List[u8]), String] { Err(why.copy()) })
+                        }
+                    }
+                }
             } else if kind == LISTEN {
                 let stop = task.root()
                 let events = self.events
                 let socket = (number / 65536) as i32
                 let tls = text(0)
                 if tls.len() > 0 {
-                    match serve.acceptor(tls) {
+                    match sockets.acceptor(tls) {
                         Ok(a) => { self.acceptors.insert(id, a) }
                         Err(e) => { unsafe { bao_fail("cannot start the server: {e}".bytes()) } }
                     }
@@ -400,6 +429,30 @@ impl Loop {
         }))
     }
 
+    /// Has the tasks of requests that wait long look after their clients.
+    fn look(inout self, now: i64) uses io {
+        if self.look_at > 0 {
+            if now < self.look_at { return }
+            let mut long: List[i64] = List.new()
+            for (id, p) in self.replies {
+                if id > self.looked && id <= self.look_to { long.push(id) }
+            }
+            for id in long {
+                if let Some(p) = self.replies.get(id) {
+                    let k = sync.parker()
+                    let sent = p.reply.try_send(serve.Answer(0, List.new(), List.new(), 0, 0, None, Some(serve.Wait(id, k))))
+                    self.replies.insert(id, Pending(p.reply, Some(k)))
+                }
+            }
+            self.looked = self.look_to
+            self.look_at = 0
+        }
+        if self.requests > self.looked && self.replies.len() > 0 {
+            self.look_at = now + LOOK
+            self.look_to = self.requests
+        }
+    }
+
     /// Fires the timers due at `now`, each in a turn of its own. A timer set meanwhile is due
     /// later than `now`, so this ends.
     fn fire(inout self, now: i64) uses io, fs, net, clock, threads, ffi {
@@ -433,7 +486,7 @@ impl Loop {
         match e {
             Request(c) => {
                 self.requests += 1
-                self.replies.insert(self.requests, c.reply)
+                self.replies.insert(self.requests, Pending(c.reply, None))
                 unsafe { bao_request(self.requests, c.server, c.method, c.target, c.headers, c.body) }
             }
             Done(id, r) => {
@@ -449,6 +502,17 @@ impl Loop {
             Fetched(id) => { self.fetches.remove(id) }
             Signal(n) => { unsafe { bao_fire(-n) } }
             Told(id, kind, data) => {
+                if kind == sockets.LEFT {
+                    match self.replies.get(id) {
+                        Some(p) => {
+                            self.replies.remove(id)
+                            p.reply.close()
+                            unsafe { bao_event(id, kind, data) }
+                        }
+                        None => {} // answered in the meantime
+                    }
+                    return
+                }
                 if kind == sockets.CLOSED || kind == sockets.FAILED {
                     self.lines.remove(id)
                     self.listeners.remove(id)
@@ -507,7 +571,10 @@ impl Loop {
         for (id, s) in self.listeners { s.stop.cancel() }
         for (id, f) in self.fetches { f.cancel() }
         for (id, l) in self.lines { let sent = l.line.pieces.try_send(sockets.Piece(0, sockets.KILL, List.new())) }
-        for (id, a) in self.replies { a.close() }
+        for (id, p) in self.replies {
+            p.reply.close()
+            p.woken()
+        }
     }
 
     /// Lets the engine's other threads wake the loop. Started before the first wait, so a
@@ -537,7 +604,7 @@ impl Loop {
 }
 
 fn new() -> Loop {
-    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
+    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, 0, 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
 }
 
 /// The main thread's loop. It ends the process: tasks may still be waiting, and returning would
@@ -568,6 +635,7 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
         let engine_at = unsafe { bao_engine(now) }
         l.fire(now)
         if failed() { break }
+        l.look(now)
         // Some events per round, but none after one that set an immediate, so that neither holds up
         // the other, nor the timers.
         let mut busy = false
@@ -600,6 +668,7 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
             }
             None => {}
         }
+        if l.look_at > 0 && l.look_at < until { until = l.look_at }
         let dl = if until == NEVER { time.never() } else { time.at_mono_ns(until) }
         match l.events.recv(dl) {
             chan.Value(e) => { l.handle(e) }

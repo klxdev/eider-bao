@@ -73,6 +73,8 @@ const debuglog = (section) => {
 const tag = (value) => Object.prototype.toString.call(value).slice(8, -1);
 const typed = (name) => (value) => ArrayBuffer.isView(value) && !(value instanceof DataView) && value[Symbol.toStringTag] === name;
 const types = {
+  isKeyObject: (value) => value !== null && typeof value === 'object' && value instanceof require('crypto').KeyObject,
+  isCryptoKey: (value) => value instanceof CryptoKey,
   isDate: (v) => v instanceof Date, isRegExp: (v) => v instanceof RegExp, isMap: (v) => v instanceof Map, isSet: (v) => v instanceof Set, isPromise: (v) => v instanceof Promise,
   isWeakMap: (v) => v instanceof WeakMap, isWeakSet: (v) => v instanceof WeakSet, isNativeError: (v) => Error.isError?.(v) ?? v instanceof Error, isDataView: (v) => v instanceof DataView,
   isArrayBuffer: (v) => v instanceof ArrayBuffer, isAnyArrayBuffer: (v) => v instanceof ArrayBuffer || tag(v) === 'SharedArrayBuffer', isSharedArrayBuffer: (v) => tag(v) === 'SharedArrayBuffer',
@@ -129,7 +131,7 @@ const getCallSites = (count = 8, options) => {
 };
 
 module.exports = {
-  getCallSites, inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, deprecate, debuglog, debug: debuglog, types, styleText,
+  getCallSites, inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, _extend: (target, source) => (source !== null && typeof source === 'object' ? Object.assign(target, source) : target), deprecate, debuglog, debug: debuglog, types, styleText,
   isDeepStrictEqual: (a, b) => isDeepEqual(a, b), stripVTControlCharacters: (text) => String(text).replace(/[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g, ''),
   toUSVString: (text) => String(text).toWellFormed(), aborted: (signal) => new Promise((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true }))),
   TextEncoder, TextDecoder, isArray: Array.isArray,

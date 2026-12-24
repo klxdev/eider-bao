@@ -433,7 +433,13 @@ class Request extends Body {
     return this.#url;
   }
   get headers() { return (this.#headers ??= parseHeaders(this.#raw)); }
-  get signal() { return (this.#signal ??= makeSignal()); }
+  // That of a request to a server is aborted when the client leaves.
+  get signal() {
+    if (this.#signal) return this.#signal;
+    const signal = this.#signal = makeSignal(), gone = () => { fireSignal(signal, new DOMException('The connection was closed.', 'AbortError')); };
+    if (this.#id !== undefined) departed.has(this.#id) ? gone() : leaving.set(this.#id, gone);
+    return signal;
+  }
   get redirect() { return this.#redirect; }
   get cache() { return this.#options?.cache ?? 'default'; }
   get credentials() { return this.#options?.credentials ?? 'same-origin'; }
@@ -481,13 +487,35 @@ const pemText = (value) => {
 const refuseTls = (options) => {
   for (const name of ['pfx', 'crl']) if (options[name] !== undefined && options[name] !== null) throw Object.assign(new TypeError(`tls: bao does not support the option \`${name}\``), { code: 'ERR_METHOD_NOT_IMPLEMENTED' });
 };
+// The authorities to trust when a program names none: nothing for the system's. A program can set
+// them (tls.setDefaultCACertificates), and NODE_EXTRA_CA_CERTS adds a file of them.
+let authorities;
+const readText = (path) => __bao_decode(__bao_file(1, path), false);
+const systemAuthorities = () => {
+  for (const path of ['/etc/ssl/certs/ca-certificates.crt', '/etc/pki/tls/certs/ca-bundle.crt', '/etc/ssl/ca-bundle.pem', '/etc/ssl/cert.pem']) {
+    try { return readText(path); } catch { /* the next */ }
+  }
+  return '';
+};
+const extraAuthorities = () => {
+  const path = process.env.NODE_EXTRA_CA_CERTS;
+  if (!path) return '';
+  try { return readText(path); } catch (error) {
+    process.stderr.write(`Warning: Ignoring extra certs from \`${path}\`, load failed: ${error.message}\n`);
+    return '';
+  }
+};
+const defaultAuthorities = () => {
+  if (authorities === undefined) { const extra = extraAuthorities(); authorities = extra && `${systemAuthorities()}\n${extra}`; }
+  return authorities;
+};
 // Whom a client trusts, and who it says it is: see `tls_for` in core/sockets.ei. Empty for the
 // system's authorities.
 const trustText = (options) => {
   refuseTls(options);
-  const { rejectUnauthorized = true } = options, ca = pemText(options.ca), cert = pemText(options.cert), key = pemText(options.key);
+  const { rejectUnauthorized = true } = options, ca = pemText(options.ca) || defaultAuthorities(), cert = pemText(options.cert), key = pemText(options.key);
   if (!cert !== !key) throw new TypeError('tls: `cert` and `key` are needed together');
-  return rejectUnauthorized !== false && !ca && !cert ? '' : [rejectUnauthorized !== false ? '' : 'insecure', ca, cert, key].join('\x01');
+  return rejectUnauthorized !== false && !options.unnamed && !ca && !cert ? '' : [rejectUnauthorized !== false ? (options.unnamed ? 'unnamed' : '') : 'insecure', ca, cert, key].join('\x01');
 };
 
 const NO_BODY = [101, 103, 204, 205, 304];

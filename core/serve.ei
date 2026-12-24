@@ -5,6 +5,7 @@ import std.bytes
 import std.chan
 import std.fd
 import std.net
+import std.sync
 import std.task
 import std.time
 import http
@@ -23,15 +24,56 @@ const MAX_BODY: usize = 134217728
 
 pub type Call = { server: i64, method: List[u8], target: List[u8], headers: List[u8], body: List[u8], reply: chan.Channel[Answer] }
 
+/// For a request that waits long (`LOOK`): its number, and what wakes its task, which then waits for
+/// the answer and for the end of the connection at once.
+pub type Wait = { id: i64, wake: sync.Parker }
+
+// The answer. Only a request that has waited for a while is asked to look after its client too, as
+// that costs more. A client that leaves before there is an answer is told to the event loop, which
+// closes `reply` if it has not answered by then.
+fn answered(q: http.Request, reply: chan.Channel[Answer], tell: sockets.Tell) -> chan.Recv[Answer] uses io, net, clock {
+    let first = reply.recv(time.never())
+    let w = match first {
+        chan.Value(a) => {
+            match a.wait {
+                Some(w) => w
+                None => { return first }
+            }
+        }
+        _ => { return first }
+    }
+    while true {
+        let got = reply.try_recv()
+        match got {
+            chan.Empty => {}
+            _ => {
+                w.wake.close() // the event loop may still wake it, which does nothing then
+                return got
+            }
+        }
+        match server.wait_or_gone(q, w.wake, time.never()) {
+            server.Gone => {
+                tell(w.id, sockets.LEFT, List.new())
+                let last = reply.recv(time.never())
+                w.wake.close()
+                return last
+            }
+            _ => {}
+        }
+    }
+    chan.Closed
+}
+
 /// What JavaScript answered. `headers` are name, value, name, value, each ended by a NUL.
 /// `line` is for an answer that goes on: a streamed body, or a connection to talk on.
-pub type Answer = { status: i32, headers: List[u8], body: List[u8], way: i32, id: i64, line: Option[sockets.Line] }
+pub type Answer = { status: i32, headers: List[u8], body: List[u8], way: i32, id: i64, line: Option[sockets.Line], wait: Option[Wait] }
 
 // The ways to answer; JavaScript gives them times 1000, plus the status.
 pub const WHOLE: i32 = 0
 pub const STREAMED: i32 = 1
 pub const WEBSOCKET: i32 = 2 // the body is the subprotocol
 pub const RAW: i32 = 3
+pub const CUT: i32 = 5 // no answer: the connection ends
 pub const FILE: i32 = 4 // the body is a path, where to start and how much to send, each ended by a NUL
 
 /// `stop` makes the task end: no new connections, and the requests in progress are answered.
@@ -144,11 +186,6 @@ pub fn listen(host: List[u8], port: i32) -> Result[i64, String] uses io, net {
     Ok(s as i64 * 65536 + net.local_addr(s)?.port as i64)
 }
 
-/// `tls` has the certificates and the key, in PEM, each ended by a NUL.
-pub fn acceptor(tls: List[u8]) -> Result[transport.Acceptor, String] uses io, clock {
-    Ok(secured(bytes.split(tls, 0))?.acceptor())
-}
-
 // The certificates and the key; whom clients' certificates must come from; and "require" or
 // "request" if clients are asked for one.
 fn secured(parts: List[List[u8]]) -> Result[secure.ServerTls, String] {
@@ -157,7 +194,7 @@ fn secured(parts: List[List[u8]]) -> Result[secure.ServerTls, String] {
     s.with_client_auth_pem(parts[2], bytes.eq(parts[3], "require".bytes()))
 }
 
-/// `how` is the four texts of `acceptor`, which may be empty, and after them the
+/// `how` is the four texts of `secured`, which may be empty, and after them the
 /// most bytes of a body, how many seconds an idle connection is kept, and 1 for HTTP/2.
 ///
 /// Serves what `listen` answered, in a task; `pass` hands a request to the event loop.
@@ -168,6 +205,7 @@ pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: socke
     // traps of the handler are printed here.
     cfg.log = None
     cfg.limits.max_body = MAX_BODY
+    cfg.watch = true
     let parts = bytes.split(how, 0)
     let mut both = false
     if parts.len() > 6 {
@@ -187,10 +225,13 @@ pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: socke
     srv.ls = (listening / 65536) as i32
     srv.addr = net.local_addr(srv.ls)?
     let inner = |q: http.Request| -> http.Response {
-        let reply: chan.Channel[Answer] = chan.bounded(1)
+        let reply: chan.Channel[Answer] = chan.bounded(2) // an answer, and before it perhaps that it takes long
         pass(Call(id, q.method, q.target, host_first(q.headers, who(q)), q.body, reply))
-        match reply.recv(time.never()) {
-            chan.Value(a) => response(q, a, tell, settle)
+        match answered(q, reply, tell) {
+            chan.Value(a) => {
+                if a.way == CUT { let done = server.cut(q) }
+                response(q, a, tell, settle)
+            }
             _ => http.text(500, "no response")
         }
     }

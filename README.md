@@ -58,7 +58,8 @@ run on the server and in the browser.
   response or file. With `tls` it speaks HTTP/2 too. `requestCert` with `ca` admits only clients with a
   certificate from those authorities. `maxRequestBodySize` (128 MB) and
   `idleTimeout` (10 s) are the limits. On SIGTERM a program that does not listen for it stops
-  accepting, answers what it has begun, and ends. Streams are sent as they come. WebSockets have topics (`subscribe`, `publish`), as in
+  accepting, answers what it has begun, and ends. `request.signal` is aborted when the client leaves
+  before the answer is complete (not over HTTP/2). Streams are sent as they come. WebSockets have topics (`subscribe`, `publish`), as in
   Bun.
 - **Files and processes.** `Bao.file(path)` is a `Blob` that is read when it is needed; as a
   response it is sent without passing through JavaScript, with ranges. `Bao.write`, `Bao.spawn`,
@@ -70,7 +71,9 @@ run on the server and in the browser.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
   `readline`, `dns` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. Missing: Brotli, `http2`, `dgram`,
-  sending sockets to a forked program, a TLS server on an open socket, and dictionaries in `zlib`.
+  sending sockets to a forked program, and dictionaries in `zlib`. TLS is version 1.3 only; it can start
+  on a connection that is open (STARTTLS), and a `tls` server can have several certificates (SNI), an
+  `https` one only one. `crypto` has no DSA, X448, Ed448 or post-quantum keys.
   `AsyncLocalStorage` follows promises and `await`.
 - **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
   the `uncaughtException` and `unhandledRejection` events.

@@ -508,7 +508,7 @@ const advance = (stream) => {
       });
     };
     if (typeof stream._final !== 'function') return done();
-    later(() => { try { stream._final(done); } catch (error) { fail(stream, error); } });
+    try { stream._final(done); } catch (error) { fail(stream, error); }
   }
 };
 const writableMembers = {
@@ -758,7 +758,19 @@ const promises = {
 };
 
 for (const Type of [Stream, Readable, Writable, Duplex, Transform, PassThrough]) Object.defineProperty(Type.prototype, 'constructor', { value: Type, writable: true, configurable: true, enumerable: false });
+// Two streams, each of which reads what the other writes.
+const duplexPair = (options) => {
+  const waiting = new Map(), make = (other) => new Duplex({
+    ...options,
+    read() { const go = waiting.get(this); waiting.delete(this); go?.(); },
+    write(chunk, encoding, callback) { if (!chunk.length && !options?.objectMode) return void process.nextTick(callback); waiting.set(other(), callback); other().push(chunk); },
+    final(callback) { other().on('end', callback); other().push(null); },
+  });
+  const one = make(() => two), two = make(() => one);
+  return [one, two];
+};
 module.exports = Object.assign(Stream, {
+  duplexPair,
   Stream, Readable, Writable, Duplex, Transform, PassThrough, finished, pipeline, addAbortSignal, promises,
   isReadable: (stream) => !!stream?.readable, isErrored: (stream) => !!(stream?.errored), isDisturbed: (stream) => !!stream?.readableDidRead,
   getDefaultHighWaterMark: (objects) => (objects ? defaultObjects : defaultBytes),

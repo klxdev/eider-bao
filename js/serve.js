@@ -4,12 +4,14 @@ let lastServer = 0;
 
 const fail = (id, error) => {
   printError(error);
+  leaving.delete(id);
+  if (departed.delete(id)) return;
   __bao_respond(id, 500, 'content-type\0text/plain\0', 'Internal Server Error');
 };
 // Requests that were answered with an upgrade, until their handler returns.
 const upgraded = new Set();
 // Ways to answer (core/serve.ei), times 1000.
-const STREAMED = 1000, WEBSOCKET = 2000, RAW = 3000, SENT_FILE = 4000;
+const STREAMED = 1000, WEBSOCKET = 2000, RAW = 3000, SENT_FILE = 4000, CUT = 5000;
 
 // Sends a body as it comes. One that is over before the program waits for anything is sent
 // whole, with its length.
@@ -30,7 +32,11 @@ const sendStream = async (id, status, headers, stream, headOnly) => {
   const begin = () => {
     if (begun) return;
     begun = true;
-    connections.set(line, () => cancel(new DOMException('the client has gone', 'AbortError'))); // told only of the end
+    connections.set(line, () => { // told only of the end
+      cancel(new DOMException('the client has gone', 'AbortError'));
+      leaving.get(id)?.();
+      leaving.delete(id);
+    });
     __bao_respond(id, status + STREAMED, headers);
     for (const part of parts.splice(0)) writePiece(line, PIECE.binary, part).catch(() => {});
   };
@@ -45,6 +51,7 @@ const sendStream = async (id, status, headers, stream, headOnly) => {
       }
     }
     clearImmediate(soon);
+    leaving.delete(id);
     if (begun) writePiece(line, PIECE.end).catch(() => {});
     else __bao_respond(id, status, headers, concat(parts));
   } catch (error) {
@@ -83,13 +90,19 @@ const sendFile = (id, response, file, request) => {
   __bao_respond(id, status + SENT_FILE, joinHeaders(headers), `${path}\0${from + start}\0${length}\0`);
 };
 const answer = (id, response, request, failed = fail) => {
-  if (upgraded.delete(id)) return;
+  if (upgraded.delete(id)) return void leaving.delete(id);
+  if (departed.delete(id)) { // nobody is there to get it
+    const body = response instanceof Response && !response.bodyUsed ? takeBody(response, true) : undefined;
+    if (body instanceof ReadableStream) body.cancel(new DOMException('the client has gone', 'AbortError')).catch(() => {});
+    return;
+  }
   try {
     if (!(response instanceof Response)) throw new TypeError('the handler did not answer a Response');
     const headers = headOf(response), body = takeBody(response, true);
     if (body instanceof ReadableStream) sendStream(id, response.status, headers, body, request.method === 'HEAD');
     else if (body instanceof BaoFile) sendFile(id, response, body, request);
     else __bao_respond(id, response.status, headers, body ?? undefined);
+    if (!(body instanceof ReadableStream)) leaving.delete(id);
   } catch (error) { failed(id, error); }
 };
 
@@ -208,7 +221,7 @@ class Server {
     const handlers = servers.get(this.#id)?.options.websocket;
     if (!handlers) throw new TypeError('upgrade: Bao.serve needs `websocket` handlers');
     const id = requestId(request);
-    if (id === undefined || request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !request.headers.has('sec-websocket-key')) return false;
+    if (id === undefined || departed.has(id) || request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !request.headers.has('sec-websocket-key')) return false;
     const extra = new Headers(headers), offered = request.headers.get('sec-websocket-protocol');
     const protocol = extra.get('sec-websocket-protocol') ?? offered?.split(',')[0].trim() ?? '';
     extra.delete('sec-websocket-protocol');
@@ -278,4 +291,4 @@ expose({
     },
   },
 });
-internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, trustText, refuseTls, STREAMED, RAW, removeSocket, stop: (id) => operation(STOP, id, '') };
+internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, trustText, refuseTls, pemText, systemAuthorities, extraAuthorities, setAuthorities: (text) => { authorities = text; }, getAuthorities: defaultAuthorities, STREAMED, RAW, CUT, removeSocket, stop: (id) => operation(STOP, id, '') };

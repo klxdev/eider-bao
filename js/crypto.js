@@ -88,7 +88,7 @@ const useKey = (key, algorithm, usage) => {
 // DER, as much as keys need: a tag, a length and a body.
 const der = (tag, ...parts) => {
   const body = concat(parts), n = body.length;
-  const size = n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255];
+  const size = n < 128 ? [n] : n < 256 ? [0x81, n] : n < 65536 ? [0x82, n >> 8, n & 255] : [0x83, n >> 16, (n >> 8) & 255, n & 255];
   return concat([Uint8Array.of(tag, ...size), body]);
 };
 const readDER = (bytes, ...tags) => {
@@ -173,17 +173,26 @@ const importers = {
     return { secret: (isWeierstrass(curve) ? readDER(outerOf(octets.body).body, 2, 4)[1] : outerOf(octets.body, 4)).body.slice() };
   }),
 };
+const bigOf = (bytes) => BigInt(`0x${bytes.toHex() || '0'}`);
 const pairFromJwk = (jwk, curve) => {
   const part = (name) => fromBase64url(jwk[name] ?? cryptoFail('DataError', `The JWK has no ${name}`));
+  // A coordinate, as long as the curve wants it
+  const coordinate = (name) => {
+    const bytes = unsigned(part(name)), { size } = CURVES[curve], out = new Uint8Array(size);
+    if (bytes.length > size) cryptoFail('DataError', `The JWK has a wrong ${name}`);
+    out.set(bytes, size - bytes.length);
+    return out;
+  };
   if (!curve) {
     if (jwk.kty !== 'RSA') cryptoFail('DataError', 'The JWK "kty" must be RSA');
     const data = { n: part('n'), e: part('e') };
     if (jwk.d !== undefined) data.pkcs1 = der(0x30, VERSION_0, integer(data.n), integer(data.e), ...['d', 'p', 'q', 'dp', 'dq', 'qi'].map((name) => integer(part(name))));
+    if (data.pkcs1 && bigOf(part('p')) * bigOf(part('q')) !== bigOf(data.n)) cryptoFail('DataError', 'The parts of the JWK do not belong together');
     return data;
   }
   const weierstrass = isWeierstrass(curve);
   if (jwk.kty !== (weierstrass ? 'EC' : 'OKP') || jwk.crv !== curve) cryptoFail('DataError', `The JWK is not a ${curve} key`);
-  const data = { point: weierstrass ? concat([Uint8Array.of(4), part('x'), part('y')]) : part('x') };
+  const data = { point: weierstrass ? concat([Uint8Array.of(4), coordinate('x'), coordinate('y')]) : part('x') };
   if (jwk.d !== undefined) data.secret = part('d');
   return data;
 };
@@ -477,5 +486,5 @@ const keys = {
     } catch { return null; }
   },
 };
-Object.assign(internal, { cryptoNow, cryptoLater, HASHES, keys, readDER });
+Object.assign(internal, { cryptoNow, cryptoLater, cryptoHead, frame, CRYPTO, HASHES, keys, readDER, der });
 expose({ crypto: new Crypto(), Crypto, CryptoKey, SubtleCrypto });

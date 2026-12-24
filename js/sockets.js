@@ -1,10 +1,19 @@
 // Connections (core/sockets.ei): what the event loop tells of them, and WebSocket on top.
-const WRITE = 16, CONNECT = 17, UNLISTEN = 19, MORE = 20;
+const WRITE = 16, CONNECT = 17, UNLISTEN = 19, MORE = 20, RESECURE = 24;
 const PIECE = { binary: '0', text: '1', close: '2', ping: '3', end: '4', kill: '5' };
-const TOLD = { text: 1, binary: 2, closed: 3, opened: 4, failed: 5, accepted: 6, ended: 7 };
+const TOLD = { text: 1, binary: 2, closed: 3, opened: 4, failed: 5, accepted: 6, ended: 7, left: 8 };
 
 const connections = new Map(); // by id: what is told of it, as (kind, bytes)
+// Requests without an answer whose client may leave, by id: what to do then. It answers true if it
+// needs no reminder; the others are in `departed` until the program answers.
+const leaving = new Map(), departed = new Set();
 __bao_on_event((id, kind, bytes) => {
+  if (kind === TOLD.left) {
+    const left = leaving.get(id);
+    leaving.delete(id);
+    if (!left?.()) departed.add(id);
+    return;
+  }
   const told = connections.get(id);
   if (kind === TOLD.closed || kind === TOLD.failed) connections.delete(id);
   told?.(kind, bytes);
@@ -198,4 +207,4 @@ const publishTo = (topics, topic, data, except) => {
   return sent ? bytes.length : 0;
 };
 expose({ CloseEvent, WebSocket });
-Object.assign(internal, { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, readClose, nextId: () => ++lastOperation });
+Object.assign(internal, { connections, leaving, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, readClose, nextId: () => ++lastOperation });

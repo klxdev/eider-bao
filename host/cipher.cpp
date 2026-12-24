@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 extern "C" {
@@ -38,6 +39,31 @@ rsa_st* RSA_public_key_from_bytes(const uint8_t*, size_t);
 rsa_st* RSA_private_key_from_bytes(const uint8_t*, size_t);
 int RSA_private_key_to_bytes(uint8_t**, size_t*, const rsa_st*);
 unsigned RSA_size(const rsa_st*);
+struct hmac_ctx_st;
+hmac_ctx_st* HMAC_CTX_new();
+void HMAC_CTX_free(hmac_ctx_st*);
+int HMAC_Init_ex(hmac_ctx_st*, const void* key, size_t, const env_md_st*, engine_st*);
+int HMAC_Update(hmac_ctx_st*, const uint8_t*, size_t);
+int HMAC_Final(hmac_ctx_st*, uint8_t*, unsigned*);
+int EVP_DigestInit_ex(evp_md_ctx_st*, const env_md_st*, engine_st*);
+int EVP_DigestUpdate(evp_md_ctx_st*, const void*, size_t);
+int EVP_DigestFinal_ex(evp_md_ctx_st*, uint8_t*, unsigned*);
+int EVP_DigestFinalXOF(evp_md_ctx_st*, uint8_t*, size_t);
+int EVP_MD_CTX_copy_ex(evp_md_ctx_st*, const evp_md_ctx_st*);
+uint32_t EVP_MD_flags(const env_md_st*);
+uint32_t EVP_CIPHER_mode(const evp_cipher_st*);
+unsigned EVP_CIPHER_block_size(const evp_cipher_st*);
+int EVP_CIPHER_nid(const evp_cipher_st*);
+int RSA_private_encrypt(size_t, const uint8_t* from, uint8_t* to, rsa_st*, int padding);
+int RSA_public_decrypt(size_t, const uint8_t* from, uint8_t* to, rsa_st*, int padding);
+struct bignum_ctx;
+bignum_ctx* BN_CTX_new();
+void BN_CTX_free(bignum_ctx*);
+int BN_mod_exp(bignum_st*, const bignum_st* base, const bignum_st* exponent, const bignum_st* modulus, bignum_ctx*);
+unsigned BN_num_bytes(const bignum_st*);
+int BN_is_zero(const bignum_st*);
+int BN_generate_prime_ex(bignum_st*, int bits, int safe, const bignum_st* add, const bignum_st* rem, void*);
+int BN_is_prime_ex(const bignum_st*, int checks, bignum_ctx*, void*);
 void OPENSSL_free(void*);
 void* OPENSSL_memdup(const void*, size_t);
 evp_pkey_st* EVP_PKEY_new();
@@ -281,6 +307,143 @@ static EcKey ecKey(int curve, const std::string* secret, const std::string* poin
     return key;
 }
 
+// ---- A hash, an HMAC or a cipher that gets its input piece by piece. JavaScript has its number,
+// and frees it when the object goes away (js/node/crypto.js).
+struct Stream {
+    const env_md_st* md = nullptr;
+    size_t length = 0; // of the hash, or of the tag
+    Owned<evp_md_ctx_st, EVP_MD_CTX_free> hash;
+    Owned<hmac_ctx_st, HMAC_CTX_free> mac;
+    Owned<evp_cipher_ctx_st, EVP_CIPHER_CTX_free> cipher;
+    bool encrypts = false, sealed = false;
+};
+static thread_local std::unordered_map<int, Stream> streams;
+static thread_local int lastStream = 0;
+
+static bool startCipher(Stream& s, const std::string& name, const std::string& key, const std::string& iv)
+{
+    const evp_cipher_st* kind = EVP_get_cipherbyname(name.c_str());
+    if (!kind)
+        return false;
+    s.cipher.reset(EVP_CIPHER_CTX_new());
+    auto* c = s.cipher.get();
+    s.sealed = s.length > 0;
+    if (!EVP_CipherInit_ex(c, kind, nullptr, nullptr, nullptr, s.encrypts))
+        return false;
+    if (EVP_CIPHER_key_length(kind) != key.size() || (s.sealed ? iv.empty() || !EVP_CIPHER_CTX_ctrl(c, 0x9, static_cast<int>(iv.size()), nullptr) : EVP_CIPHER_iv_length(kind) != iv.size()))
+        return false;
+    return EVP_CipherInit_ex(c, nullptr, nullptr, data(key), data(iv), s.encrypts);
+}
+
+static bool streamCall(const std::string& op, const std::string& name, int first, int second, const std::vector<std::string>& a, std::string& out)
+{
+    if (op == "@s-hash" || op == "@s-mac" || op == "@s-cipher") {
+        Stream s;
+        s.md = EVP_get_digestbyname(name.c_str());
+        if (op == "@s-cipher") {
+            s.encrypts = first;
+            s.length = static_cast<size_t>(second);
+            if (!startCipher(s, name, a[0], a[1]))
+                return false;
+        } else if (!s.md)
+            return false;
+        else if (op == "@s-mac") {
+            s.length = EVP_MD_size(s.md);
+            s.mac.reset(HMAC_CTX_new());
+            if (!HMAC_Init_ex(s.mac.get(), a[0].data(), a[0].size(), s.md, nullptr))
+                return false;
+        } else {
+            s.length = first < 0 ? EVP_MD_size(s.md) : static_cast<size_t>(first);
+            if (s.length != EVP_MD_size(s.md) && !(EVP_MD_flags(s.md) & 4)) // EVP_MD_FLAG_XOF
+                return false;
+            s.hash.reset(EVP_MD_CTX_new());
+            if (!EVP_DigestInit_ex(s.hash.get(), s.md, nullptr))
+                return false;
+        }
+        streams[++lastStream] = std::move(s);
+        out = std::to_string(lastStream);
+        return true;
+    }
+    auto at = streams.find(atoi(name.c_str()));
+    if (at == streams.end())
+        return false;
+    Stream& s = at->second;
+    const std::string& in = a[0];
+    if (op == "@s-free") {
+        streams.erase(at);
+        return true;
+    }
+    if (op == "@s-copy") {
+        Stream other;
+        other.md = s.md;
+        other.length = s.length;
+        other.hash.reset(EVP_MD_CTX_new());
+        if (!s.hash || !EVP_MD_CTX_copy_ex(other.hash.get(), s.hash.get()))
+            return false;
+        streams[++lastStream] = std::move(other); // `s` is not valid from here on
+        out = std::to_string(lastStream);
+        return true;
+    }
+    if (op == "@s-add") {
+        if (s.hash)
+            return EVP_DigestUpdate(s.hash.get(), in.data(), in.size());
+        if (s.mac)
+            return HMAC_Update(s.mac.get(), data(in), in.size());
+        if (in.size() > INT32_MAX - 64)
+            return false;
+        out.resize(in.size() + 32);
+        int n = 0;
+        if (!EVP_CipherUpdate(s.cipher.get(), data(out), &n, data(in), static_cast<int>(in.size())))
+            return false;
+        out.resize(static_cast<size_t>(n));
+        return true;
+    }
+    if (op == "@s-end") {
+        unsigned n = 0;
+        out.resize(s.cipher ? 32 : std::max<size_t>(s.length, 64));
+        if (s.hash) {
+            bool ok = EVP_MD_flags(s.md) & 4 ? EVP_DigestFinalXOF(s.hash.get(), data(out), s.length) : EVP_DigestFinal_ex(s.hash.get(), data(out), &n);
+            out.resize(s.length);
+            return ok;
+        }
+        if (s.mac) {
+            bool ok = HMAC_Final(s.mac.get(), data(out), &n);
+            out.resize(n);
+            return ok;
+        }
+        int last = 0;
+        if (!EVP_CipherFinal_ex(s.cipher.get(), data(out), &last))
+            return false;
+        out.resize(static_cast<size_t>(last));
+        if (s.sealed && s.encrypts) { // the tag comes after what is left
+            out.resize(static_cast<size_t>(last) + 16);
+            if (!EVP_CIPHER_CTX_ctrl(s.cipher.get(), 0x10, static_cast<int>(s.length), out.data() + last))
+                return false;
+            out.resize(static_cast<size_t>(last) + s.length);
+        }
+        return true;
+    }
+    if (!s.cipher)
+        return false;
+    if (op == "@s-extra") {
+        int n = 0;
+        return s.sealed && in.size() <= INT32_MAX && EVP_CipherUpdate(s.cipher.get(), nullptr, &n, data(in), static_cast<int>(in.size()));
+    }
+    if (op == "@s-tag")
+        return s.sealed && !s.encrypts && EVP_CIPHER_CTX_ctrl(s.cipher.get(), 0x11, static_cast<int>(in.size()), const_cast<char*>(in.data()));
+    if (op == "@s-padding")
+        return EVP_CIPHER_CTX_set_padding(s.cipher.get(), first);
+    return false;
+}
+
+using Number = Owned<bignum_st, BN_free>;
+static Number numberOf(const std::string& bytes) { return Number(BN_bin2bn(data(bytes), bytes.size(), nullptr)); }
+static bool answerNumber(const bignum_st* n, std::string& out)
+{
+    out.resize(BN_num_bytes(n));
+    return BN_bn2bin_padded(data(out), out.size(), n);
+}
+
 // -1: it failed; else `out` has the answer.
 int64_t cipherCall(const std::string& head, const std::string& body, std::string& out)
 {
@@ -304,6 +467,42 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
     ERR_clear_error();
     auto verdict = [&](bool ok) { return ok ? 0 : -1; };
 
+    if (op.starts_with("@s-"))
+        return verdict(streamCall(op, name, number(2), number(3), a, out));
+    if (op == "@cipher-info") { // the lengths of the key, the IV and a block, the mode and the number
+        const evp_cipher_st* kind = EVP_get_cipherbyname(name.c_str());
+        if (!kind)
+            return -1;
+        out = std::to_string(EVP_CIPHER_key_length(kind)) + " " + std::to_string(EVP_CIPHER_iv_length(kind)) + " " + std::to_string(EVP_CIPHER_block_size(kind)) + " " + std::to_string(EVP_CIPHER_mode(kind)) + " " + std::to_string(EVP_CIPHER_nid(kind));
+        return 0;
+    }
+    if (op == "@power") { // of a[0], with the exponent a[1], modulo a[2]
+        Owned<bignum_ctx, BN_CTX_free> context(BN_CTX_new());
+        Number base = numberOf(a[0]), exponent = numberOf(a[1]), modulus = numberOf(a[2]), result(BN_new());
+        return verdict(!BN_is_zero(modulus.get()) && BN_mod_exp(result.get(), base.get(), exponent.get(), modulus.get(), context.get()) && answerNumber(result.get(), out));
+    }
+    if (op == "@prime") { // bits, 1 for a safe one; what it is modulo a[0]: a[1]
+        Number result(BN_new()), add = numberOf(a[0]), rest = numberOf(a[1]);
+        return verdict(BN_generate_prime_ex(result.get(), number(2), number(3), a[0].empty() ? nullptr : add.get(), a[1].empty() ? nullptr : rest.get(), nullptr) && answerNumber(result.get(), out));
+    }
+    if (op == "@is-prime") {
+        Owned<bignum_ctx, BN_CTX_free> context(BN_CTX_new());
+        int answer = BN_is_prime_ex(numberOf(a[0]).get(), number(2), context.get(), nullptr);
+        out.assign(1, static_cast<char>(answer == 1));
+        return verdict(answer >= 0);
+    }
+    if (op == "@rsa-private" || op == "@rsa-public") { // RSA the other way around, as old signatures are made
+        bool secret = op == "@rsa-private";
+        Owned<rsa_st, RSA_free> rsa(secret ? RSA_private_key_from_bytes(data(a[0]), a[0].size()) : RSA_public_key_from_bytes(data(a[0]), a[0].size()));
+        if (!rsa)
+            return -1;
+        out.resize(RSA_size(rsa.get()));
+        int n = (secret ? RSA_private_encrypt : RSA_public_decrypt)(a[1].size(), data(a[1]), data(out), rsa.get(), number(2));
+        if (n < 0)
+            return -1;
+        out.resize(static_cast<size_t>(n));
+        return 0;
+    }
     if (op == "@cipher")
         return verdict(cipher(name, number(2), number(3), a[0], a[1], a[2], out));
     if (op == "@counter")

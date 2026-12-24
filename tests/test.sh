@@ -92,6 +92,7 @@ check "requests, answers and the transpiler" "$(cat "$root/tests/serve/request.o
 
 check "WebSockets, streams, TLS and Unix sockets" "$(cat "$root/tests/serve/sockets.out")" "$(timeout 30 "$bao" "$root/tests/serve/sockets.mjs" 2>/dev/null)"
 check "Bao.file, Bao.write, Bao.spawn, routes and SIGTERM" "$(cat "$root/tests/serve/bao.out")" "$(timeout 30 "$bao" "$root/tests/serve/bao.mjs" 2>&1)"
+check "clients that leave before the answer" "$(cat "$root/tests/serve/departed.out")" "$(timeout 30 "$bao" "$root/tests/serve/departed.ts" 2>&1)"
 check "Worker, and servers in threads" "$(cat "$root/tests/serve/worker.out")" "$(timeout 60 "$bao" "$root/tests/serve/worker.mjs" 2>&1)"
 
 out=$(timeout 10 "$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?

@@ -83,3 +83,16 @@ const checks = (() => {
   };
 })();
 internal.check = checks;
+// The class, which older programs call without `new`. A class cannot set up an object that
+// another constructor made, so `Class.call(this)` is still an error.
+const callableClass = (Class) => {
+  const both = new Proxy(Class, {
+    apply(target, self, args) {
+      if (self instanceof target) throw new TypeError(`Class constructor ${target.name} cannot be invoked without 'new': extend it with \`class\``);
+      return new target(...args);
+    },
+  });
+  Object.defineProperty(Class.prototype, 'constructor', { value: both, writable: true, configurable: true });
+  return both;
+};
+internal.callable = callableClass;

@@ -3,7 +3,7 @@
 const EventEmitter = require('events');
 const net = require('net');
 const { Readable, Writable } = require('stream');
-const { http: host, connections, writePiece, dropConnection, PIECE, netBind, netNormalize, splitAddress, callable, socketPath } = globalThis.__bao_internal;
+const { http: host, connections, leaving, writePiece, dropConnection, PIECE, netBind, netNormalize, splitAddress, callable, socketPath } = globalThis.__bao_internal;
 
 const METHODS = ['ACL', 'BIND', 'CHECKOUT', 'CONNECT', 'COPY', 'DELETE', 'GET', 'HEAD', 'LINK', 'LOCK', 'M-SEARCH', 'MERGE', 'MKACTIVITY', 'MKCALENDAR', 'MKCOL', 'MOVE', 'NOTIFY', 'OPTIONS', 'PATCH', 'POST', 'PROPFIND', 'PROPPATCH', 'PURGE', 'PUT', 'QUERY', 'REBIND', 'REPORT', 'SEARCH', 'SOURCE', 'SUBSCRIBE', 'TRACE', 'UNBIND', 'UNLINK', 'UNLOCK', 'UNSUBSCRIBE'];
 const STATUS_CODES = {
@@ -223,10 +223,9 @@ inherit(ServerResponse, OutgoingMessage, {
   _destroy(error, callback) {
     if (this._line !== undefined && !this.writableFinished) dropConnection(this._line);
     else if (!this._begun && this._id !== undefined) {
-      // The client learns that there is no answer.
+      // The client gets no answer.
       this._begun = true;
-      __bao_respond(this._id, 200 + host.STREAMED, '');
-      dropConnection(-this._id);
+      __bao_respond(this._id, 500 + host.CUT, '');
     }
     callback(error);
   },
@@ -267,7 +266,7 @@ class RequestSocket extends EventEmitter {
 }
 
 class Server extends EventEmitter {
-  #id = 0; #address = null; #options;
+  #pending = new Set(); #id = 0; #address = null; #options;
   constructor(options, listener) {
     super();
     if (typeof options === 'function') [options, listener] = [{}, options];
@@ -307,8 +306,12 @@ class Server extends EventEmitter {
     request.complete = true;
     if (body) request.push(Buffer.from(body.buffer, body.byteOffset, body.byteLength));
     request.push(null);
+    this.#pending.add(response);
+    leaving.set(id, () => { response._begun = true; response.destroy(); return true; });
     response.on('close', () => {
-      socket.destroyed = true;
+      this.#pending.delete(response);
+      leaving.delete(id);
+      socket.destroyed = !response.writableFinished;
       if (!request.destroyed) request.destroy();
       socket.emit('close', false);
     });
@@ -344,7 +347,8 @@ class Server extends EventEmitter {
     host.stop(id).then(() => { host.servers.delete(id); this.emit('close'); });
     return this;
   }
-  closeAllConnections() {}
+  // Connections without a request end by themselves when the server is closed.
+  closeAllConnections() { for (const response of this.#pending) response.destroy(); }
   closeIdleConnections() {}
   get listening() { return this.#id !== 0; }
   address() { return this.#id ? this.#address : null; }

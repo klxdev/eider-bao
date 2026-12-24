@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -32,7 +33,7 @@ enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
-    ChDir = 50, CopyTree, CopyOver,
+    ChDir = 50, CopyTree, CopyOver, SocketPair,
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -280,6 +281,13 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
             return kept;
     case ChDir:
         return result(chdir(path.c_str()));
+    case SocketPair: { // two numbers
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair))
+            return -errno;
+        answer = std::to_string(pair[0]) + " " + std::to_string(pair[1]);
+        return 0;
+    }
     case CopyOver: // data: 1 if the new file must not be there yet, and its path
         return -copyOver(path.c_str(), data.c_str() + 1, data[0] == '1');
     case CopyTree: // data: 1 for a project, and the new directory

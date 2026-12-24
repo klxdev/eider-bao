@@ -1,0 +1,112 @@
+md5 true WIJHTyNDTvR/7e3eGbXp6Q== 5237748e171b92981ece423b115de056 900150983cd24fb0d6963f7d28e17f72
+sha1 true M2f00jiOrtHBV38Dxwzvo02FZKE= 968e8a988714eae58a4040295c9bbb3f92b7b133 a9993e364706816aba3e25717850c26c9cd0d89d
+sha224 true YkcfB9gvYI65GuAiQ5ti9ugCrSRrTTrRbHbzUw== 92ffc99f1a2e5efa069365c5d89675c87d379cd1efe22b506dc5b00e 23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7
+sha256 true eOhiyc8C95pUFIYc74nxpzKPCNzBhiLTejhEFZRdqMk= c29bbad828169b117a51d132d52642e27ec68ebfbce98456b7add7ddc4fb4c8a ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+sha384 true a6MIk4piyHTPg3Ugip52xCLzNK9Gu/qLeu2OGNpf3n9m3TWXm5MWuQI5POwdsCKD 78eebc5eb32117b2cf6679c886e4228cdf240d9f2c8639b7b85fef7616c0e2e503d166e1432acd3228e8b7abc6ccfeb6 cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+sha512 true yoBCOeubi5LziHQp8abJYvV8kSPQSlIorKiv0m53OcYxDpy1r6znc3p4S+J6YVADllL28oBoxP/6KB66LsiVzQ== 6ce29b23016d89fbcd0a8576373fac5f086984d48efbae72f9249f4e8cfe6f8d47ebceb6da2d40feccc1caac6cd0476bebfbf391341abeed92a8a07d917b7cee ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+sha512-256 true vX12MuUvKCt5dg8lBjuNZN5GCs3VzIdw3uy1XE75Fh8= c072a8a53e56a19695728ef07c2439fb997e1adca94e2b12eb3207c774998238 53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23
+ripemd160 true zEm99qUgFoHsLnQdERwiZZ6QNxk= bfc01e4d498a5639dbff89610959006f6b3225f7 8eb208f7e05d987a9b044a8e98c6b087f15a0bfc
+sha3-224 true 09XVlqdxnrjdIG3sVkSSkmKuGs0K1cJ7PQETbA== a797a7a49b7917f339745dfd98c60a6685bfa9e805c0ea7499447820 e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf
+e472c5e394f30ff8d5d33803f9593e63e2f3862d48a41ef841e4d6486af49972640f153ccbf2e60c c851121abe
+aes-128-cbc true 6192ab84c2132639 "cbc"
+aes-192-ctr true 08ac0720771b5f79 "ctr"
+aes-256-ecb true 8eec426cbc82a2a4 "ecb"
+aes-256-gcm true 3c6b82ab2b13bef8 "gcm"
+aes-128-ofb true 1bcebe2607407e16 "ofb"
+aes-256-cfb true d8ffb952e2e145b2 "cfb"
+des-ede3-cbc true 599ec69230f124d2 "cbc"
+chacha20-poly1305 true 5d4a7e34ea38bb48 "stream"
+no tag Error undefined Unsupported state or unable to authenticate data
+wrong tag Error undefined Unsupported state or unable to authenticate data
+short tag TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 3
+too late Error undefined Trying to add data in unsupported state
+pkcs8 aes-256-cbc -----BEGIN ENCRYPTED PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs8 aes-128-cbc -----BEGIN ENCRYPTED PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs8 des-ede3-cbc -----BEGIN ENCRYPTED PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+sec1 aes-256-cbc -----BEGIN EC PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+sec1 aes-128-cbc -----BEGIN EC PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+sec1 des-ede3-cbc -----BEGIN EC PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs1 aes-256-cbc -----BEGIN RSA PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs1 aes-128-cbc -----BEGIN RSA PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs1 des-ede3-cbc -----BEGIN RSA PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs8 aes-256-cbc -----BEGIN ENCRYPTED PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs8 aes-128-cbc -----BEGIN ENCRYPTED PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+pkcs8 des-ede3-cbc -----BEGIN ENCRYPTED PRIVATE KEY----- true
+ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED
+refused
+true true
+locked true
+locked-old true
+signed 925608a64b868d1ccf3b
+prime256v1 true 65 33
+secp384r1 true 97 49
+secp521r1 true 133 67
+secp256k1 true 65 33
+048ffb7a2eaeaaf7931c1fb21192b737b39290fec6f055df4a35fd5e55c87a94ce656ced1ba84ae54ea9a3fb92122f3863c2448bd0719824d8d527615ce2a46d99 038ffb7a2eaeaaf7931c1fb21192b737b39290fec6f055df4a35fd5e55c87a94ce
+not on the curve Error ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY Public key is not valid for specified curve
+modp1 b52ba6a3026520a6c49d37e4587601801bee500123b3259b6bf03e7cecc3e63d
+modp2 3f35a3f5f6c4376a744acad409bb22f8d897f949d2311d885adaa890981b67a0
+modp5 64fcc83ec403930bf18393dbc883ccaa1fbb08ac876f77f7aa99748ca945019b
+modp14 d66436f79bbd6b2e38c0ffbd079be904d2641415e2e67140e09448be9a60890e
+modp15 48cf8b092fbce4359d9871abf74f98e25b6163379eaa15cd9087e800c6d1c55c
+modp16 4ee95187682bcb230ad26a95205f6920e84708f6251b3894329b09ec23919e33
+modp17 d1bfe6d0925ce7e4da262b62861514a7755e35831e429f343e7b864848657efd
+modp18 39ab4feab950a3128fb71accb9fc3965d857012e081998a85996e3ea8b3c3bcf
+true 0
+too small RangeError ERR_CRYPTO_INVALID_KEYLEN Supplied key is too small
+true false true 11n
+[
+  '30b3c7b92035f55dbb465e20cb618d474408fb1e40a0b92103a92379b7711dd9',
+  'e15dae532b962b4eb52e2c13d1659c034fb5fa3bc6e0a19e5b8c6b4b39552d98'
+] true
+CN=localhost DNS:localhost, IP Address:127.0.0.1 localhost undefined 127.0.0.1 true true 1F:73:68:69:0D:37:54:D6:A9:13:AA:D6:67:63:29:09:DE:BB:67:07:DB:DF:20:C0:C1:66:06:6F:95:83:14:4C Nov 30 01:33:49 2126 GMT
+hash Error undefined Digest method not supported
+hash2 TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received undefined
+update TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+hmac TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received null
+hmac2 TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest: nothing
+bytes RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received -1
+int RangeError ERR_OUT_OF_RANGE The value of "max" is out of range. It must be greater than the value of "min" (5). Received 2
+pbkdf2 RangeError ERR_OUT_OF_RANGE The value of "iterations" is out of range. It must be >= 1 && <= 2147483647. Received 0
+scrypt RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS Invalid scrypt params
+scrypt2 RangeError ERR_CRYPTO_INVALID_SCRYPT_PARAMS Invalid scrypt params: error:030000AC:digital envelope routines::memory limit exceeded
+cipher Error ERR_CRYPTO_UNKNOWN_CIPHER Unknown cipher
+key RangeError ERR_CRYPTO_INVALID_KEYLEN Invalid key length
+iv TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector
+curve TypeError ERR_CRYPTO_INVALID_CURVE Invalid EC curve name
+group Error ERR_CRYPTO_UNKNOWN_DH_GROUP Unknown DH group
+equal RangeError ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH Input buffers must have the same byte length
+secret TypeError ERR_INVALID_ARG_TYPE The "key" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (5)
+sign TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest
+pair TypeError ERR_INVALID_ARG_VALUE The argument 'type' must be a supported key type. Received 'nothing'
+pair2 TypeError ERR_CRYPTO_INVALID_CURVE Invalid EC curve name
+callback TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+own halves private
+wrong JWK TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key
+wrong JWK TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key
+wrong JWK TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key
+wrong JWK TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key
+wrong JWK TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key
+<Buffer 83 08 65 18 04 fa cb 7b 9a f8 ff c5 3a 33 a2 2d 6a 1c 8a c2>

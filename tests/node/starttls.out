@@ -1,0 +1,17 @@
+220 ready
+220 go ahead after STARTTLS
+true true TLSv1.3 true
+secret word
+all back true true
+refused refused refused
+connected false true connected false true connected true false
+heard it
+first two: a.test two | first false: a.test false
+second one: a.test one | first false: a.b.test false | first false: localhost false
+second false: localhost false
+no certificate for it
+second false: chosen failed
+an error
+an error
+not connected
+[ 'connected', true, true ] [ 'not mine', true ] [ 'not trusted', false ] [ 'ERR_TLS_CERT_ALTNAME_INVALID', false ]
