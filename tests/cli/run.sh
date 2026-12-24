@@ -27,6 +27,19 @@ check "a package's command in a script" "tool from-script" "$("$bao" run use-too
 check "without Node" "tool x" "$(HOME=$tmp PATH=$(dirname "$(command -v env)") "$bao" ./bin/tool.js x)"
 check "no such script" "error: there is no script, command or file nope 1" "$("$bao" run nope 2>&1) $("$bao" run nope 2> /dev/null; echo $?)"
 
+# .env files: what is set stays, .env.local goes before .env, and tests do not read it
+mkdir -p "$tmp/env" && pushd "$tmp/env" > /dev/null || exit 1
+printf '# comment\nA=1\nB="$A-${NONE:-x}"\nC='"'"'$A'"'"'\nD="two\nlines"\n' > .env; echo 'A=local' > .env.local; echo 'A=staging' > .env.staging; echo 'A=other' > other.env
+echo 'const { A, B, C, D } = process.env; console.log(JSON.stringify([A, B, C, D]));' > env.ts
+check ".env" '["local","local-x","$A","two\nlines"]' "$("$bao" env.ts)"
+check ".env: what is set" '["set","set-x","$A","two\nlines"]' "$(A=set "$bao" env.ts)"
+check ".env by NODE_ENV" '["local","local-x","$A","two\nlines"]' "$(NODE_ENV=staging "$bao" env.ts)"
+check ".env in tests" '"1"' "$(NODE_ENV=test "$bao" -p 'JSON.stringify(process.env.A)')"
+check "--env-file" '["other",null,null,null]' "$("$bao" --env-file other.env env.ts)"
+check "--no-env-file" '[null,null,null,null]' "$("$bao" --no-env-file env.ts)"
+check "--env-file that is missing" 1 "$("$bao" --env-file=none.env env.ts > /dev/null 2>&1; echo $?)"
+popd > /dev/null
+
 # --watch: each step waits for the output of the one before.
 echo 'export const step: number = 1;' > step.ts
 echo 'import { step } from "./step"; console.log(`step ${step}`); setInterval(() => {}, 1000);' > watched.ts

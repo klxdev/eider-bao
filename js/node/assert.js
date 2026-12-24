@@ -1,6 +1,6 @@
 // node:assert
 const { inspect } = require('util');
-const isDeepEqual = globalThis.__bao_internal.isDeepEqual;
+const { isDeepEqual, isPartialDeepEqual, check } = globalThis.__bao_internal;
 class AssertionError extends Error {
   constructor({ message, actual, expected, operator } = {}) {
     super(message === undefined ? `${inspect(actual)} ${operator} ${inspect(expected)}` : String(message));
@@ -64,6 +64,7 @@ const functions = {
   strictEqual: compare('strictEqual', Object.is), notStrictEqual: compare('notStrictEqual', (a, b) => !Object.is(a, b)),
   deepEqual: compare('deepEqual', (a, b) => isDeepEqual(a, b, true)), notDeepEqual: compare('notDeepEqual', (a, b) => !isDeepEqual(a, b, true)),
   deepStrictEqual: compare('deepStrictEqual', (a, b) => isDeepEqual(a, b)), notDeepStrictEqual: compare('notDeepStrictEqual', (a, b) => !isDeepEqual(a, b)),
+  partialDeepStrictEqual: compare('partialDeepStrictEqual', (a, b) => isPartialDeepEqual(a, b)),
   match: compare('match', (text, pattern) => typeof text === 'string' && pattern.test(text)), doesNotMatch: compare('doesNotMatch', (text, pattern) => typeof text !== 'string' || !pattern.test(text)),
   throws, rejects,
   doesNotThrow(run, expected, message) { try { return run(); } catch (error) { throw unwanted(error, split(expected, message)[1], 'doesNotThrow'); } },
@@ -72,4 +73,14 @@ const functions = {
 };
 const strict = Object.assign((...args) => ok(...args), functions, { equal: functions.strictEqual, notEqual: functions.notStrictEqual, deepEqual: functions.deepStrictEqual, notDeepEqual: functions.notDeepStrictEqual, AssertionError });
 strict.strict = strict;
-module.exports = Object.assign((...args) => ok(...args), functions, { AssertionError, strict });
+// The same functions with other settings.
+class Assert {
+  constructor(options = {}) {
+    check.object(options, 'options');
+    if (options.diff !== undefined) check.oneOf(options.diff, 'options.diff', ['simple', 'full']);
+    const { ok: truthy, ...rest } = options.strict === false ? functions : strict;
+    Object.assign(this, { AssertionError, ok: truthy }, rest);
+    delete this.strict;
+  }
+}
+module.exports = Object.assign((...args) => ok(...args), functions, { AssertionError, Assert: globalThis.__bao_internal.callable(Assert), strict });

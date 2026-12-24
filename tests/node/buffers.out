@@ -1,0 +1,53 @@
+10,26,26,26,10,0,32,false,8,18
+4,4,6,2
+RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 255. Received 256
+RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 2147483648
+RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received -1n
+RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and < 2 ** 48. Received 281_474_976_710_656
+RangeError ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds
+RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 2. Received 3
+RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received type string ('1')
+RangeError ERR_OUT_OF_RANGE The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 7
+<fffe563412fffffffffffb0000c03f00>
+-2,1193046,-5,1.5
+<0403020108070605>
+<0807060504030201>
+RangeError ERR_INVALID_BUFFER_SIZE Buffer size must be a multiple of 16-bits
+55357
+<61>
+<ab>
+TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received null
+<6162616261>
+TypeError ERR_INVALID_ARG_VALUE The argument 'value' is invalid. Received 'zz'
+<c8a2c8a2c8a2c8>
+TypeError ERR_INVALID_ARG_TYPE The "list[1]" argument must be an instance of Buffer or Uint8Array. Received type string ('c')
+<616263>
+0
+RangeError ERR_OUT_OF_RANGE The value of "sourceStart" is out of range. It must be >= 0 && <= 3. Received 4
+<0200>
+2
+<6869>
+<Buffer 68 69, more: 1> <Buffer >
+el
+true
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+true,true,false,true,false
+[Object: null prototype] {
+  A: '1',
+  B: 'x\ny',
+  C: 'a#b',
+  D: 'two\nlines',
+  E: ''
+} true false
+g
+  3 items { a: 1 }
+e
+1 0 [ 1 ]
+┌─────────┬───┐
+│ (index) │ a │
+├─────────┼───┤
+│ 0       │ 1 │
+└─────────┴───┘
+ true true false

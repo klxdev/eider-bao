@@ -32,7 +32,7 @@ class Interface extends EventEmitter {
     // A \r\n can come in two pieces.
     if (this.#last === '\r' && text[0] === '\n') text = text.slice(1);
     if (text) this.#last = text.at(-1);
-    const lines = (this.#text + text).split(/\r\n|\n|\r/);
+    const lines = (this.#text + text).split(/\r\n|[\n\r\u2028\u2029]/);
     this.#text = lines.pop();
     for (const line of lines) { if (this.closed) return; this.#give(line); }
   }

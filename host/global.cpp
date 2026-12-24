@@ -1238,6 +1238,10 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
         return JSValue::encode(jsString(vm, fromUTF8(getcwd(path, sizeof path) ? path : "/")));
     if (name == "eval"_s) // what the program is called that has no file
         return JSValue::encode(state().evalPath.empty() ? jsUndefined() : JSValue(jsString(vm, fromUTF8(state().evalPath))));
+    if (name == "env"_s)
+        return JSValue::encode(jsString(vm, fromUTF8(state().envFiles)));
+    if (name == "test"_s)
+        return JSValue::encode(jsBoolean(!state().testFile.empty()));
     if (name == "pid"_s)
         return JSValue::encode(jsNumber(getpid()));
     if (name.startsWith("tty"_s))

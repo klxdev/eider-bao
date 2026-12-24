@@ -61,6 +61,7 @@ test-buffer-zero-fill.js
 test-child-process-advanced-serialization-largebuffer.js
 test-child-process-advanced-serialization-splitted-length-field.js
 test-child-process-can-write-to-stdout.js
+test-child-process-cwd.js
 test-child-process-default-env.js
 test-child-process-default-options.js
 test-child-process-destroy.js
@@ -71,6 +72,7 @@ test-child-process-env-reassigned.js
 test-child-process-exec-cwd.js
 test-child-process-exec-env.js
 test-child-process-exec-error.js
+test-child-process-exec-std-encoding.js
 test-child-process-exit-code.js
 test-child-process-flush-stdio.js
 test-child-process-fork-abort-signal.js
@@ -167,9 +169,17 @@ test-cluster-worker-kill.js
 test-cluster-worker-no-exit.js
 test-cluster-worker-wait-server-close.js
 test-console-assign-undefined.js
+test-console-async-write-error.js
 test-console-clear.js
+test-console-count.js
+test-console-group.js
+test-console-instance.js
+test-console-log-stdio-broken-dest.js
+test-console-log-throw-primitive.js
 test-console-not-call-toString.js
 test-console-self-assign.js
+test-console-sync-write-error.js
+test-console-with-frozen-intrinsics.js
 test-crypto-classes.js
 test-crypto-dh-constructor.js
 test-crypto-dh-generate-keys.js
@@ -447,6 +457,7 @@ test-fs-unlink-type-check.js
 test-fs-utimes-y2K38.js
 test-fs-watch-close-when-destroyed.js
 test-fs-watch-file-enoent-after-deletion.js
+test-fs-watch-ignore-recursive-glob-subdirectories.js
 test-fs-watch-recursive-add-file-to-existing-subfolder.js
 test-fs-watch-recursive-add-file-to-new-folder.js
 test-fs-watch-recursive-add-file-with-url.js
@@ -461,6 +472,7 @@ test-fs-watch-recursive-update-file.js
 test-fs-watch-recursive-watch-file.js
 test-fs-watch-ref-unref.js
 test-fs-watch.js
+test-fs-whatwg-url.js
 test-fs-write-file-buffer.js
 test-fs-write-file-sync.js
 test-fs-write-file-typedarrays.js
@@ -729,6 +741,7 @@ test-os-homedir-no-envvar.js
 test-path-basename.js
 test-path-dirname.js
 test-path-extname.js
+test-path-glob.js
 test-path-isabsolute.js
 test-path-makelong.js
 test-path-normalize.js
@@ -774,6 +787,7 @@ test-querystring-escape-two-byte.js
 test-querystring-multichar-separator.js
 test-readline-carriage-return-between-chunks.js
 test-readline-interface-recursive-writes.js
+test-readline-line-separators.js
 test-require-empty-main.js
 test-require-exceptions.js
 test-require-extensions-main.js
@@ -913,6 +927,7 @@ test-timers-clearImmediate-als.js
 test-timers-clearImmediate.js
 test-timers-immediate.js
 test-timers-invalid-clear.js
+test-timers-non-integer-delay.js
 test-timers-not-emit-duration-zero.js
 test-timers-process-tampering.js
 test-timers-promises.js
@@ -921,6 +936,7 @@ test-timers-same-timeout-wrong-list-deleted.js
 test-timers-setimmediate-infinite-loop.js
 test-timers-socket-timeout-removes-other-socket-unref-timer.js
 test-timers-this.js
+test-timers-throw-when-cb-not-function.js
 test-timers-timeout-with-non-integer.js
 test-timers-to-primitive.js
 test-timers-uncaught-exception.js
@@ -977,10 +993,15 @@ test-tls-use-after-free-regression.js
 test-tls-zero-clear-in.js
 test-tty-stdin-end.js
 test-url-domain-ascii-unicode.js
+test-url-fileurltopath.js
+test-url-format-invalid-input.js
 test-url-format-whatwg.js
 test-url-format.js
 test-url-parse-format.js
+test-util-convert-signal-to-exit-code.mjs
 test-util-getcallsites-preparestacktrace.js
+test-util-isPartialDeepStrictEqual.js
+test-util-parse-env.js
 test-util-text-decoder.js
 test-util-types-exists.js
 test-v8-deserialize-buffer.js

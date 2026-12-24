@@ -433,5 +433,5 @@ const writeNumber = (bytes, value, at, size, little) => {
     }
   }
 }
-Object.assign(internal, { Buffer, asBuffer, fromText });
+Object.assign(internal, { Buffer, asBuffer, fromText, toText });
 expose({ Buffer });

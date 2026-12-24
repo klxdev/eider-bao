@@ -89,6 +89,7 @@ struct State {
     std::unordered_map<std::string, std::string> commonjs; // JavaScript read but not run yet, by path
     std::string evalPath, evalSource;      // for `bao -e`: a file that is not there, and its text
     std::unordered_set<std::string> mocked; // modules that a test replaced, by path
+    std::string envFiles = "-";            // `.env` files to read: "" the usual ones, "-" none, else paths, each with a NUL
     std::string testFile;                  // what `bao test` runs in this process
     bool coverage = false;                 // whether what runs is counted (bao test --coverage)
     std::vector<std::pair<std::string, JSC::SourceCode>> covered; // the modules that count

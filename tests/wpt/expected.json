@@ -1983,7 +1983,6 @@
  "console/idlharness.any.js": [
   "console namespace: operation assert(optional boolean, any...)",
   "console namespace: operation dir(optional any, optional object?)",
-  "console namespace: operation dirxml(any...)",
   "console namespace: operation table(optional any, optional sequence<DOMString>)"
  ],
  "encoding/idlharness.any.js": [

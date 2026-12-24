@@ -61,7 +61,7 @@ error "never settles" "await new Promise(() => {});" "nothing will settle"
 error "never settles, after a timer" "setTimeout(() => {}, 5); await new Promise(() => {});" "nothing will settle"
 error "rejects after a wait" "setInterval(() => {}, 1); await new Promise((_, no) => setTimeout(() => no(new Error('late')), 5));" "error: Error: late"
 error "uncaught error in a timer" "setInterval(() => {}, 1); setTimeout(() => { throw new Error('in a timer'); }, 5);" "error: Error: in a timer"
-error "setTimeout without a function" "setTimeout('code');" "the callback must be a function"
+error "setTimeout without a function" "setTimeout('code');" "The \"callback\" argument must be of type function"
 
 "$bao" "$root/tests/serve/server.mjs" 2>"$tmp/server.log" &
 server=$!

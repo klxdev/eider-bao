@@ -131,6 +131,8 @@ Commands
 
 Options
   --watch                 Starts again when a file that was loaded changes
+  --env-file <file>       Reads this file of variables, not .env, .env.<NODE_ENV> and .env.local
+  --no-env-file           Reads none
   -e, --eval <code>       Runs TypeScript from the command line; - reads it from standard input
   -p, --print <code>      Prints the value of an expression
   -v, --version           Prints bao's version
@@ -191,6 +193,7 @@ int main(int argc, char** argv)
     if (arguments.size() == 2 && arguments[0] == "--write-bytecode")
         bao::finish(writeBytecode(arguments[1]));
     bool watch = false, eval = false;
+    std::string env = node ? "-" : ""; // which `.env` files to read
     size_t at = 0;
     std::string code;
     for (; at < arguments.size() && arguments[at].starts_with('-'); at++) {
@@ -227,6 +230,15 @@ int main(int argc, char** argv)
         }
         if (option == "--watch")
             watch = true;
+        else if (option == "--no-env-file")
+            env = "-";
+        else if (option == "--env-file" || option.starts_with("--env-file=")) {
+            if (option == "--env-file" && at + 1 == arguments.size())
+                misuse(option + " needs a file");
+            if (env == "-")
+                env.clear();
+            env.append(option == "--env-file" ? arguments[++at] : option.substr(11)).push_back('\0');
+        }
         else if (!node)
             misuse("unknown option " + option);
     }
@@ -240,10 +252,17 @@ int main(int argc, char** argv)
     if (watch) {
         if (command.empty())
             misuse("--watch needs a program");
-        std::vector<std::string> again { "bao", command };
+        std::vector<std::string> again { "bao" };
+        if (env == "-")
+            again.push_back("--no-env-file");
+        else
+            for (size_t from = 0, to; (to = env.find('\0', from)) != std::string::npos; from = to + 1)
+                again.push_back("--env-file=" + env.substr(from, to - from));
+        again.push_back(command);
         again.insert(again.end(), rest.begin(), rest.end());
         bao::watch(std::move(again));
     }
+    bao::state().envFiles = env;
     if (eval) {
         char here[4096];
         bao::state().evalPath = std::string(getcwd(here, sizeof here) ? here : "") + "/[eval].tsx";
@@ -269,8 +288,10 @@ int main(int argc, char** argv)
             bao::state().op.first.append(argument).push_back('\0');
         eider_install(); // ends the process
     }
-    if (command == "test")
+    if (command == "test") {
+        bao::state().envFiles = "-"; // the processes for the files read them
         runProgram("node:bao:runner", std::move(rest));
+    }
     if (command == "node:bao:testfile") { // what that starts for each file
         dup2(STDERR_FILENO, STDOUT_FILENO); // so that what tests print stays between their results
         if (!rest.empty())

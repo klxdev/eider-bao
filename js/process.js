@@ -57,6 +57,52 @@ const env = Object.fromEntries(__bao_env().map((entry) => {
   const at = entry.indexOf('=', 1);
   return [entry.slice(0, at), entry.slice(at + 1)];
 }));
+// The text of an `.env` file, as pairs. A value in quotes may have several lines.
+const parseEnvFile = (text) => {
+  const out = [], value = /(?:[^\S\n]*)(?:(["'`])([\s\S]*?)\1[^\n]*|([^\n]*))/y;
+  text = text.replace(/\r\n?/g, '\n');
+  for (let at = 0; at < text.length;) {
+    let end = text.indexOf('\n', at);
+    if (end < 0) end = text.length;
+    const line = text.slice(at, end), equals = line.indexOf('=');
+    if (equals < 0 || /^\s*#/.test(line)) { at = end + 1; continue; }
+    const name = line.slice(0, equals).trim().replace(/^export\s+/, '');
+    value.lastIndex = at + equals + 1;
+    const [, quote, quoted, plain = ''] = value.exec(text);
+    if (name) out.push({ name, quote, value: quote ? (quote === '"' ? quoted.replaceAll('\\n', '\n') : quoted) : plain.replace(/#.*/, '').trim() });
+    at = value.lastIndex + 1;
+  }
+  return out;
+};
+// $NAME, ${NAME} and ${NAME:-otherwise}, but not in single quotes or after a backslash.
+const expandEnv = (value, known) => value.replace(/\\\$|\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}|\$([A-Za-z_]\w*)/g, (all, braced, otherwise = '', name = braced) => (name ? known(name) || otherwise : '$'));
+// What is set already stays. A later file goes before an earlier one.
+const loadEnv = (files, needed) => {
+  const found = { __proto__: null };
+  for (const file of files) {
+    let text;
+    try { text = internal.toText(__bao_file(1, file)); } catch (error) {
+      if (!needed && internal.codeOf(error.message) !== 'EACCES') continue;
+      throw Object.assign(new Error(`cannot read ${file}: ${error.message}`), { code: internal.codeOf(error.message), path: file });
+    }
+    for (const { name, quote, value } of parseEnvFile(text)) found[name] = { value, plain: quote === "'" };
+  }
+  // Names stand for the values that count in the end. One that needs itself is empty.
+  const valueOf = (name, inside = []) => {
+    if (Object.hasOwn(env, name)) return env[name];
+    const one = found[name];
+    if (!one || inside.includes(name)) return '';
+    return one.plain ? one.value : expandEnv(one.value, (other) => valueOf(other, [...inside, name]));
+  };
+  Object.assign(env, Object.fromEntries(Object.keys(found).map((name) => [name, valueOf(name)])));
+};
+{
+  const given = __bao_system('env');
+  if (given === '') {
+    const mode = env.NODE_ENV || (__bao_system('test') ? 'test' : 'development');
+    loadEnv(['.env', `.env.${mode}`, ...(mode === 'test' ? [] : ['.env.local']), `.env.${mode}.local`], false);
+  } else if (given !== '-') loadEnv(given.split('\0').slice(0, -1), true);
+}
 const listeners = new Map();
 let exitCode, exiting = false;
 const checkCode = (code) => {
@@ -66,7 +112,8 @@ const checkCode = (code) => {
 };
 // The standard streams are made when they are first used: they need node:stream.
 const once = (make) => { let value; return () => (value ??= make()); };
-const output = (fd) => once(() => new (requireBuiltin('tty').WriteStream)(fd));
+const standardMade = []; // for console
+const output = (fd) => once(() => (standardMade[fd] = new (requireBuiltin('tty').WriteStream)(fd)));
 const standard = { stdin: once(() => new (requireBuiltin('tty').ReadStream)(0)), stdout: output(1), stderr: output(2) };
 const hrtime = (before) => {
   const ns = BigInt(Math.round(__bao_now() * 1e6)), [s, n] = [Number(ns / 1000000000n), Number(ns % 1000000000n)];
@@ -91,8 +138,11 @@ const onceListener = (name, listener) => {
   wrapper.listener = listener;
   return wrapper;
 };
+const ownSignals = new Map(); // those on their way from the program to itself, which it must live to see
 signalled = (number) => {
   const name = Object.keys(SIGNALS).find((key) => SIGNALS[key] === number);
+  clearTimeout(ownSignals.get(number));
+  ownSignals.delete(number);
   process.emit(name, name, number);
 };
 
@@ -113,6 +163,13 @@ const process = {
       const number = Number(/^errno (\d+)$/.exec(error.message)?.[1]), [code, why] = { 2: ['ENOENT', 'no such file or directory'], 13: ['EACCES', 'permission denied'], 20: ['ENOTDIR', 'not a directory'], 36: ['ENAMETOOLONG', 'name too long'] }[number] ?? [`E${number}`, 'cannot change the directory'];
       throw Object.assign(new Error(`${code}: ${why}, chdir ${process.cwd()} -> '${directory}'`), { errno: -number, code, syscall: 'chdir', path: process.cwd(), dest: directory });
     }
+  },
+  loadEnvFile(path = '.env') {
+    if (typeof path !== 'string' && !(path instanceof URL) && !(path instanceof Uint8Array)) throw checks.invalidType('path', ['string', 'Buffer', 'URL'], path);
+    const file = path instanceof URL ? requireBuiltin('url').fileURLToPath(path) : `${path}`;
+    let text;
+    try { text = internal.toText(__bao_file(1, file)); } catch (error) { const code = internal.codeOf(error.message); throw Object.assign(new Error(`${code}: ${error.message.replace(/ \(os error.*/, '').toLowerCase()}, open '${file}'`), { code, syscall: 'open', path: file }); }
+    for (const { name, value } of parseEnvFile(text)) if (!Object.hasOwn(env, name)) env[name] = value;
   },
   uptime: () => performance.now() / 1000,
   hrtime,
@@ -154,7 +211,11 @@ const process = {
     const number = typeof signal === 'number' ? signal : SIGNALS[signal];
     if (number === undefined) throw Object.assign(new TypeError(`Unknown signal: ${signal}`), { code: 'ERR_UNKNOWN_SIGNAL' });
     // To itself: later, when the event loop knows which signals this program listens for.
-    if (pid === process.pid && number) { setImmediate(() => __bao_kill(pid, number)); return true; }
+    if (pid === process.pid && number) {
+      if (listeners.has(signal) || listeners.has(Object.keys(SIGNALS).find((key) => SIGNALS[key] === number))) { clearTimeout(ownSignals.get(number)); ownSignals.set(number, setTimeout(() => ownSignals.delete(number), 1000)); }
+      setImmediate(() => __bao_kill(pid, number));
+      return true;
+    }
     const error = __bao_kill(pid, number), code = { 1: 'EPERM', 3: 'ESRCH', 22: 'EINVAL' }[error];
     if (error) throw Object.assign(new Error(`kill ${code ?? error}`), { errno: -error, code, syscall: 'kill' });
     return true;
@@ -196,7 +257,7 @@ __bao_at_exit((code) => {
   process.emit('exit', code);
 });
 expose({ Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, performance, process, global: globalThis });
-internal.SIGNALS = SIGNALS;
+Object.assign(internal, { SIGNALS, parseEnvFile });
 
 // What packages that look at their callers use: V8's CallSite objects, from the engine's text.
 const captureStackTrace = Error.captureStackTrace;

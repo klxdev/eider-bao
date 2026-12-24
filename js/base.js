@@ -108,7 +108,7 @@ Object.defineProperty(globalThis, '__bao_using', { value: () => new Resources() 
 const waiting = new Map();
 let lastId = 0;
 const callable = (name, callback) => {
-  if (typeof callback !== 'function') throw new TypeError(`${name}: the callback must be a function`);
+  if (typeof callback !== 'function') throw checks.invalidType('callback', 'function', callback);
 };
 
 class Timeout {
@@ -143,11 +143,12 @@ class Timeout {
   ref() { this.#ref = true; refTimer(this.#id, true); return this; }
   unref() { this.#ref = false; refTimer(this.#id, false); return this; }
   hasRef() { return this.#ref; }
+  [Symbol.dispose]() { this.close(); }
   [Symbol.toPrimitive]() { return this.#id; }
 }
 
 class Immediate {
-  #id = ++lastId; #callback; #args;
+  #id = ++lastId; #callback; #args; #ref = true;
   constructor(callback, args) {
     this.#callback = bindContext(callback);
     this.#args = args;
@@ -159,11 +160,16 @@ class Immediate {
     this.#callback.apply(this, this.#args);
   }
   close() { waiting.delete(this.#id); }
+  // It runs in the next round in any case, so there is nothing to wait for.
+  ref() { this.#ref = true; return this; }
+  unref() { this.#ref = false; return this; }
+  hasRef() { return this.#ref; }
+  [Symbol.dispose]() { this.close(); }
 }
 
 const addTimer = (name, repeat) => (callback, delay, ...args) => {
   callable(name, callback);
-  delay = Number(delay);
+  delay = Math.trunc(Number(delay));
   // As in Node: at least 1 ms, and a delay that does not fit in 32 bits is 1 ms too.
   if (!(delay >= 1 && delay <= 2147483647)) delay = 1;
   return new Timeout(callback, delay, repeat, args);

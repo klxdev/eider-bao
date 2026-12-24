@@ -1,0 +1,23 @@
+// Buffer: searching, numbers, ranges and encodings.
+import { Buffer, isLatin1 } from 'node:buffer';
+import { matchesGlob } from 'node:path';
+import { parseEnv, isPartialDeepStrictEqual } from 'node:util';
+import { Console } from 'node:console';
+import { Writable } from 'node:stream';
+const say = (run) => { try { const value = run(); console.log(value instanceof Uint8Array ? `<${value.toString('hex')}>` : value); } catch (error) { console.log(error.name, error.code, error.message); } };
+const b = Buffer.from('this is a buffer, a short buffer');
+say(() => [b.indexOf('buffer'), b.lastIndexOf('buffer'), b.indexOf('buffer', 11), b.indexOf('buffer', -8), b.lastIndexOf('buffer', 20), b.indexOf(''), b.indexOf('', 99), b.includes('zz'), b.indexOf(97), b.lastIndexOf(97 + 256)].join());
+const wide = Buffer.from('\u6881\u6882\u6881\u6883', 'utf16le');
+say(() => [wide.indexOf('\u6881', 1, 'utf16le'), wide.lastIndexOf('\u6881', 'utf16le'), wide.indexOf('\u6883', 'utf16le'), wide.indexOf(Buffer.from('8268', 'hex'))].join());
+say(() => Buffer.alloc(1).writeUInt8(256)); say(() => Buffer.alloc(4).writeInt32LE(2 ** 31)); say(() => Buffer.alloc(8).writeBigUInt64LE(-1n)); say(() => Buffer.alloc(6).writeUIntBE(2 ** 48, 0, 6));
+say(() => Buffer.alloc(2).readUInt32LE(0)); say(() => Buffer.alloc(4).readInt16BE(3)); say(() => Buffer.alloc(4).readInt8(1.5)); say(() => Buffer.alloc(4).readInt8('1')); say(() => Buffer.alloc(6).readUIntLE(0, 7));
+const n = Buffer.alloc(16); n.writeInt16BE(-2); n.writeUIntLE(0x123456, 2, 3); n.writeIntBE(-5, 5, 6); n.writeFloatLE(1.5, 11);
+say(() => n); say(() => [n.readInt16BE(), n.readUIntLE(2, 3), n.readIntBE(5, 6), n.readFloatLE(11)].join());
+say(() => Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]).swap32()); say(() => Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]).swap64()); say(() => Buffer.from([1, 2, 3]).swap16());
+say(() => Buffer.from('\ud83d', 'utf16le').toString('utf16le').charCodeAt(0)); say(() => Buffer.from('YQ==YQ==', 'base64')); say(() => Buffer.from('abcxyz', 'hex')); say(() => Buffer.from(5)); say(() => Buffer.from(null));
+say(() => Buffer.alloc(5, 'ab')); say(() => Buffer.alloc(5, 'zz', 'hex')); say(() => Buffer.alloc(7).fill('\u0222')); say(() => Buffer.concat([Buffer.from('ab'), 'c'])); say(() => Buffer.concat([Buffer.from('ab'), Buffer.from('cd')], 3));
+say(() => Buffer.from('abcdef').compare(Buffer.from('xcdx'), 1, 3, 2, 4)); say(() => Buffer.from('abc').copy(Buffer.alloc(2), 0, 4)); say(() => Buffer.copyBytesFrom(new Uint16Array([1, 2, 3]), 1, 1)); say(() => Buffer.byteLength('aGk=', 'base64'));
+say(() => Object.assign(Buffer.from('hi'), { more: 1 })); console.log(Object.assign(Buffer.from('hi'), { more: 1 }), Buffer.alloc(0)); say(() => Buffer.from('hello').toString('utf8', 1, 3)); say(() => isLatin1('é')); say(() => Buffer.from('x').write('é', 0, 'nope'));
+say(() => [matchesGlob('src/a/b.ts', 'src/**/*.ts'), matchesGlob('src/b.ts', 'src/**/*.ts'), matchesGlob('src/.b.ts', 'src/*.ts'), matchesGlob('a.js', '*.{ts,js}'), matchesGlob('a/b', '*')].join());
+console.log(parseEnv('# c\nA=1 # one\nexport B = "x\\ny"\nC=\'a#b\'\nD="two\nlines"\nnothing\nE='), isPartialDeepStrictEqual({ a: [1, 2, 3], b: { c: 1, d: 2 } }, { a: [1, 3], b: { d: 2 } }), isPartialDeepStrictEqual(new Set([1]), new Set([2])));
+let text = ''; const own = new Console(new Writable({ write(chunk, encoding, done) { text += chunk; done(); } })); own.group('g'); own.log('%d items', 3, { a: 1 }); own.groupEnd(); own.error('e'); [1].forEach(own.log); own.table([{ a: 1 }]); console.log(text, own instanceof Console, console instanceof Console, setImmediate(() => {}).unref().hasRef());

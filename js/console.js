@@ -150,7 +150,8 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
   return show(value, 0);
 };
 
-const format = (...args) => {
+const format = function (...args) { // `this`: the options for inspect, if any
+  const options = this;
   let out = '';
   if (typeof args[0] === 'string' && args.length > 1 && args[0].includes('%')) {
     const [text, ...rest] = args;
@@ -160,7 +161,7 @@ const format = (...args) => {
       const value = rest.shift();
       switch (mark) {
         case '%s': return typeof value === 'string' ? value : isObject(value) && !(value instanceof Error) ? inspect(value, { depth: 0 }) : typeof value === 'bigint' ? `${value}n` : String(value);
-        case '%d': return typeof value === 'bigint' ? `${value}n` : isObject(value) ? 'NaN' : String(Number(value));
+        case '%d': return typeof value === 'bigint' ? `${value}n` : isObject(value) || typeof value === 'symbol' ? 'NaN' : Object.is(Number(value), -0) ? '-0' : String(Number(value));
         case '%i': return typeof value === 'bigint' ? `${value}n` : String(parseInt(value));
         case '%f': return String(parseFloat(value));
         case '%j': return JSON.stringify(value);
@@ -172,49 +173,60 @@ const format = (...args) => {
     if (!args.length) return out;
     out += ' ';
   }
-  return out + args.map((value) => (typeof value === 'string' ? value : inspect(value))).join(' ');
+  return out + args.map((value) => (typeof value === 'string' ? value : inspect(value, options))).join(' ');
 };
 
-let indent = '';
-const print = (fd, text) => __bao_write(fd, `${indent ? text.replace(/^/gm, indent) : text}\n`);
-const log = (fd) => (...args) => print(fd, format(...args));
-const counts = new Map(), clocks = new Map();
-const duration = (label) => {
-  const started = clocks.get(label);
-  if (started === undefined) return null;
-  const ms = __bao_now() - started;
-  return `${label}: ${ms >= 1000 ? `${(ms / 1000).toFixed(3)}s` : `${ms.toFixed(3)}ms`}`;
-};
-const table = (data, columns) => {
-  if (!isObject(data)) return print(1, format(data));
-  const rows = Object.keys(data).map((key) => [key, data[key]]), names = columns ?? [];
-  if (!columns) for (const [, row] of rows) if (isObject(row)) for (const key of Object.keys(row)) if (!names.includes(key)) names.push(key);
-  const plain = !columns && rows.some(([, row]) => !isObject(row));
-  const cells = [['(index)', ...names, ...(plain ? ['Values'] : [])], ...rows.map(([key, row]) => [
-    key, ...names.map((name) => (isObject(row) && Object.hasOwn(row, name) ? inspect(row[name], { depth: 0 }) : '')), ...(plain ? [isObject(row) ? '' : inspect(row)] : []),
-  ])];
-  const widths = cells[0].map((_, i) => Math.max(...cells.map((row) => row[i].length)) + 2);
-  const rule = (left, middle, right) => left + widths.map((n) => '─'.repeat(n)).join(middle) + right;
-  const [head, ...body] = cells.map((row) => `│${row.map((cell, i) => ` ${cell}`.padEnd(widths[i])).join('│')}│`);
-  print(1, [rule('┌', '┬', '┐'), head, rule('├', '┼', '┤'), ...body, rule('└', '┴', '┘')].join('\n'));
-};
-const consoleObject = Object.assign(Object.create({}), {
-    log: log(1), info: log(1), debug: log(1), warn: log(2), error: log(2),
-    trace(...args) { print(2, `Trace${args.length ? `: ${format(...args)}` : ''}\n${new Error().stack.split('\n').slice(1).map((l) => `    at ${l}`).join('\n')}`); },
-    assert(condition, ...args) { if (!condition) print(2, `Assertion failed${args.length ? `: ${format(...args)}` : ''}`); },
-    dir(value, options) { print(1, inspect(value, { ...options, depth: options?.depth === null ? Infinity : options?.depth ?? 2 })); },
-    table,
-    group(...args) { if (args.length) print(1, format(...args)); indent += '  '; },
-    groupCollapsed(...args) { this.group(...args); },
+// The methods of a console that writes with `write(fd, text)`.
+const consoleMethods = (write, options, step = 2) => {
+  let indent = '';
+  const formatted = options ? (...args) => format.call(options, ...args) : format;
+  const print = (fd, text) => write(fd, `${indent ? text.replace(/^/gm, indent) : text}\n`);
+  const log = (fd) => (...args) => print(fd, formatted(...args));
+  const counts = new Map(), clocks = new Map();
+  const duration = (label) => {
+    const started = clocks.get(label);
+    if (started === undefined) return null;
+    const ms = __bao_now() - started;
+    return `${label}: ${ms >= 1000 ? `${(ms / 1000).toFixed(3)}s` : `${ms.toFixed(3)}ms`}`;
+  };
+  const table = (data, columns) => {
+    if (columns !== undefined) checks.array(columns, 'properties');
+    if (!isObject(data)) return print(1, format(data));
+    const rows = data instanceof Map ? [...data].map(([key, value], i) => [String(i), { Key: key, Values: value }]) : data instanceof Set ? [...data].map((value, i) => [String(i), value]) : Object.keys(data).map((key) => [key, data[key]]), names = columns ?? [];
+    if (!columns) for (const [, row] of rows) if (isObject(row)) for (const key of Object.keys(row)) if (!names.includes(key)) names.push(key);
+    const plain = !columns && rows.some(([, row]) => !isObject(row)), first = data instanceof Map || data instanceof Set ? '(iteration index)' : '(index)';
+    const cells = [[first, ...names, ...(plain ? ['Values'] : [])], ...rows.map(([key, row]) => [
+      key, ...names.map((name) => (isObject(row) && Object.hasOwn(row, name) ? inspect(row[name], { depth: 0 }) : '')), ...(plain ? [isObject(row) ? '' : inspect(row)] : []),
+    ])];
+    const widths = cells[0].map((_, i) => Math.max(...cells.map((row) => row[i].length)) + 2);
+    const rule = (left, middle, right) => left + widths.map((n) => '─'.repeat(n)).join(middle) + right;
+    const [head, ...body] = cells.map((row) => `│${row.map((cell, i) => ` ${cell}`.padEnd(widths[i])).join('│')}│`);
+    print(1, [rule('┌', '┬', '┐'), head, rule('├', '┼', '┤'), ...body, rule('└', '┴', '┘')].join('\n'));
+  };
+  const group = (...args) => { if (args.length) print(1, formatted(...args)); indent += ' '.repeat(step); };
+  return {
+    log: log(1), info: log(1), debug: log(1), warn: log(2), error: log(2), dirxml: log(1),
+    trace(...args) { print(2, `Trace${args.length ? `: ${formatted(...args)}` : ''}\n${new Error().stack.split('\n').slice(1).map((l) => `    at ${l}`).join('\n')}`); },
+    assert(condition, ...args) { if (!condition) print(2, typeof args[0] === 'string' ? formatted(`Assertion failed: ${args[0]}`, ...args.slice(1)) : formatted('Assertion failed', ...args)); },
+    dir(value, more) { print(1, inspect(value, { ...options, ...more, depth: more?.depth === null ? Infinity : more?.depth ?? 2 })); },
+    table, group, groupCollapsed: group,
     clear() { if (process.stdout.isTTY) process.stdout.write('\x1b[1;1H\x1b[0J'); },
-    groupEnd() { indent = indent.slice(2); },
+    groupEnd() { indent = indent.slice(step); },
     count(label = 'default') { label = `${label}`; counts.set(label, (counts.get(label) ?? 0) + 1); print(1, `${label}: ${counts.get(label)}`); },
     countReset(label = 'default') { label = `${label}`; if (!counts.delete(label)) print(2, `Count for '${label}' does not exist`); },
     time(label = 'default') { label = `${label}`; clocks.set(label, __bao_now()); },
-    timeLog(label = 'default', ...args) { const text = duration(`${label}`); if (text) print(1, format(text, ...args)); },
+    timeLog(label = 'default', ...args) { const text = duration(`${label}`); if (text) print(1, formatted(text, ...args)); },
     timeEnd(label = 'default') { label = `${label}`; const text = duration(label); if (text) print(1, text); clocks.delete(label); },
-});
+    timeStamp() {}, profile() {}, profileEnd() {},
+  };
+};
+// Straight to the descriptor, unless the program has put its own `write` on process.stdout.
+const consoleObject = Object.assign(Object.create({}), consoleMethods((fd, text) => {
+  const stream = standardMade[fd];
+  if (stream && Object.hasOwn(stream, 'write')) stream.write(text); else __bao_write(fd, text);
+}));
+Object.defineProperty(consoleObject, 'Console', { get: () => requireBuiltin('console').Console, set(value) { Object.defineProperty(this, 'Console', { value, writable: true }); }, configurable: true });
 Object.defineProperty(consoleObject, Symbol.toStringTag, { value: 'console', configurable: true });
 expose({ console: consoleObject });
-Object.assign(internal, { inspect, format });
+Object.assign(internal, { inspect, format, consoleMethods });
 internal.inspect = inspect;

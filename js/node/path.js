@@ -60,7 +60,31 @@ const format = ({ dir, root = '', base, name = '', ext = '' }) => {
   return !dir ? root + file : dir === root ? dir + file : `${dir}/${file}`;
 };
 const toNamespacedPath = (path) => path;
-const posix = { sep, delimiter, isAbsolute, normalize, join, resolve, dirname, basename, extname, relative, parse, format, toNamespacedPath };
+// * and ? stay inside a part, ** goes over parts, and there are [a-z], [!a] and {a,b}.
+const patterns = new Map();
+const globPattern = (glob) => {
+  let out = '', depth = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i], start = i === 0 || glob[i - 1] === '/';
+    if (c === '*' && glob[i + 1] === '*' && start && (glob[i + 2] === '/' || i + 2 === glob.length)) {
+      if (glob[i + 2] === '/') { out += '(?:(?!\\.)[^/]+/)*'; i += 2; } else { out += '(?:(?!\\.)[^/]+(?:/(?!\\.)[^/]+)*)?'; i++; }
+    } else if (c === '*') { while (glob[i + 1] === '*') i++; out += start ? '(?!\\.)(?=[^/])[^/]*' : '[^/]*'; } else if (c === '?') out += start ? '(?!\\.)[^/]' : '[^/]';
+    else if (c === '[' && glob.indexOf(']', i + 2) > 0) {
+      const end = glob.indexOf(']', i + 2), inside = glob.slice(i + 1, end).replace(/[\\\]^]/g, '\\$&');
+      out += `(?!/)[${inside.replace(/^(?:!|\\\^)/, '^')}]`;
+      i = end;
+    } else if (c === '{' && glob.indexOf('}', i) > 0) { out += '(?:'; depth++; } else if (c === '}' && depth) { out += ')'; depth--; } else if (c === ',' && depth) out += '|';
+    else { if (c === '\\' && i + 1 < glob.length) i++; out += glob[i].replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'); }
+  }
+  return new RegExp(`^${out}$`, 's');
+};
+const matchesGlob = (path, pattern) => {
+  check(path);
+  check(pattern, 'pattern');
+  if (!patterns.has(pattern)) { if (patterns.size > 500) patterns.clear(); patterns.set(pattern, globPattern(pattern)); }
+  return patterns.get(pattern).test(path);
+};
+const posix = { sep, delimiter, isAbsolute, normalize, join, resolve, dirname, basename, extname, relative, parse, format, toNamespacedPath, matchesGlob };
 posix.posix = posix;
 Object.defineProperty(posix, 'win32', { get: () => require('path/win32'), enumerable: true, configurable: true });
 module.exports = posix;

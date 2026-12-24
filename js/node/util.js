@@ -24,6 +24,8 @@ const styleText = (names, text, { validateStream = true, stream = process.stdout
   const plain = validateStream && !colorful(stream);
   for (const name of [names].flat().toReversed()) {
     if (name === 'none') continue;
+    const hex = /^#(?:([\da-f])([\da-f])([\da-f])|([\da-f]{2})([\da-f]{2})([\da-f]{2}))$/i.exec(name)?.slice(1).filter(Boolean);
+    if (hex) { if (!plain) text = `\x1b[38;2;${hex.map((part) => parseInt(part.length === 1 ? part + part : part, 16)).join(';')}m${text}\x1b[39m`; continue; }
     const style = Object.hasOwn(inspect.colors, name) ? inspect.colors[name] : undefined;
     if (!style) throw Object.assign(new TypeError(`The argument 'format' must be one of the known styles. Received '${name}'`), { code: 'ERR_INVALID_ARG_VALUE' });
     if (!plain) text = `\x1b[${style[0]}m${text}\x1b[${style[1]}m`;
@@ -48,7 +50,9 @@ const callbackify = (run) => function (...args) {
   run.apply(this, args).then((value) => process.nextTick(callback, null, value), (error) => process.nextTick(callback, error ?? new Error('Promise was rejected with a falsy value')));
 };
 const inherits = (Type, Parent) => {
-  if (typeof Type !== 'function' || typeof Parent?.prototype !== 'object') throw Object.assign(new TypeError('The "ctor" and "superCtor" arguments must be constructors'), { code: 'ERR_INVALID_ARG_TYPE' });
+  check.function(Type, 'ctor');
+  check.function(Parent, 'superCtor');
+  if (Parent.prototype === undefined) throw check.invalidType('superCtor.prototype', 'Object', Parent.prototype);
   Object.defineProperty(Type, 'super_', { value: Parent, writable: true, configurable: true });
   Object.setPrototypeOf(Type.prototype, Parent.prototype);
 };
@@ -98,7 +102,7 @@ const isDeepEqual = (a, b, loose = false, seen = new Map()) => {
   if (a instanceof Date && b instanceof Date) { if (!Object.is(+a, +b)) return false; }
   else if (a instanceof RegExp) { if (String(a) !== String(b) || a.lastIndex !== b.lastIndex) return false; }
   else if (a instanceof Error) { if (a.message !== b.message || a.name !== b.name || !same(a.cause, b.cause) || !same(a.errors, b.errors)) return false; }
-  else if (types.isBoxedPrimitive(a)) { if (!Object.is(a.valueOf(), b.valueOf())) return false; }
+  else if (types.isBoxedPrimitive(a)) { try { if (!Object.is(a.valueOf(), b.valueOf())) return false; } catch { return false; } } // one that only has the prototype
   else if (a instanceof ArrayBuffer) return same(new Uint8Array(a), new Uint8Array(b));
   else if (a instanceof Set || a instanceof Map) {
     if (a.size !== b.size) return false;
@@ -120,6 +124,38 @@ const isDeepEqual = (a, b, loose = false, seen = new Map()) => {
   return mine.length === keys(b).length && mine.every((key) => Object.prototype.propertyIsEnumerable.call(b, key) && same(a[key], b[key]));
 };
 
+// Whether `a` has all that `b` has; arrays and sets may have more in between.
+const isPartialDeepEqual = (a, b, seen = new Map()) => {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || tag(a) !== tag(b) || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (seen.get(a) === b) return true;
+  seen.set(a, b);
+  const same = (x, y) => isPartialDeepEqual(x, y, seen);
+  if (a instanceof Map) { for (const [key, value] of b) if (!(a.has(key) ? same(a.get(key), value) : [...a].some(([k, v]) => isDeepEqual(k, key) && same(v, value)))) return false; } else if (a instanceof Set) {
+    const left = [...a];
+    for (const item of b) { const at = left.findIndex((one) => same(one, item)); if (at < 0) return false; left.splice(at, 1); }
+  } else if (Array.isArray(a) || types.isTypedArray(a) || types.isAnyArrayBuffer(a) || a instanceof DataView) { // the same order
+    if (types.isAnyArrayBuffer(a)) return same(new Uint8Array(a), new Uint8Array(b));
+    if (a instanceof DataView) return same(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), new Uint8Array(b.buffer, b.byteOffset, b.byteLength));
+    let at = 0;
+    for (let i = 0; i < b.length; i++) { while (at < a.length && !same(a[at], b[i])) at++; if (at++ >= a.length) return false; }
+    return Object.keys(b).slice(b.length).every((key) => Object.hasOwn(a, key) && same(a[key], b[key]));
+  } else if (a instanceof Date || a instanceof RegExp || types.isBoxedPrimitive(a) || a instanceof WeakMap || a instanceof WeakSet || a instanceof Promise) { if (!isDeepEqual(a, b)) return false; } else if (a instanceof Error && (a.message !== b.message || a.name !== b.name)) return false;
+  for (const key of [...Object.keys(b), ...Object.getOwnPropertySymbols(b).filter((one) => Object.prototype.propertyIsEnumerable.call(b, one))]) if (!(key in a) || !same(a[key], b[key])) return false;
+  return true;
+};
+const parseEnv = (text) => {
+  check.string(text, 'content');
+  const out = { __proto__: null };
+  for (const { name, value } of globalThis.__bao_internal.parseEnvFile(text)) out[name] = value;
+  return out;
+};
+const convertProcessSignalToExitCode = (name) => {
+  const { SIGNALS } = globalThis.__bao_internal;
+  if (typeof name !== 'string' || !(name in SIGNALS)) throw check.invalidValue('signalCode', name, `must be one of: ${Object.keys(SIGNALS).map((one) => `'${one}'`).join(', ')}`);
+  return 128 + SIGNALS[name];
+};
+
 // Where the callers are, the nearest first.
 const getCallSites = (count = 8, options) => {
   if (count !== null && typeof count === 'object') { options = count; count = 8; }
@@ -135,9 +171,10 @@ const getCallSites = (count = 8, options) => {
 };
 
 module.exports = {
-  getCallSites, inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, _extend: (target, source) => (source !== null && typeof source === 'object' ? Object.assign(target, source) : target), deprecate, debuglog, debug: debuglog, types, styleText,
+  isPartialDeepStrictEqual: (a, b) => isPartialDeepEqual(a, b), parseEnv, convertProcessSignalToExitCode, getCallSites, inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, _extend: (target, source) => (source !== null && typeof source === 'object' ? Object.assign(target, source) : target), deprecate, debuglog, debug: debuglog, types, styleText,
   isDeepStrictEqual: (a, b) => isDeepEqual(a, b), stripVTControlCharacters: (text) => String(text).replace(/[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g, ''),
   toUSVString: (text) => String(text).toWellFormed(), aborted: (signal) => new Promise((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true }))),
   TextEncoder, TextDecoder, isArray: Array.isArray,
 };
+globalThis.__bao_internal.isPartialDeepEqual = isPartialDeepEqual;
 Object.defineProperty(globalThis.__bao_internal, 'isDeepEqual', { value: isDeepEqual, configurable: true });

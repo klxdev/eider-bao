@@ -10,6 +10,7 @@ A JavaScript and TypeScript runtime in the style of [Bun](https://bun.com), writ
 $ bao add hono          # or `bao install`, for what package.json asks
 $ bao main.ts           # TypeScript and JSX, with no build step
 $ bao --watch main.ts   # again when a file changes
+$ bao --env-file prod.env main.ts   # instead of .env, .env.<NODE_ENV> and .env.local, which are read by themselves
 $ bao run build         # a script of package.json, or a package's command
 $ bao test              # *.test.ts and similar files
 ```
