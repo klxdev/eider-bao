@@ -40,6 +40,8 @@ jobs:
         run: tests/npm/run.sh
       - name: Web platform tests
         run: tests/wpt/run.sh
+      - name: Node's tests
+        run: tests/nodejs/run.sh
       - name: Pack the engine
         run: |
           mkdir -p artifact

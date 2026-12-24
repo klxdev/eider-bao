@@ -1,0 +1,4 @@
+ Keep-Alive: timeout=5 longer
+1000 Keep-Alive: timeout=1 closed after a while
+65000 Keep-Alive: timeout=65 longer
+1000  closed at once

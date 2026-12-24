@@ -930,9 +930,12 @@ JSC_DEFINE_HOST_FUNCTION(serve, (JSGlobalObject* globalObject, CallFrame* callFr
         throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
         return { };
     }
+    state().dispatch.set(vm, asObject(callFrame->argument(3)));
+    // Without options JavaScript queues the start itself, with this number.
+    if (callFrame->argument(4).isUndefined())
+        return JSValue::encode(jsNumber(static_cast<double>(listening)));
     std::string tls = bytesOf(globalObject, callFrame->argument(4));
     RETURN_IF_EXCEPTION(scope, { });
-    state().dispatch.set(vm, asObject(callFrame->argument(3)));
     queue({ .kind = Op::Serve, .id = callFrame->argument(0).asAnyInt(), .number = listening, .first = std::move(tls) });
     return JSValue::encode(jsNumber(listening % 65536));
 }

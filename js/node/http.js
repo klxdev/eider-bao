@@ -3,8 +3,9 @@
 const EventEmitter = require('events');
 const net = require('net');
 const { Readable, Writable } = require('stream');
-const { http: host, connections, leaving, writePiece, dropConnection, PIECE, netBind, netNormalize, splitAddress, callable, socketPath } = globalThis.__bao_internal;
+const { http: host, connections, leaving, writePiece, dropConnection, PIECE, netBind, netNormalize, splitAddress, callable, check, socketPath } = globalThis.__bao_internal;
 
+const SERVE = 4; // core/loop.ei
 const METHODS = ['ACL', 'BIND', 'CHECKOUT', 'CONNECT', 'COPY', 'DELETE', 'GET', 'HEAD', 'LINK', 'LOCK', 'M-SEARCH', 'MERGE', 'MKACTIVITY', 'MKCALENDAR', 'MKCOL', 'MOVE', 'NOTIFY', 'OPTIONS', 'PATCH', 'POST', 'PROPFIND', 'PROPPATCH', 'PURGE', 'PUT', 'QUERY', 'REBIND', 'REPORT', 'SEARCH', 'SOURCE', 'SUBSCRIBE', 'TRACE', 'UNBIND', 'UNLINK', 'UNLOCK', 'UNSUBSCRIBE'];
 const STATUS_CODES = {
   100: 'Continue', 101: 'Switching Protocols', 102: 'Processing', 103: 'Early Hints', 200: 'OK', 201: 'Created', 202: 'Accepted', 203: 'Non-Authoritative Information', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 208: 'Already Reported', 226: 'IM Used',
@@ -179,6 +180,8 @@ inherit(ServerResponse, OutgoingMessage, {
     if (this._bare === false && (this.statusCode === 204 || this.statusCode === 304)) this._bare = true;
     let out = '';
     for (const [name, value] of this._lines()) out += `${name}\0${value}\0`;
+    const kept = this.req?.socket?.server?._keeps;
+    if (kept && !this.hasHeader('connection') && !this.hasHeader('keep-alive') && !/\bclose\b/i.test(this.req.headers.connection ?? '')) out += `Keep-Alive\0timeout=${kept}\0`;
     return /[^\0-\x7f]/.test(out) ? Buffer.from(out, 'latin1') : out;
   },
   _begin() {
@@ -268,15 +271,17 @@ class RequestSocket extends EventEmitter {
 }
 
 class Server extends EventEmitter {
-  #pending = new Set(); #cut = false; #id = 0; #address = null; #options;
+  #start; #pending = new Set(); #cut = false; #id = 0; #address = null; #options;
   constructor(options, listener) {
     super();
     if (typeof options === 'function') [options, listener] = [{}, options];
     this.#options = options ?? {};
     this.timeout = this.maxHeadersCount = 0;
-    this.keepAliveTimeout = 5000;
-    this.requestTimeout = 300000;
-    this.headersTimeout = 60000;
+    for (const [name, value] of [['keepAliveTimeout', 5000], ['requestTimeout', 300000], ['headersTimeout', 60000]]) {
+      const given = this.#options[name];
+      if (given !== undefined) check.integer(given, name, 0);
+      this[name] = given ?? value;
+    }
     this.maxRequestsPerSocket = 0;
     if (listener) this.on('request', listener);
   }
@@ -289,7 +294,17 @@ class Server extends EventEmitter {
     this.#cut = false;
     try {
       const tls = this._tls(this.#options);
-      this.#address = netBind(options, (name, port) => __bao_serve(id, name, port, host.receive, tls)).address;
+      let listening;
+      this.#address = netBind(options, (name, port) => (listening = __bao_serve(id, name, port, host.receive)) % 65536).address;
+      // Programs set the times right after this, and expect them to count.
+      this.#start = () => {
+        this.#start = undefined;
+        const kept = Number(this.keepAliveTimeout) || 0;
+        this._keeps = Math.floor(kept / 1000);
+        // A little longer than clients are told, so that none uses a connection that is just closing.
+        globalThis.__bao_queue(id, SERVE, listening, `${tls || '\0\0\0\0'}134217728\0${kept > 0 ? Math.ceil(kept / 1000) + 1 : 1000000000}\0\0`);
+      };
+      process.nextTick(() => this.#start?.());
       this.#id = id;
       globalThis.__bao_internal.sharing?.opened(this, this.#address);
       host.servers.set(id, { raw: (...request) => this.#receive(!!tls, ...request) });
@@ -346,6 +361,7 @@ class Server extends EventEmitter {
       return this;
     }
     if (callback) this.once('close', callback);
+    this.#start?.();
     const id = this.#id;
     this.#id = 0;
     if (typeof this.#address === 'string') host.removeSocket(socketPath(this.#address));
