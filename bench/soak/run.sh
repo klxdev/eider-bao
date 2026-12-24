@@ -18,9 +18,10 @@ for runtime in "${@:-bao}"; do
   pid=$!
   trap 'kill $pid 2>/dev/null || true' EXIT
   for _ in $(seq 100); do grep -q ready "/tmp/soak-$port.log" && break; sleep 0.1; done
+  grep -q ready "/tmp/soak-$port.log" || { echo "$runtime did not start:" >&2; cat "/tmp/soak-$port.log" >&2; exit 1; }
   echo "== $runtime, $rate requests a second"
   node load.mjs "http://127.0.0.1:$port" "$seconds" "$rate" $pid "${EVERY:-60}" || failed=1
-  kill $pid; wait $pid 2>/dev/null || true
+  kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true
   tail -5 "/tmp/soak-$port.log" | grep -v '^ready' || true
   port=$((port + 1))
 done
