@@ -1,10 +1,13 @@
 // `bao`: install packages, or evaluate a JavaScript module, then hand the main thread to the event loop.
 #include "host.h"
 
+#include <JavaScriptCore/BytecodeCacheError.h>
+#include <JavaScriptCore/CachedBytecode.h>
 #include <JavaScriptCore/Completion.h>
 #include <JavaScriptCore/InitializeThreading.h>
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/SourceCode.h>
+#include <wtf/FileHandle.h>
 #include <wtf/MainThread.h>
 #include <algorithm>
 #include <cstdio>
@@ -25,6 +28,44 @@ State& state()
 }
 }
 
+// The prelude's bytecode, which scripts/build.sh makes with a first bao, so that starting does not
+// parse the prelude. The engine compares it with the source and its own build, and parses if they differ.
+extern "C" const uint8_t bao_bytecode[], bao_bytecode_end[];
+
+class PreludeSource final : public StringSourceProvider {
+public:
+    static SourceCode make() { return SourceCode(adoptRef(*new PreludeSource), 1, 1); }
+    RefPtr<CachedBytecode> cachedBytecode() const final
+    {
+        size_t size = static_cast<size_t>(bao_bytecode_end - bao_bytecode);
+        if (!size)
+            return nullptr;
+        // Not a copy: it is never freed, because this keeps it.
+        static CachedBytecode* bytecode = &CachedBytecode::create(adoptMallocSpan<uint8_t, VMMalloc>(std::span(const_cast<uint8_t*>(bao_bytecode), size)), { }).leakRef();
+        return bytecode;
+    }
+
+private:
+    PreludeSource()
+        : StringSourceProvider(String::fromUTF8(kPrelude), SourceOrigin { }, SourceTaintedOrigin::Untainted, "bao:prelude"_s, TextPosition(), SourceProviderSourceType::Program)
+    {
+    }
+};
+
+static int writeBytecode(const std::string& file)
+{
+    WTF::initializeMainThread();
+    JSC::initialize();
+    VM& vm = VM::create(HeapType::Large).leakRef();
+    JSLockHolder lock(vm);
+    BytecodeCacheError error;
+    auto out = FileSystem::openFile(String::fromUTF8(file.c_str()), FileSystem::FileOpenMode::ReadWrite);
+    bool ok = out && generateProgramBytecode(vm, PreludeSource::make(), out, error) && !error.isValid();
+    if (!ok)
+        fprintf(stderr, "error: cannot make the prelude's bytecode: %s\n", error.message().utf8().data());
+    return !ok;
+}
+
 static bool createEngine()
 {
     bao::State& s = bao::state();
@@ -39,7 +80,7 @@ static bool createEngine()
     gcProtect(global);
 
     NakedPtr<Exception> exception;
-    evaluate(global, makeSource(String::fromUTF8(kPrelude), SourceOrigin { }, SourceTaintedOrigin::Untainted, "bao:prelude"_s), JSValue(), exception);
+    evaluate(global, PreludeSource::make(), JSValue(), exception);
     if (exception)
         bao::printError(global, exception->value());
     return !exception;
@@ -93,6 +134,8 @@ int main(int argc, char** argv)
     std::string called = argc ? argv[0] : "";
     // Packages' commands ask for Node, and may give it options that mean nothing here.
     bool node = called == "node" || called.ends_with("/node");
+    if (arguments.size() == 2 && arguments[0] == "--write-bytecode")
+        bao::finish(writeBytecode(arguments[1]));
     bool watch = false, eval = false;
     size_t at = 0;
     std::string code;
