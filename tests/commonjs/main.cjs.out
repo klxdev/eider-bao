@@ -1,0 +1,12 @@
+true . main.cjs commonjs true function false
+1 true [ 1, 2 ] index
+true b false
+cjs true node_modules/dual/index.cjs fs true
+MODULE_NOT_FOUND true
+at load
+at load 2
+esm default esm named true true
+2
+true true function undefined true shebang
+import esm undefined
+a,b,default,module.exports,reexported,viaDefine 1

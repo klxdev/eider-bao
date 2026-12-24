@@ -1,7 +1,7 @@
 // node:fs: the promise functions (also node:fs/promises), the synchronous ones and those with
 // a callback, over the same operations.
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+const { join, resolve } = require('path');
+const { fileURLToPath } = require('url');
 const { operation, codeOf, FILE, asBuffer, fromText, viewOf } = globalThis.__bao_internal;
 // core/files.ei has the same list.
 const READ = 1, WRITE = 2, APPEND = 3, STAT = 4, LSTAT = 5, LIST = 6, MKDIR = 7, REMOVE = 8, RENAME = 9, COPY = 10, REALPATH = 11, SYMLINK = 12, CHMOD = 13;
@@ -72,7 +72,7 @@ function* list(path) {
 }
 const functions = {
   *readFile(path, options) {
-    const encoding = encodingOf(options), buffer = asBuffer(yield [READ, 'open', pathOf(path)]);
+    const encoding = encodingOf(options), buffer = asBuffer(yield [READ, 'open', Number.isInteger(path) ? `/dev/fd/${path}` : pathOf(path)]);
     return encoding && encoding !== 'buffer' ? buffer.toString(encoding) : buffer;
   },
   *writeFile(path, data, options) {
@@ -186,14 +186,10 @@ const named = (wrap, suffix = '') => Object.fromEntries(Object.entries(functions
   return [name + suffix, f];
 }));
 
-export const constants = { F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4, COPYFILE_EXCL: 1 };
-export const promises = { ...named(later), constants };
-export const { readFile, writeFile, appendFile, stat: statWithCallback, lstat, access, readdir, mkdir, rm, unlink, rmdir, rename, copyFile, cp, realpath, symlink, chmod, mkdtemp } = named(withCallback);
-export { statWithCallback as stat };
-export const {
-  readFileSync, writeFileSync, appendFileSync, statSync, lstatSync, accessSync, readdirSync, mkdirSync, rmSync, unlinkSync, rmdirSync,
-  renameSync, copyFileSync, cpSync, realpathSync, symlinkSync, chmodSync, mkdtempSync,
-} = named(now, 'Sync');
-export const existsSync = (path) => { try { return !!statSync(path); } catch { return false; } };
-export default { ...named(withCallback), ...named(now, 'Sync'), existsSync, promises, constants, Stats, Dirent };
-export { Stats, Dirent };
+const constants = { F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4, COPYFILE_EXCL: 1 };
+const promises = { ...named(later), constants };
+const readAny = promises.readFile;
+promises.readFile = async function readFile(path, options) { return readAny(typeof path === 'number' ? pathOf(path) : path, options); };
+const { statSync } = named(now, 'Sync');
+const existsSync = (path) => { try { return !!statSync(path); } catch { return false; } };
+module.exports = { ...named(withCallback), ...named(now, 'Sync'), existsSync, promises, constants, Stats, Dirent };

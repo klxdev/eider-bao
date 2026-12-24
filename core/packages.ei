@@ -176,11 +176,12 @@ fn stays_inside(target: List[u8]) -> bool {
     true
 }
 
-fn condition_holds(name: List[u8]) -> bool {
-    is(name, "import") || is(name, "node") || is(name, "module-sync") || is(name, "default")
+// `require` finds packages by other conditions than `import`.
+fn condition_holds(name: List[u8], require: bool) -> bool {
+    is(name, if require { "require" } else { "import" }) || is(name, "node") || is(name, "module-sync") || is(name, "default")
 }
 
-fn target_of(d: json.Doc, id: u32, star: List[u8], dir: List[u8], imports: bool) -> Result[Target, List[u8]] {
+fn target_of(d: json.Doc, id: u32, star: List[u8], dir: List[u8], imports: bool, require: bool) -> Result[Target, List[u8]] {
     let kind = json.kind(d, id)
     if kind == json.STRING {
         let text = json.as_str(d, id).unwrap()
@@ -195,8 +196,8 @@ fn target_of(d: json.Doc, id: u32, star: List[u8], dir: List[u8], imports: bool)
     if kind == json.OBJECT {
         for i in 0..json.len(d, id) {
             let key = json.as_str(d, json.key_at(d, id, i).unwrap()).unwrap()
-            if condition_holds(key) {
-                match target_of(d, json.val_at(d, id, i).unwrap(), star, dir, imports)? {
+            if condition_holds(key, require) {
+                match target_of(d, json.val_at(d, id, i).unwrap(), star, dir, imports, require)? {
                     Nothing => {}
                     found => { return Ok(found) }
                 }
@@ -207,7 +208,7 @@ fn target_of(d: json.Doc, id: u32, star: List[u8], dir: List[u8], imports: bool)
     if kind == json.ARRAY {
         let mut last: Result[Target, List[u8]] = Ok(Nothing)
         for i in 0..json.len(d, id) {
-            match target_of(d, json.at(d, id, i).unwrap(), star, dir, imports) {
+            match target_of(d, json.at(d, id, i).unwrap(), star, dir, imports, require) {
                 Ok(Nothing) => {}
                 Ok(Hidden) => { last = Ok(Hidden) }
                 Ok(found) => { return Ok(found) }
@@ -221,7 +222,7 @@ fn target_of(d: json.Doc, id: u32, star: List[u8], dir: List[u8], imports: bool)
 
 // Looks `name` up among the keys of `exports` or `imports`: the exact key, or else the
 // pattern with the longest part before its `*`.
-fn match_key(d: json.Doc, table: u32, name: List[u8], dir: List[u8], imports: bool) -> Result[Target, List[u8]] {
+fn match_key(d: json.Doc, table: u32, name: List[u8], dir: List[u8], imports: bool, require: bool) -> Result[Target, List[u8]] {
     let mut best: Option[u32] = None
     let mut best_star = 0 as usize
     let mut best_len = 0 as usize
@@ -230,7 +231,7 @@ fn match_key(d: json.Doc, table: u32, name: List[u8], dir: List[u8], imports: bo
         let key = json.as_str(d, json.key_at(d, table, i).unwrap()).unwrap()
         match bytes.find_byte(key, 42, 0) {
             None => {
-                if bytes.eq(key, name) { return target_of(d, json.val_at(d, table, i).unwrap(), List.new(), dir, imports) }
+                if bytes.eq(key, name) { return target_of(d, json.val_at(d, table, i).unwrap(), List.new(), dir, imports, require) }
             }
             Some(s) => {
                 let after = from(key, s + 1)
@@ -246,13 +247,13 @@ fn match_key(d: json.Doc, table: u32, name: List[u8], dir: List[u8], imports: bo
         }
     }
     match best {
-        Some(v) => target_of(d, v, star, dir, imports)
+        Some(v) => target_of(d, v, star, dir, imports, require)
         None => Ok(Nothing)
     }
 }
 
 // `subpath` is "." or starts with "./".
-fn exported(d: json.Doc, exports: u32, subpath: List[u8], dir: List[u8]) -> Found uses fs {
+fn exported(d: json.Doc, exports: u32, subpath: List[u8], dir: List[u8], require: bool) -> Found uses fs {
     let mut sugar = json.kind(d, exports) != json.OBJECT
     if !sugar {
         match json.key_at(d, exports, 0) {
@@ -261,9 +262,9 @@ fn exported(d: json.Doc, exports: u32, subpath: List[u8], dir: List[u8]) -> Foun
         }
     }
     let target = if !sugar {
-        match_key(d, exports, subpath, dir, false)?
+        match_key(d, exports, subpath, dir, false, require)?
     } else if is(subpath, ".") {
-        target_of(d, exports, List.new(), dir, false)?
+        target_of(d, exports, List.new(), dir, false, require)?
     } else {
         Nothing
     }
@@ -294,7 +295,7 @@ fn name_len(specifier: List[u8]) -> Option[usize] {
     if bad { None } else { Some(end) }
 }
 
-fn package(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
+fn package(specifier: List[u8], referrer: List[u8], require: bool) -> Found uses fs {
     let end = match name_len(specifier) {
         Some(n) => n
         None => { return Err(sys.lit("not a valid package name")) }
@@ -311,7 +312,7 @@ fn package(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
             }
             match json.field(d, d.root, "exports") {
                 Some(e) => {
-                    if own && !json.is_null(d, e) { return exported(d, e, subpath, dir) }
+                    if own && !json.is_null(d, e) { return exported(d, e, subpath, dir, require) }
                 }
                 None => {}
             }
@@ -327,7 +328,7 @@ fn package(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
             Some(d) => {
                 match json.field(d, d.root, "exports") {
                     Some(e) => {
-                        if !json.is_null(d, e) { return exported(d, e, subpath, dir) }
+                        if !json.is_null(d, e) { return exported(d, e, subpath, dir, require) }
                     }
                     None => {}
                 }
@@ -343,19 +344,19 @@ fn package(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
 }
 
 // `#name`, from the `imports` of the file's own package.
-fn internal(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
+fn internal(specifier: List[u8], referrer: List[u8], require: bool) -> Found uses fs {
     match scope_of(referrer)? {
         Some((dir, d)) => {
             match json.field(d, d.root, "imports") {
                 Some(table) => {
-                    match match_key(d, table, specifier, dir, true)? {
+                    match match_key(d, table, specifier, dir, true, require)? {
                         File(p) => {
                             return match file_at(p) {
                                 Some(q) => Ok(q)
                                 None => Err(say("the package's imports name a file that does not exist: ", p, "", List.new()))
                             }
                         }
-                        Package(name) => { return package(name, referrer) }
+                        Package(name) => { return package(name, referrer, require) }
                         _ => {}
                     }
                 }
@@ -453,7 +454,7 @@ fn extended(d: json.Doc, file: List[u8]) -> List[List[u8]] uses fs {
             out.push(if is_file(p) { p } else { bytes.concat(p, sys.lit(".json")) })
         } else {
             // A shared configuration package that is not installed must not stop the program.
-            match package(one, file) {
+            match package(one, file, false) {
                 Ok(p) => out.push(p)
                 Err(_) => {}
             }
@@ -595,7 +596,7 @@ fn config_of(referrer: List[u8]) -> Option[List[u8]] uses fs {
 }
 
 /// A specifier that is not a path, imported by the file `referrer`.
-pub fn resolve(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
+pub fn resolve(specifier: List[u8], referrer: List[u8], require: bool) -> Found uses fs {
     if starts(specifier, "node:") { return Err(sys.lit("bao does not have this module yet")) }
     match config_of(referrer) {
         Some(file) => {
@@ -606,5 +607,13 @@ pub fn resolve(specifier: List[u8], referrer: List[u8]) -> Found uses fs {
         }
         None => {}
     }
-    if starts(specifier, "#") { internal(specifier, referrer) } else { package(specifier, referrer) }
+    if starts(specifier, "#") { internal(specifier, referrer, require) } else { package(specifier, referrer, require) }
+}
+
+/// What the package.json of the file's package says it is: `type`, or None.
+pub fn type_of(file: List[u8]) -> Result[Option[List[u8]], List[u8]] uses fs {
+    match scope_of(file)? {
+        Some((_, d)) => Ok(text_of(d, d.root, sys.lit("type")))
+        None => Ok(None)
+    }
 }

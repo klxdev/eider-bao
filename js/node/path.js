@@ -13,19 +13,19 @@ const squash = (path, absolute) => {
   }
   return out.join('/');
 };
-export const sep = '/', delimiter = ':';
-export const isAbsolute = (path) => check(path).startsWith('/');
-export const normalize = (path) => {
+const sep = '/', delimiter = ':';
+const isAbsolute = (path) => check(path).startsWith('/');
+const normalize = (path) => {
   if (check(path) === '') return '.';
   const absolute = path.startsWith('/'), middle = squash(path, absolute);
   if (!middle) return absolute ? '/' : path.endsWith('/') ? './' : '.';
   return `${absolute ? '/' : ''}${middle}${path.endsWith('/') ? '/' : ''}`;
 };
-export const join = (...parts) => {
+const join = (...parts) => {
   const all = parts.filter((part) => check(part) !== '').join('/');
   return all === '' ? '.' : normalize(all);
 };
-export const resolve = (...parts) => {
+const resolve = (...parts) => {
   let path = '';
   for (let i = parts.length - 1; i >= 0 && !path.startsWith('/'); i--) {
     if (check(parts[i], `paths[${i}]`) !== '') path = path ? `${parts[i]}/${path}` : parts[i];
@@ -33,33 +33,33 @@ export const resolve = (...parts) => {
   if (!path.startsWith('/')) path = `${process.cwd()}/${path}`;
   return `/${squash(path, true)}`;
 };
-export const dirname = (path) => {
+const dirname = (path) => {
   const trimmed = check(path).replace(/(?!^)\/+$/, ''), at = trimmed.lastIndexOf('/');
   if (at === 1 && trimmed[0] === '/') return '//';
   return at < 0 ? '.' : trimmed.slice(0, at) || '/';
 };
-export const basename = (path, suffix) => {
+const basename = (path, suffix) => {
   if (suffix !== undefined && check(path) === suffix) return '';
   const name = check(path).replace(/\/+$/, '').split('/').at(-1);
   return suffix && name !== suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
 };
-export const extname = (path) => /(?!^)\.[^.]*$/.exec(basename(path).replace(/^\.\.$/, ''))?.[0] ?? '';
-export const relative = (from, to) => {
+const extname = (path) => /(?!^)\.[^.]*$/.exec(basename(path).replace(/^\.\.$/, ''))?.[0] ?? '';
+const relative = (from, to) => {
   const a = resolve(from).split('/').filter(Boolean), b = resolve(to).split('/').filter(Boolean);
   let same = 0;
   while (same < a.length && same < b.length && a[same] === b[same]) same++;
   return [...a.slice(same).map(() => '..'), ...b.slice(same)].join('/');
 };
-export const parse = (path) => {
+const parse = (path) => {
   const base = basename(path), ext = extname(path), root = path.startsWith('/') ? '/' : '';
   const dir = path.replace(/\/+$/, '').includes('/') ? dirname(path) : root;
   return { root, dir, base, ext, name: ext ? base.slice(0, -ext.length) : base };
 };
-export const format = ({ dir, root = '', base, name = '', ext = '' }) => {
+const format = ({ dir, root = '', base, name = '', ext = '' }) => {
   const file = base || `${name}${ext && !ext.startsWith('.') ? '.' : ''}${ext}`;
   return !dir ? root + file : dir === root ? dir + file : `${dir}/${file}`;
 };
-export const toNamespacedPath = (path) => path;
-export const posix = { sep, delimiter, isAbsolute, normalize, join, resolve, dirname, basename, extname, relative, parse, format, toNamespacedPath };
+const toNamespacedPath = (path) => path;
+const posix = { sep, delimiter, isAbsolute, normalize, join, resolve, dirname, basename, extname, relative, parse, format, toNamespacedPath };
 posix.posix = posix;
-export default posix;
+module.exports = posix;

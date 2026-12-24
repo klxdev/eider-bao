@@ -4,6 +4,7 @@ import core.sys
 import std.fs
 import std.path
 import std.bytes
+import bao_core.commonjs
 import bao_core.packages
 import bao_core.typescript
 
@@ -16,7 +17,7 @@ pub fn done(code: i32, data: List[u8]) -> i32 uses ffi {
 
 /// `referrer` is the absolute path of the importing file, or "" for the entry module.
 /// The answer has no symlinks, so that a linked package is one module wherever it is used.
-pub fn resolve_path(specifier: List[u8], referrer: List[u8]) -> packages.Found uses fs {
+pub fn resolve_path(specifier: List[u8], referrer: List[u8], require: bool) -> packages.Found uses fs {
     let entry = referrer.len() == 0
     let above = bytes.starts_with(specifier, sys.lit("../")) || bytes.eq(specifier, sys.lit(".."))
     let relative = above || bytes.starts_with(specifier, sys.lit("./")) || bytes.eq(specifier, sys.lit("."))
@@ -35,7 +36,7 @@ pub fn resolve_path(specifier: List[u8], referrer: List[u8]) -> packages.Found u
             None => { return Err(sys.lit("no such file")) }
         }
     } else {
-        packages.resolve(specifier, referrer)?
+        packages.resolve(specifier, referrer, require)?
     }
     match fs.canonical(found) {
         Ok(p) => Ok(p)
@@ -43,29 +44,89 @@ pub fn resolve_path(specifier: List[u8], referrer: List[u8]) -> packages.Found u
     }
 }
 
-pub fn resolve(specifier: List[u8], referrer: List[u8]) -> i32 uses fs, ffi {
-    match resolve_path(specifier, referrer) {
+pub fn resolve(specifier: List[u8], referrer: List[u8], require: bool) -> i32 uses fs, ffi {
+    match resolve_path(specifier, referrer, require) {
         Ok(p) => done(0, p)
         Err(e) => done(1, e)
     }
 }
 
-/// A module's JavaScript. Answers 1 if it cannot be read, 2 if it is not valid.
+/// A module's JavaScript: 0 if it is an ES module, 3 if it is CommonJS, 4 if it could be both (it
+/// is what `import` or `require` makes of it). Answers 1 if it cannot
+/// be read, 2 if it is not valid.
 pub fn load(file: List[u8]) -> i32 uses fs, ffi {
     let text = match fs.read(file) {
         Ok(b) => b
         Err(e) => { return done(1, e.bytes()) }
     }
-    match packages.compiler_options(file) {
+    let js = match packages.compiler_options(file) {
         Ok(Some(options)) => {
             match typescript.compile(text, options) {
-                Ok(js) => done(0, js)
-                Err(e) => done(2, place(file, text, e))
+                Ok(js) => js
+                Err(e) => { return done(2, place(file, text, e)) }
             }
         }
-        Ok(None) => done(0, text)
+        Ok(None) => text
+        Err(e) => { return done(1, e) }
+    }
+    match kind(file, js) {
+        Ok(k) => done(k, js)
         Err(e) => done(1, e)
     }
+}
+
+// The extension and the package's `type` say it. Where they do not, or where they say CommonJS
+// and the file has import or export statements, the file itself does.
+fn kind(file: List[u8], js: List[u8]) -> Result[i32, List[u8]] uses fs {
+    if bytes.ends_with(file, sys.lit(".mjs")) || bytes.ends_with(file, sys.lit(".mts")) { return Ok(0) }
+    if bytes.ends_with(file, sys.lit(".cjs")) { return Ok(3) }
+    let mut old = bytes.ends_with(file, sys.lit(".cts"))
+    match packages.type_of(file)? {
+        Some(t) => {
+            if bytes.eq(t, sys.lit("module")) && !old { return Ok(0) }
+            old = old || bytes.eq(t, sys.lit("commonjs"))
+        }
+        None => {}
+    }
+    let s = commonjs.scan(js)
+    if s.esm { return Ok(0) }
+    // Installed packages without a `type` are CommonJS.
+    if old || s.commonjs || bytes.find(file, sys.lit("/node_modules/"), 0).is_some() { return Ok(3) }
+    Ok(4)
+}
+
+/// The names that the CommonJS module `file`, whose JavaScript is `js`, exports, each ended by a
+/// NUL. A name that starts with byte 1 is a module of the host's, whose names it exports too.
+pub fn names(file: List[u8], js: List[u8]) -> i32 uses fs, ffi {
+    let mut out: List[List[u8]] = List.new()
+    let mut seen: List[List[u8]] = List[file]
+    let mut todo: List[(List[u8], List[u8])] = List[(file, js)]
+    while todo.len() > 0 {
+        let (at, text) = todo.pop().unwrap()
+        let s = commonjs.scan(text)
+        for n in s.names { out.push(n) }
+        for specifier in s.from {
+            match resolve_path(specifier, at, true) {
+                Ok(next) => {
+                    let mut known = bytes.ends_with(next, sys.lit(".json"))
+                    for p in seen { known = known || bytes.eq(p, next) }
+                    if known { continue }
+                    seen.push(next)
+                    match fs.read(next) {
+                        Ok(b) => { todo.push((next, b)) }
+                        Err(_) => {}
+                    }
+                }
+                Err(_) => { out.push(bytes.concat(List[1 as u8], specifier)) }
+            }
+        }
+    }
+    let mut all: List[u8] = List.new()
+    for n in out {
+        bytes.append(inout all, n)
+        all.push(0)
+    }
+    done(0, all)
 }
 
 /// `Bao.Transpiler`: `settings` is the kind of file ("tsx"), the module that JSX imports from,

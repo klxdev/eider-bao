@@ -6,8 +6,8 @@ const wait = (start, stop, value, { signal, ref = true } = {}) => new Promise((r
   if (!ref) timer.unref?.();
   signal?.addEventListener('abort', aborted, { once: true });
 });
-export const setTimeout = (delay, value, options) => wait((done) => globalThis.setTimeout(done, delay), clearTimeout, value, options);
-export const setImmediate = (value, options) => wait((done) => globalThis.setImmediate(done), clearImmediate, value, options);
-export async function* setInterval(delay, value, options) { while (true) yield await setTimeout(delay, value, options); }
-export const scheduler = { wait: (delay, options) => setTimeout(delay, undefined, options), yield: () => setImmediate() };
-export default { setTimeout, setImmediate, setInterval, scheduler };
+const setTimeout = (delay, value, options) => wait((done) => globalThis.setTimeout(done, delay), clearTimeout, value, options);
+const setImmediate = (value, options) => wait((done) => globalThis.setImmediate(done), clearImmediate, value, options);
+async function* setInterval(delay, value, options) { while (true) yield await setTimeout(delay, value, options); }
+const scheduler = { wait: (delay, options) => setTimeout(delay, undefined, options), yield: () => setImmediate() };
+module.exports = { setTimeout, setImmediate, setInterval, scheduler };

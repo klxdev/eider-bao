@@ -1,0 +1,414 @@
+// CommonJS modules, read without running them: whether a file is one, and which names it
+// exports, so that ES modules can import them by name. Node does the same, and finds the
+// same forms: assignments to `exports` and `module.exports`, `Object.defineProperty`, and what
+// TypeScript, Babel and esbuild write for `export *`.
+import core.sys
+import std.bytes
+
+pub type Scan = {
+    esm: bool, // has import or export statements, import.meta or a top-level await
+    commonjs: bool, // uses require, module, exports, __filename or __dirname
+    names: List[List[u8]],
+    // Specifiers of modules whose names this one exports too.
+    from: List[List[u8]],
+}
+
+type Reader = {
+    src: List[u8],
+    at: usize,
+    // For each open bracket: which one, and whether a `/` after its end starts a regular
+    // expression.
+    open: List[(u8, bool)],
+    last: u8, // the last byte of the token before, 0 at the start
+    regex: bool, // whether a `/` here starts a regular expression
+    word: List[u8], // the token before, if it is a word
+    out: Scan,
+    required: List[(List[u8], List[u8])], // variable, specifier: `var a = require("b")`
+}
+
+fn is(a: List[u8], b: str) -> bool { bytes.eq(a, sys.lit(b)) }
+fn word_byte(b: u8) -> bool { bytes.is_ident(b) || b == 36 || b >= 128 }
+
+// Words after which an expression starts.
+fn before_value(w: List[u8]) -> bool {
+    for k in List["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"] {
+        if is(w, k) { return true }
+    }
+    false
+}
+
+impl Reader {
+    fn byte(self, i: usize) -> u8 { if i < self.src.len() { self.src[i] } else { 0 } }
+
+    // The first place from `i` on that is not space or a comment.
+    fn skip(self, i: usize) -> usize {
+        let mut i = i
+        let n = self.src.len()
+        while i < n {
+            let c = self.src[i]
+            if bytes.is_space(c) || c == 11 || c == 12 {
+                i += 1
+            } else if c == 47 && self.byte(i + 1) == 47 {
+                i = bytes.find_byte(self.src, 10, i).unwrap_or(n)
+            } else if c == 47 && self.byte(i + 1) == 42 {
+                i = bytes.find(self.src, sys.lit("*/"), i + 2).unwrap_or(n) + 2
+            } else {
+                return i
+            }
+        }
+        n
+    }
+
+    fn word_end(self, i: usize) -> usize {
+        let mut j = i
+        while j < self.src.len() && word_byte(self.src[j]) { j += 1 }
+        j
+    }
+
+    // The place after the text `t` if it is the next token at `i`.
+    fn eat(self, i: usize, t: str) -> Option[usize] {
+        let i = self.skip(i)
+        let want = sys.lit(t)
+        if i + want.len() > self.src.len() { return None }
+        for k in 0..want.len() {
+            if self.src[i + k] != want[k] { return None }
+        }
+        let end = i + want.len()
+        if word_byte(want[want.len() - 1]) && word_byte(self.byte(end)) { return None }
+        Some(end)
+    }
+
+    // A string without escapes, at `i`: its text and the place after it.
+    fn text(self, i: usize) -> Option[(List[u8], usize)] {
+        let i = self.skip(i)
+        let q = self.byte(i)
+        if q != 34 && q != 39 { return None }
+        let mut j = i + 1
+        while j < self.src.len() && self.src[j] != q {
+            if self.src[j] == 92 || self.src[j] == 10 { return None }
+            j += 1
+        }
+        Some((bytes.slice(self.src, i + 1, j), j + 1))
+    }
+
+    fn name(self, i: usize) -> Option[(List[u8], usize)] {
+        let i = self.skip(i)
+        let end = self.word_end(i)
+        if end == i || bytes.is_digit(self.byte(i)) { return None }
+        Some((bytes.slice(self.src, i, end), end))
+    }
+
+    // `require("x")` at `i`, also inside calls such as `_interopRequireWildcard(...)`.
+    fn required_at(self, i: usize, wrapped: bool) -> Option[(List[u8], usize)] {
+        if let Some(a) = self.eat(i, "require") {
+            if let Some(b) = self.eat(a, "(") {
+                if let Some((x, c)) = self.text(b) {
+                    if let Some(d) = self.eat(c, ")") { return Some((x, d)) }
+                }
+            }
+            return None
+        }
+        if !wrapped { return None }
+        // name(…, name.name(…
+        match self.name(i) {
+            Some((_, first)) => {
+                let mut a = first
+                while let Some(dot) = self.eat(a, ".") {
+                    match self.name(dot) {
+                        Some((_, b)) => { a = b }
+                        None => { return None }
+                    }
+                }
+                match self.eat(a, "(") {
+                    Some(b) => self.required_at(b, false)
+                    None => None
+                }
+            }
+            None => None
+        }
+    }
+
+    fn add(inout self, name: List[u8]) {
+        for n in self.out.names {
+            if bytes.eq(n, name) { return }
+        }
+        self.out.names.push(name)
+    }
+
+    // After `exports`: `.name =` or `["name"] =`. More names may follow in the same statement,
+    // which the main loop finds.
+    fn member(inout self, i: usize) {
+        let found = if let Some(a) = self.eat(i, ".") {
+            self.name(a)
+        } else if let Some(a) = self.eat(i, "[") {
+            match self.text(a) {
+                Some((x, b)) => {
+                    match self.eat(b, "]") {
+                        Some(c) => Some((x, c))
+                        None => None
+                    }
+                }
+                None => None
+            }
+        } else {
+            None
+        }
+        if let Some((x, end)) = found {
+            if let Some(eq) = self.eat(end, "=") {
+                if self.byte(eq) != 61 && self.byte(eq) != 62 { self.add(x) }
+            }
+        }
+    }
+
+    // After `module.exports =`.
+    fn whole(inout self, i: usize) {
+        if let Some((x, _)) = self.required_at(i, false) {
+            self.out.from.push(x)
+            return
+        }
+        let mut at = match self.eat(i, "{{") {
+            Some(a) => a
+            None => { return }
+        }
+        // Members until one whose value is more than a name.
+        while true {
+            if let Some(a) = self.eat(at, "...") {
+                match self.required_at(a, false) {
+                    Some((x, b)) => {
+                        self.out.from.push(x)
+                        at = b
+                    }
+                    None => { return }
+                }
+            } else {
+                let key = match self.text(at) {
+                    Some(k) => Some(k)
+                    None => self.name(at)
+                }
+                match key {
+                    Some((x, b)) => {
+                        at = b
+                        let ends = self.byte(self.skip(b))
+                        if ends != 44 && ends != 125 && ends != 58 { return }
+                        self.add(x)
+                        if let Some(c) = self.eat(b, ":") {
+                            match self.name(c) {
+                                Some((_, d)) => { at = d }
+                                None => { return }
+                            }
+                            while let Some(dot) = self.eat(at, ".") {
+                                match self.name(dot) {
+                                    Some((_, d)) => { at = d }
+                                    None => { return }
+                                }
+                            }
+                        }
+                    }
+                    None => { return }
+                }
+            }
+            match self.eat(at, ",") {
+                Some(a) => { at = a }
+                None => { return }
+            }
+        }
+    }
+
+    // After `Object`.
+    fn object(inout self, i: usize) {
+        if let Some(a) = self.eat(i, ".") {
+            if let Some(b) = self.eat(a, "defineProperty") {
+                if let Some(c) = self.eat(b, "(") {
+                    let target = match self.eat(c, "exports") {
+                        Some(d) => Some(d)
+                        None => self.eat(c, "module.exports")
+                    }
+                    if let Some(d) = target {
+                        if let Some(e) = self.eat(d, ",") {
+                            if let Some((x, f)) = self.text(e) {
+                                if self.eat(f, ",").is_some() { self.add(x) }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(b) = self.eat(a, "keys") {
+                // Object.keys(_x).forEach(function (key) { … exports … }), from Babel
+                if let Some(c) = self.eat(b, "(") {
+                    if let Some((variable, d)) = self.name(c) {
+                        if let Some(e) = self.eat(d, ")") {
+                            if let Some(f) = self.eat(e, ".forEach") {
+                                let end = if f + 400 < self.src.len() { f + 400 } else { self.src.len() }
+                                if bytes.find(bytes.slice(self.src, f, end), sys.lit("exports"), 0).is_none() { return }
+                                for (v, x) in self.required {
+                                    if bytes.eq(v, variable) { self.out.from.push(x) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A word that is not a member's name. `start` is where it begins; self.at is after it.
+    fn see(inout self, w: List[u8]) {
+        let after = self.at
+        let top = self.open.len() == 0
+        if is(w, "require") {
+            if self.eat(after, "(").is_some() || self.eat(after, ".").is_some() { self.out.commonjs = true }
+        } else if is(w, "exports") {
+            let next = self.byte(self.skip(after))
+            if next != 58 { self.out.commonjs = true }
+            self.member(after)
+        } else if is(w, "module") {
+            if let Some(a) = self.eat(after, ".") {
+                if let Some(b) = self.eat(a, "exports") {
+                    self.out.commonjs = true
+                    match self.eat(b, "=") {
+                        Some(c) => { if self.byte(c) != 61 { self.whole(c) } }
+                        None => { self.member(b) }
+                    }
+                }
+            }
+        } else if is(w, "__dirname") || is(w, "__filename") {
+            self.out.commonjs = true
+        } else if is(w, "Object") {
+            self.object(after)
+        } else if is(w, "__exportStar") || is(w, "__export") {
+            if let Some(a) = self.eat(after, "(") {
+                if let Some((x, _)) = self.required_at(a, false) { self.out.from.push(x) }
+            }
+        } else if is(w, "var") || is(w, "let") || is(w, "const") {
+            if let Some((v, a)) = self.name(after) {
+                if let Some(b) = self.eat(a, "=") {
+                    if let Some((x, _)) = self.required_at(b, true) { self.required.push((v, x)) }
+                }
+            }
+        } else if is(w, "import") {
+            let next = self.byte(self.skip(after))
+            if next == 46 { self.out.esm = true }
+            // import "x", import x, import { x }, import * as x
+            if top && (next == 34 || next == 39 || next == 123 || next == 42 || word_byte(next)) { self.out.esm = true }
+        } else if is(w, "export") {
+            let next = self.byte(self.skip(after))
+            if top && (next == 123 || next == 42 || word_byte(next)) { self.out.esm = true }
+        } else if top && is(w, "await") {
+            self.out.esm = true
+        }
+    }
+
+    // A template from after its backquote, or from after the `}` of a part of it.
+    fn template(inout self) {
+        let n = self.src.len()
+        while self.at < n {
+            let c = self.src[self.at]
+            self.at += 1
+            if c == 92 {
+                self.at += 1
+            } else if c == 96 {
+                self.last = 96
+                self.regex = false
+                return
+            } else if c == 36 && self.byte(self.at) == 123 {
+                self.at += 1
+                self.open.push((96, false))
+                self.last = 123
+                self.regex = true
+                return
+            }
+        }
+    }
+
+    fn skip_regex(inout self) {
+        let n = self.src.len()
+        let mut class = false
+        self.at += 1
+        while self.at < n {
+            let c = self.src[self.at]
+            self.at += 1
+            if c == 92 {
+                self.at += 1
+            } else if c == 91 {
+                class = true
+            } else if c == 93 {
+                class = false
+            } else if (c == 47 && !class) || c == 10 {
+                break
+            }
+        }
+        self.at = self.word_end(self.at)
+        self.last = 47
+        self.regex = false
+    }
+
+    fn run(inout self) {
+        let n = self.src.len()
+        if n > 1 && self.src[0] == 35 && self.src[1] == 33 { self.at = bytes.find_byte(self.src, 10, 0).unwrap_or(n) }
+        while true {
+            self.at = self.skip(self.at)
+            if self.at >= n { return }
+            let c = self.src[self.at]
+            if word_byte(c) {
+                let start = self.at
+                self.at = self.word_end(start)
+                let member = self.last == 46
+                let mut w: List[u8] = List.new()
+                // Longer words mean nothing here.
+                if self.at - start <= 12 { w = bytes.slice(self.src, start, self.at) }
+                if !member && w.len() > 1 { self.see(w) }
+                // tslib_1.__exportStar(require("x"), exports)
+                if member && is(w, "__exportStar") { self.see(w) }
+                self.regex = !member && before_value(w)
+                self.word = if member { List.new() } else { w }
+                self.last = 97
+                continue
+            }
+            if c == 34 || c == 39 {
+                let mut j = self.at + 1
+                while j < n && self.src[j] != c {
+                    if self.src[j] == 92 { j += 1 }
+                    j += 1
+                }
+                self.at = j + 1
+                self.last = 34
+                self.regex = false
+            } else if c == 96 {
+                self.at += 1
+                self.template()
+            } else if c == 47 && self.regex {
+                self.skip_regex()
+            } else if c == 40 || c == 91 || c == 123 {
+                let control = self.last == 97 && (is(self.word, "if") || is(self.word, "while") || is(self.word, "for") || is(self.word, "with"))
+                let block = self.last != 61 && self.last != 40 && self.last != 44 && self.last != 58 && self.last != 91 && !(self.last == 97 && is(self.word, "return"))
+                let after = if c == 40 { control } else { c == 123 && block }
+                self.open.push((c, after))
+                self.at += 1
+                self.last = c
+                self.regex = true
+            } else if c == 41 || c == 93 || c == 125 {
+                self.at += 1
+                self.last = c
+                self.regex = false
+                match self.open.pop() {
+                    Some((kind, after)) => {
+                        self.regex = after
+                        if kind == 96 && c == 125 { self.template() }
+                    }
+                    None => {}
+                }
+            } else {
+                // x++ / 2
+                let twice = (c == 43 || c == 45) && self.last == c && self.at > 0 && self.src[self.at - 1] == c
+                self.at += 1
+                self.last = c
+                self.regex = !twice
+            }
+        }
+    }
+}
+
+pub fn scan(src: List[u8]) -> Scan {
+    let mut r = Reader(src, 0, List.new(), 0, true, List.new(), Scan(false, false, List.new(), List.new()), List.new())
+    r.run()
+    r.out
+}

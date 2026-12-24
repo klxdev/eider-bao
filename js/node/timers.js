@@ -1,3 +1,3 @@
 // node:timers
-export const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = globalThis;
-export default { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate };
+const { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate } = globalThis;
+module.exports = { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate, promises: require('timers/promises') };

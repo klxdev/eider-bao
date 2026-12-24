@@ -1,0 +1,141 @@
+// CommonJS: `require` and `module`, and how ES modules import such modules. The files are found
+// and read by core/resolve.ei; the `node:` modules in js/node are CommonJS modules too.
+const requireCache = Object.create(null), builtinCache = new Map();
+let mainModule, mainPath;
+
+const requireBuiltin = (key) => {
+  const name = key.startsWith('node:') ? key.slice(5) : key;
+  let module = builtinCache.get(name);
+  if (!module) {
+    module = { exports: {} };
+    builtinCache.set(name, module);
+    const run = __bao_builtin(name);
+    if (run) run(module.exports, requireBuiltin, module, name, '');
+    else module.exports = missingModule(name);
+  }
+  return module.exports;
+};
+// Stands for a module of Node's that bao does not have. Many packages load one that they seldom
+// use, so the error comes when it is used, and says what is missing.
+const missing = new WeakSet();
+const missingModule = (name) => {
+  const stand = new Proxy({}, {
+    get(target, key) {
+      if (typeof key === 'symbol' || key === '__esModule' || key === 'then' || key === 'default') return target[key];
+      return (target[key] ??= function () {
+        throw Object.assign(new Error(`bao does not have node:${name} yet (${key} was called)`), { code: 'ERR_METHOD_NOT_IMPLEMENTED' });
+      });
+    },
+  });
+  missing.add(stand);
+  return stand;
+};
+
+const directoryOf = (path) => path.slice(0, path.lastIndexOf('/')) || '/';
+class Module {
+  constructor(id = '', parent) {
+    this.id = id;
+    this.path = directoryOf(id);
+    this.exports = {};
+    this.filename = id;
+    this.loaded = false;
+    this.children = [];
+    this.paths = [];
+    for (let at = this.path; ; at = directoryOf(at)) {
+      if (!at.endsWith('/node_modules')) this.paths.push(`${at === '/' ? '' : at}/node_modules`);
+      if (at === '/') break;
+    }
+    Object.defineProperty(this, 'parent', { value: parent, writable: true, configurable: true });
+    parent?.children.push(this);
+  }
+  require(name) { return requireFrom(this.filename, this)(name); }
+}
+
+const loadCommonJS = (path, parent) => {
+  if (path.startsWith('node:')) return requireBuiltin(path);
+  const known = requireCache[path];
+  if (known) return known.exports;
+  const module = requireCache[path] = new Module(path, parent);
+  if (path === mainPath && !mainModule) {
+    mainModule = module;
+    module.id = '.';
+  }
+  let done = false;
+  try {
+    if (path.endsWith('.json')) {
+      const text = __bao_decode(__bao_file(1, path), false);
+      try { module.exports = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text); } catch (error) {
+        error.message = `${path}: ${error.message}`;
+        throw error;
+      }
+    } else if (path.endsWith('.node')) {
+      throw Object.assign(new Error(`bao cannot load native addons: ${path}`), { code: 'ERR_DLOPEN_FAILED' });
+    } else {
+      const run = __bao_commonjs(path);
+      if (run) run.call(module.exports, module.exports, requireFrom(path, module), module, path, module.path);
+      else module.exports = fromESModule(__bao_require_module(path));
+    }
+    module.loaded = done = true;
+  } finally {
+    // A module that failed runs again when it is asked for again.
+    if (!done) Reflect.deleteProperty(requireCache, path);
+  }
+  return module.exports;
+};
+// What `require` of an ES module gives, as in Node: its namespace, marked so that compiled code
+// finds the default export; or what it exports under the name "module.exports".
+const fromESModule = (names) => {
+  if ('module.exports' in names) return names['module.exports'];
+  if (!('default' in names) || '__esModule' in names) return names;
+  const out = Object.create(null, { [Symbol.toStringTag]: { value: 'Module' } });
+  for (const name of [...Object.keys(names), '__esModule']) Object.defineProperty(out, name, { get: () => (name === '__esModule' ? true : names[name]), enumerable: true });
+  return out;
+};
+const requireFrom = (file, parent) => {
+  const find = (name, from = file) => {
+    if (typeof name !== 'string' || !name) throw Object.assign(new TypeError('The "id" argument must be a string that is not empty.'), { code: 'ERR_INVALID_ARG_TYPE' });
+    return __bao_resolve(name, from);
+  };
+  const require = (name) => loadCommonJS(find(name), parent);
+  require.resolve = (name, options) => {
+    let path;
+    if (!options?.paths) path = find(name);
+    else {
+      let failed;
+      for (const directory of options.paths) {
+        try { path = find(name, `${directory}/_`); break; } catch (error) { failed = error; }
+      }
+      if (path === undefined) throw failed ?? new Error(`Cannot find module '${name}'`);
+    }
+    return path.startsWith('node:') && !name.startsWith('node:') ? name : path;
+  };
+  require.resolve.paths = (name) => (/^\.\.?(\/|$)/.test(name) ? [directoryOf(file)] : new Module(file).paths);
+  require.cache = requireCache;
+  require.main = mainModule;
+  return require;
+};
+
+// The source of the ES module that stands for a CommonJS one or a `node:` module: its default
+// export is `module.exports`, and the names found in it are exports too. `names` has each one
+// ended by a NUL; one that starts with \x01 is a `node:` module whose names count as well.
+// `entry` is true for the program itself.
+__bao_on_module((key, names, entry) => {
+  let list;
+  if (names === undefined) list = Object.keys(requireBuiltin(key));
+  else {
+    if (entry) mainPath = key;
+    list = names.split('\0').slice(0, -1).flatMap((name) => {
+      if (name[0] !== '\x01') return [name];
+      try { return Object.keys(requireBuiltin(__bao_resolve(name.slice(1), key))); } catch { return []; }
+    });
+  }
+  list = [...new Set(list)].filter((name) => name !== 'default' && name !== 'module.exports' && name.isWellFormed());
+  let source = `const m = __bao_import(${JSON.stringify(key)}), o = Object(m ?? {}); export { m as default, m as "module.exports" };\n`;
+  if (list.length) {
+    source += `const ${list.map((name, i) => `$${i} = o[${JSON.stringify(name)}]`).join(', ')};\n`;
+    source += `export { ${list.map((name, i) => `$${i} as ${JSON.stringify(name)}`).join(', ')} };\n`;
+  }
+  return source;
+});
+Object.defineProperty(globalThis, '__bao_import', { value: (key) => loadCommonJS(key) });
+Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module });
