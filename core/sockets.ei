@@ -1,0 +1,446 @@
+// Connections that JavaScript writes to and hears from piece by piece: streamed answers,
+// WebSockets (both ends) and plain or TLS sockets. Each has an id. JavaScript queues pieces for
+// it, and every piece is confirmed when it is written; what arrives is told as events.
+import core.sys
+import std.bytes
+import std.chan
+import std.net
+import std.stream
+import std.sync
+import std.task
+import std.time
+import http
+import http.client
+import http.secure
+import http.transport
+import http.ws
+
+/// Something to send. `op` is the operation to settle when it is written.
+pub type Piece = { op: i64, kind: i32, data: List[u8] }
+
+// Kinds of piece; js/sockets.js has the same list.
+pub const BINARY: i32 = 0
+pub const TEXT: i32 = 1
+pub const CLOSE: i32 = 2 // a WebSocket's: the code in two bytes, then the reason
+pub const PING: i32 = 3
+pub const END: i32 = 4 // nothing more is sent
+pub const KILL: i32 = 5 // the connection ends now
+
+// What JavaScript is told.
+pub const GOT_TEXT: i32 = 1
+pub const GOT_BINARY: i32 = 2
+pub const CLOSED: i32 = 3 // always the last: a code in two bytes and a reason
+pub const OPENED: i32 = 4
+pub const FAILED: i32 = 5 // why there is no connection
+pub const ACCEPTED: i32 = 6
+pub const ENDED: i32 = 7 // the other side sends nothing more
+
+pub type Tell = fn(i64, i32, List[u8]) -> ()
+/// Settles an operation.
+pub type Settle = fn(i64, Result[List[u8], String]) -> ()
+
+/// The loop's end of a connection. `more` asks a socket for its next piece.
+pub type Line = { pieces: chan.Channel[Piece], more: chan.Channel[bool] }
+
+pub fn line() -> Line { Line(chan.unbounded(), chan.unbounded()) }
+
+/// How often a connection that cannot be closed from outside looks whether it should end.
+const LOOK: i64 = 2000
+/// A WebSocket that is quiet this long gets a ping; one that does not answer three is gone.
+const QUIET: i64 = 30000
+
+fn code_and(code: i32, reason: List[u8]) -> List[u8] {
+    let mut out = List[((code >> 8) & 255) as u8, (code & 255) as u8]
+    bytes.append(inout out, reason)
+    out
+}
+
+// Writes pieces until the line closes, `write` fails or `END` came. Pieces after that fail.
+fn write_all(l: Line, settle: Settle, quiet: time.Duration, write: fn(Piece) -> Result[bool, String]) uses io, clock {
+    let mut broken: Option[String] = None
+    while true {
+        match l.pieces.recv(time.after(quiet)) {
+            chan.Value(p) => {
+                let op = p.op
+                match broken {
+                    Some(why) => { settle(op, Err(why)) }
+                    None => {
+                        match write(p) {
+                            Ok(goes_on) => {
+                                if !goes_on { broken = Some(String.from("the connection has ended")) }
+                                settle(op, Ok(List.new()))
+                            }
+                            Err(e) => {
+                                broken = Some(e.copy())
+                                settle(op, Err(e))
+                            }
+                        }
+                    }
+                }
+            }
+            chan.Empty => {
+                if broken.is_none() {
+                    match write(Piece(0, PING, List.new())) {
+                        Ok(_) => {}
+                        Err(e) => { broken = Some(e) }
+                    }
+                }
+            }
+            chan.Closed => { return }
+        }
+    }
+}
+
+/// Told when the server drops a connection's function without having run it, as it does when
+/// the client is gone before the head of the answer is sent.
+type Guard = { ran: chan.Channel[bool], watch: Task[()] }
+
+impl Drop for Guard {
+    fn drop(inout self) { self.ran.close_in_drop() }
+}
+
+/// Takes no more pieces, and fails those that are waiting.
+fn give_up(l: Line, settle: Settle) uses io, clock {
+    l.pieces.close()
+    while true {
+        match l.pieces.try_recv() {
+            chan.Value(p) => { settle(p.op, Err(String.from("the client has gone"))) }
+            _ => { return }
+        }
+    }
+}
+
+/// Makes the function for `http.Stream`, so that `id` always gets its `CLOSED`.
+fn guarded(id: i64, l: Line, tell: Tell, settle: Settle, run: fn(http.Duplex) -> ()) -> fn(http.Duplex) -> () uses io, clock, threads {
+    let ran: chan.Channel[bool] = chan.bounded(1)
+    let guard = Guard(ran, spawn(|| -> () {
+        match ran.recv(time.never()) {
+            chan.Value(_) => { return }
+            _ => {}
+        }
+        give_up(l, settle)
+        tell(id, CLOSED, code_and(1006, "the client has gone".bytes()))
+    }))
+    |d: http.Duplex| -> () {
+        let sent = guard.ran.try_send(true)
+        run(d)
+    }
+}
+
+/// The body of a streamed answer: ends at `END`.
+pub fn answer(id: i64, l: Line, tell: Tell, settle: Settle) -> fn(http.Duplex) -> () uses io, clock, threads {
+    guarded(id, l, tell, settle, |d: http.Duplex| -> () {
+        let mut gone = false
+        let mut cut = false
+        while true {
+            match l.pieces.recv(time.never()) {
+                chan.Value(p) => {
+                    if p.kind == KILL || p.kind == END {
+                        cut = p.kind == KILL
+                        settle(p.op, Ok(List.new()))
+                        break
+                    }
+                    match d.write(p.data) {
+                        Ok(_) => { settle(p.op, Ok(List.new())) }
+                        Err(_) => {
+                            settle(p.op, Err(String.from("the client has gone")))
+                            gone = true
+                            break
+                        }
+                    }
+                }
+                _ => { break }
+            }
+        }
+        give_up(l, settle)
+        tell(id, CLOSED, code_and(if gone { 1006 } else { 1000 }, List.new()))
+        // This is how eider-http is told to drop a connection whose answer is not whole.
+        if cut { panic("the answer was cut short") }
+    })
+}
+
+/// `d`, whose reads end soon after `gone` is set.
+fn watched(d: http.Duplex, gone: sync.Lock[bool]) -> http.Duplex uses clock {
+    http.Duplex(|max: usize, dl: time.Deadline| -> Result[List[u8], stream.Error] {
+        while true {
+            if gone.get() { return Err(stream.error(stream.BrokenPipe, "closed")) }
+            match d.read_by(max, time.after_ms(LOOK).earlier(dl)) {
+                Ok(b) => { return Ok(b) }
+                Err(e) => { if e.kind != stream.TimedOut || dl.expired() { return Err(e) } }
+            }
+        }
+        Err(stream.error(stream.Other, "unreachable"))
+    }, d.send, d.stopping)
+}
+
+/// Answers a WebSocket handshake. `protocol` is the subprotocol that JavaScript chose, if any.
+pub fn upgrade(id: i64, q: http.Request, headers: List[http.Header], protocol: List[u8], l: Line, tell: Tell, settle: Settle) -> http.Response uses io, clock, threads {
+    let mut opts = ws.options().limits(16777216, 134217728).idle_timeout(time.millis(QUIET * 3)).with_deflate()
+    if protocol.len() > 0 { opts.protocols.push(protocol) }
+    let gone = sync.lock(false)
+    let mut r = ws.accept(q, opts, |c: ws.Conn| -> () { serve_socket(id, c, l, gone, tell, settle) })
+    match r.stream {
+        Some(s) => {
+            let run = s.run
+            r.stream = Some(http.Stream(guarded(id, l, tell, settle, |d: http.Duplex| -> () { run(watched(d, gone)) }), true))
+            for h in headers { r.headers.push(h) }
+        }
+        None => { tell(id, CLOSED, code_and(1006, "the handshake failed".bytes())) }
+    }
+    r
+}
+
+fn serve_socket(id: i64, c: ws.Conn, l: Line, gone: sync.Lock[bool], tell: Tell, settle: Settle) uses io, clock, threads {
+    tell(id, OPENED, c.subprotocol())
+    let writer = spawn(|| -> () {
+        write_all(l, settle, time.millis(QUIET), |p: Piece| -> Result[bool, String] {
+            let r = if p.kind == TEXT { c.send_text(String.from_bytes(p.data).unwrap_or(String.from(""))) }
+                else if p.kind == BINARY { c.send_binary(p.data) }
+                else if p.kind == PING { c.ping(p.data) }
+                else if p.kind == CLOSE { c.frame(true, 8, p.data) }
+                else {
+                    gone.reset(true)
+                    return Ok(false)
+                }
+            match r {
+                Ok(_) => Ok(p.kind != CLOSE)
+                Err(e) => Err(e.message)
+            }
+        })
+    })
+    let mut last = code_and(1006, List.new())
+    while true {
+        match c.recv() {
+            Ok(ws.Text(s)) => { tell(id, GOT_TEXT, s.bytes()) }
+            Ok(ws.Binary(b)) => { tell(id, GOT_BINARY, b) }
+            Ok(ws.Closed(code, reason)) => {
+                last = code_and(code, reason.bytes())
+                break
+            }
+            Err(e) => {
+                last = code_and(1006, e.message.bytes())
+                break
+            }
+        }
+    }
+    l.pieces.close()
+    writer.join()
+    tell(id, CLOSED, last)
+}
+
+/// An upgrade to a protocol that JavaScript speaks itself: bytes both ways after the head.
+pub fn raw_upgrade(id: i64, status: i32, headers: List[http.Header], l: Line, tell: Tell, settle: Settle) -> http.Response uses io, clock, threads {
+    let mut r = http.response(status)
+    r.headers = headers
+    r.stream = Some(http.Stream(guarded(id, l, tell, settle, |plain: http.Duplex| -> () {
+        let gone = sync.lock(false)
+        let d = watched(plain, gone)
+        carry(id, l, tell, settle, || -> Result[List[u8], String] {
+            match d.read_by(65536, time.never()) {
+                Ok(b) => Ok(b)
+                Err(e) => Err(e.message)
+            }
+        }, |b: List[u8]| -> Result[(), String] {
+            match d.write(b) {
+                Ok(_) => Ok(())
+                Err(e) => Err(e.message)
+            }
+        }, || { gone.reset(true) }, || { gone.reset(true) })
+    }), true))
+    r
+}
+
+/// Bytes both ways until both sides have ended. `read` answers no bytes at the end; `finish`
+/// tells the other side that nothing more comes, and `kill` makes a waiting `read` fail.
+fn carry(id: i64, l: Line, tell: Tell, settle: Settle, read: fn() -> Result[List[u8], String], write: fn(List[u8]) -> Result[(), String], finish: fn(), kill: fn()) uses io, clock, threads {
+    tell(id, OPENED, List.new())
+    let writer = spawn(|| -> () {
+        write_all(l, settle, time.seconds(3600), |p: Piece| -> Result[bool, String] {
+            if p.kind == PING { return Ok(true) }
+            if p.kind == END {
+                finish()
+                return Ok(false)
+            }
+            if p.kind == KILL {
+                l.more.close()
+                kill()
+                return Ok(false)
+            }
+            match write(p.data) {
+                Ok(_) => Ok(true)
+                Err(e) => Err(e)
+            }
+        })
+    })
+    let mut last = code_and(0, List.new())
+    // A piece is read when JavaScript asks for it, so a slow reader slows the sender down.
+    while true {
+        match l.more.recv(time.never()) {
+            chan.Value(_) => {}
+            _ => { break }
+        }
+        match read() {
+            Ok(b) => {
+                if b.len() == 0 {
+                    tell(id, ENDED, List.new())
+                    // JavaScript answers with END or KILL when it has written everything.
+                    let waited = l.more.recv(time.never())
+                    break
+                }
+                tell(id, GOT_BINARY, b)
+            }
+            Err(e) => {
+                last = code_and(1, e.bytes())
+                break
+            }
+        }
+    }
+    l.pieces.close()
+    writer.join()
+    tell(id, CLOSED, last)
+}
+
+fn quietly(r: Result[bool, String]) {}
+
+/// A plain or TLS socket that is open already.
+pub fn socket(id: i64, t: transport.Transport, l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+    carry(id, l, tell, settle, || -> Result[List[u8], String] {
+        match t.read_by(65536, time.never())? {
+            Some(b) => Ok(b)
+            None => Err(String.from("timed out"))
+        }
+    }, |b: List[u8]| -> Result[(), String] {
+        if t.send_by(b, time.after(time.seconds(300))) { Ok(()) } else { Err(String.from("Broken pipe")) }
+    }, || {
+        match t.sec {
+            Some(s) => {
+                let notify = s.notify
+                notify(200)
+            }
+            None => {}
+        }
+        quietly(net.shutdown(t.fd, net.SHUT_WRITE))
+    }, || { quietly(net.shutdown(t.fd, net.SHUT_BOTH)) })
+    t.close_now()
+}
+
+fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {
+    // Text after the name: "insecure", or certificates in PEM to trust instead of the system's.
+    if options.len() > 0 && options[0].len() > 0 {
+        if bytes.eq(options[0], "insecure".bytes()) { return Ok(secure.client_insecure_skip_verify_for_tests()) }
+        return secure.client_roots_pem(options[0])
+    }
+    secure.client_system()
+}
+
+/// Connects a socket. `to` has the host (or a path, for a Unix socket), whether to speak TLS
+/// ("1"), the name to verify, and what `tls_for` takes, each ended by a NUL.
+pub fn connect(id: i64, port: i32, to: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, fs, clock, threads {
+    let parts = bytes.split(to, 0)
+    match open(parts, port) {
+        Ok(t) => { socket(id, t, l, tell, settle) }
+        Err(e) => {
+            l.pieces.close()
+            tell(id, FAILED, e.bytes())
+        }
+    }
+}
+
+fn open(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String] uses net, io, fs, clock {
+    let dl = time.after(time.seconds(120))
+    if parts[0].len() > 0 && parts[0][0] == 47 { return Ok(client.connect(net.unix(parts[0]), dl)?.transport()) }
+    let mut connector: Option[transport.Connector] = None
+    if parts[1].len() > 0 { connector = Some(tls_for(List[parts[3]])?.connector_alpn(parts[2], List.new())) }
+    let c = client.connect_bytes(parts[0], port, http.limits(), connector, dl)?
+    let t = c.transport()
+    quietly(net.set_option(t.fd, net.NODELAY, 1))
+    Ok(t)
+}
+
+/// Accepts connections until `stop`; `accepted` gets each socket and who is at the other end.
+pub fn accept(socket: i32, stop: task.Token, accepted: fn(i32, List[u8]) -> ()) uses net, io, clock {
+    while true {
+        match stop.wait_fd(socket, 1, time.never()) {
+            Ok(_) => {}
+            Err(_) => { return }
+        }
+        if stop.is_cancelled() { return }
+        match net.accept(socket, true) {
+            Ok(Some(a)) => {
+                quietly(net.set_option(a.fd, net.NODELAY, 1))
+                accepted(a.fd, net.text(a.peer))
+            }
+            Ok(None) => {}
+            Err(_) => { time.sleep_ms(10) } // too many open files, for one
+        }
+    }
+}
+
+/// The client's end of a WebSocket: `to` has the URL and the subprotocols, each ended by a NUL.
+pub fn dial(id: i64, to: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, fs, clock, threads {
+    let mut protocols = bytes.split(to, 0)
+    let url = protocols.remove(0)
+    let last = protocols.pop()
+    let made: Result[ws.Client, String] = match tls_for(List.new()) {
+        Ok(tls) => secure.dial_ws(url, tls, protocols, time.after(time.seconds(60)))
+        Err(e) => Err(e)
+    }
+    match made {
+        Ok(c) => { serve_client(id, c, l, tell, settle) }
+        Err(e) => {
+            l.pieces.close()
+            tell(id, FAILED, e.bytes())
+        }
+    }
+}
+
+const PONG: i32 = 100 // a piece of our own, so that the writer is the only one that writes
+
+fn serve_client(id: i64, conn: ws.Client, l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+    let mut c = conn.copy()
+    tell(id, OPENED, c.protocol)
+    let out = c.copy()
+    let writer = spawn(|| -> () {
+        write_all(l, settle, time.millis(QUIET), |p: Piece| -> Result[bool, String] {
+            let dl = time.after(time.seconds(60))
+            if p.kind == KILL {
+                quietly(net.shutdown(out.tr.fd, net.SHUT_BOTH))
+                return Ok(false)
+            }
+            let opcode: u8 = if p.kind == TEXT { 1 } else if p.kind == BINARY { 2 } else if p.kind == CLOSE { 8 } else if p.kind == PONG { 10 } else { 9 }
+            out.send_frame(true, opcode, p.data, dl)?
+            Ok(p.kind != CLOSE)
+        })
+    })
+    let mut last = code_and(1006, List.new())
+    let mut message: List[u8] = List.new()
+    let mut text = false
+    while true {
+        match c.recv_frame(time.after(time.millis(QUIET * 3))) {
+            Ok(f) => {
+                if f.opcode == 9 {
+                    let sent = l.pieces.try_send(Piece(0, PONG, f.payload))
+                } else if f.opcode == 10 {
+                } else if f.opcode == 8 {
+                    let sent = l.pieces.try_send(Piece(0, CLOSE, f.payload))
+                    last = if f.payload.len() < 2 { code_and(1005, List.new()) } else { f.payload }
+                    break
+                } else {
+                    if f.opcode != 0 { text = f.opcode == 1 }
+                    bytes.append(inout message, f.payload)
+                    if f.fin {
+                        tell(id, if text { GOT_TEXT } else { GOT_BINARY }, message.take())
+                    }
+                }
+            }
+            Err(e) => {
+                last = code_and(1006, e.bytes())
+                break
+            }
+        }
+    }
+    l.pieces.close()
+    writer.join()
+    c.drop_connection()
+    tell(id, CLOSED, last)
+}

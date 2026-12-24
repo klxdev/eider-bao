@@ -32,6 +32,11 @@ struct Op {
         Read = 12, // id, number: a file descriptor
         Hold = 13, // id of a Read, number: 1 if it keeps the program alive
         Pull = 15, // id, number: a Fetch whose body this asks more of
+        Write = 16, // id, number: connection (core/sockets.ei), first: the kind of piece, second: the piece
+        Connect = 17, // id, number: port, or -1 for a WebSocket, first: where to
+        Listen = 18, // id, number: what eider_listen answered
+        Unlisten = 19, // id of a Listen
+        More = 20, // id of a socket that is ready for its next piece
         Signal = 14, // id: which signal, number: 1 to be told of it
     };
     Kind kind = None;
@@ -49,6 +54,7 @@ struct State {
     JSC::Strong<JSC::JSPromise> entry;     // its module's promise, until that is fulfilled
     JSC::Strong<JSC::JSObject> fire;       // the prelude's function that runs a timer
     JSC::Strong<JSC::JSObject> dispatch;   // the one that answers a request
+    JSC::Strong<JSC::JSObject> event;      // the one that hears of connections
     JSC::Strong<JSC::JSObject> describe;   // the one that writes the ES module for a CommonJS one
     JSC::Strong<JSC::JSObject> atExit;     // and the one that runs when nothing is left to do
     JSC::Strong<JSC::JSObject> onError;    // the one that is told of errors nothing caught

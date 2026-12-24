@@ -6,6 +6,7 @@
 // host takes the engine lock for a turn only, so it is free whenever the loop waits.
 import core.sys
 import std.btree
+import std.bytes
 import std.chan
 import std.fd
 import std.fs
@@ -14,10 +15,12 @@ import std.task
 import std.time
 import http
 import http.pool
+import http.transport
 import bao_core.crypto as primitives
 import bao_core.fetch
 import bao_core.files
 import bao_core.serve
+import bao_core.sockets
 
 /// Makes the oldest queued operation the current one and answers its kind, or 0.
 extern "c" fn bao_next() -> i32
@@ -31,6 +34,9 @@ extern "c" fn bao_op_text(which: i32, inout out: List[u8])
 extern "c" fn bao_fire(timer: i64)
 extern "c" fn bao_settle(id: i64, ok: bool, data: List[u8])
 extern "c" fn bao_request(id: i64, server: i64, method: List[u8], target: List[u8], headers: List[u8], body: List[u8])
+
+/// Something happened on connection `id` (sockets.ei). A server's requests have negative ids.
+extern "c" fn bao_event(id: i64, kind: i32, data: List[u8])
 
 /// Runs the engine's own timers if any is due at `now`; answers when the next one is, on the
 /// monotonic clock (the largest i64 for never).
@@ -66,11 +72,19 @@ const HOLD: i32 = 13 // id of a READ, number: 1 if it keeps the program alive
 const PULL: i32 = 15 // id, number: a FETCH whose body this asks more of; answers no bytes at its end
 const SIGNAL: i32 = 14 // id: which signal, number: 1 to be told of it, 0 to let it do what it does
 
+const WRITE: i32 = 16 // id, number: connection, texts: the kind of piece (a digit), the piece
+const CONNECT: i32 = 17 // id, number: port, or -1 for a WebSocket, text: where to (sockets.ei)
+const LISTEN: i32 = 18 // id, number: what serve.listen answered
+const UNLISTEN: i32 = 19 // id of a LISTEN
+const MORE: i32 = 20 // id of a socket that is ready for its next piece
+
 const NEVER: i64 = 9223372036854775807
 
-type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Engine
+type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Told(id: i64, kind: i32, data: List[u8]) | Accepted(id: i64, socket: i32, peer: List[u8]) | Engine
 
 type Timer = { at: i64, keeps: bool }
+
+type Line = { line: sockets.Line, task: List[Task[()]] }
 
 type Loop = {
     events: chan.Channel[Event],
@@ -90,6 +104,8 @@ type Loop = {
     requests: i64, // the last request's id
     servers: Map[i64, serve.Server],
     watcher: List[Task[()]],
+    lines: Map[i64, Line], // connections, until they are closed
+    listeners: Map[i64, serve.Server],
 }
 
 fn failed() -> bool uses ffi { unsafe { bao_failed() } }
@@ -105,6 +121,34 @@ pub fn text(which: i32) -> List[u8] uses ffi {
 }
 
 impl Loop {
+    fn tell(self) -> sockets.Tell uses io, clock {
+        let events = self.events
+        |id: i64, kind: i32, data: List[u8]| -> () { let sent = events.send(Told(id, kind, data), time.never()) }
+    }
+
+    fn settler(self) -> sockets.Settle uses io, clock {
+        let events = self.events
+        |id: i64, r: Result[List[u8], String]| -> () { if id != 0 { let sent = events.send(Done(id, r), time.never()) } }
+    }
+
+    /// Sends a piece, or settles its operation at once if the connection is gone.
+    fn write(inout self, op: i64, number: i64, p: sockets.Piece) uses io, clock, threads {
+        match self.lines.get(number) {
+            Some(l) => {
+                match l.line.pieces.try_send(p) {
+                    chan.Sent => {
+                        if p.kind == sockets.END || p.kind == sockets.KILL { let asked = l.line.more.try_send(true) }
+                        return
+                    }
+                    _ => {}
+                }
+            }
+            None => {}
+        }
+        let settle = self.settler()
+        self.work.insert(op, spawn(|| -> () { settle(op, Err(String.from("the connection is closed"))) }))
+    }
+
     fn drop_timer(inout self, id: i64) {
         match self.timers.get(id) {
             Some(t) => {
@@ -143,7 +187,7 @@ impl Loop {
                 let events = self.events
                 match serve.start(id, number, |c: serve.Call| {
                     let sent = events.send(Request(c), time.never())
-                }) {
+                }, self.tell(), self.settler()) {
                     Ok(server) => { self.servers.insert(id, server) }
                     Err(e) => { unsafe { bao_fail("cannot start the server: {e}".bytes()) } }
                 }
@@ -153,7 +197,43 @@ impl Loop {
                 match self.replies.get(id) {
                     Some(reply) => {
                         self.replies.remove(id)
-                        let sent = reply.try_send(serve.Answer(number as i32, text(0), text(1)))
+                        let way = (number / 1000) as i32
+                        let mut line: Option[sockets.Line] = None
+                        if way != serve.WHOLE {
+                            let l = sockets.line()
+                            self.lines.insert(-id, Line(l, List.new()))
+                            line = Some(l)
+                        }
+                        let sent = reply.try_send(serve.Answer((number % 1000) as i32, text(0), text(1), way, -id, line))
+                    }
+                    None => {}
+                }
+            } else if kind == WRITE {
+                self.write(id, number, sockets.Piece(id, (text(0)[0] - 48) as i32, text(1)))
+            } else if kind == MORE {
+                match self.lines.get(id) {
+                    Some(l) => { let asked = l.line.more.try_send(true) }
+                    None => {}
+                }
+            } else if kind == CONNECT {
+                let (l, to) = (sockets.line(), text(0))
+                let (tell, settle) = (self.tell(), self.settler())
+                self.lines.insert(id, Line(l, List[spawn(|| -> () {
+                    if number < 0 { sockets.dial(id, to, l, tell, settle) } else { sockets.connect(id, number as i32, to, l, tell, settle) }
+                })]))
+            } else if kind == LISTEN {
+                let stop = task.root()
+                let events = self.events
+                let socket = (number / 65536) as i32
+                self.listeners.insert(id, serve.Server(spawn(|| -> () {
+                    sockets.accept(socket, stop, |s: i32, peer: List[u8]| -> () { let sent = events.send(Accepted(id, s, peer), time.never()) })
+                    let closed = fd.close(socket)
+                }), stop))
+            } else if kind == UNLISTEN {
+                match self.listeners.get(id) {
+                    Some(server) => {
+                        self.listeners.remove(id)
+                        server.stop.cancel()
                     }
                     None => {}
                 }
@@ -271,7 +351,7 @@ impl Loop {
         }
     }
 
-    fn handle(inout self, e: Event) uses io, ffi {
+    fn handle(inout self, e: Event) uses io, net, clock, threads, ffi {
         match e {
             Request(c) => {
                 self.requests += 1
@@ -290,12 +370,27 @@ impl Loop {
             }
             Fetched(id) => { self.fetches.remove(id) }
             Signal(n) => { unsafe { bao_fire(-n) } }
+            Told(id, kind, data) => {
+                if kind == sockets.CLOSED || kind == sockets.FAILED { self.lines.remove(id) }
+                unsafe { bao_event(id, kind, data) }
+            }
+            Accepted(id, s, peer) => {
+                self.requests += 1
+                let line = -self.requests
+                let l = sockets.line()
+                let (tell, settle) = (self.tell(), self.settler())
+                self.lines.insert(line, Line(l, List[spawn(|| -> () { sockets.socket(line, transport.plain(s), l, tell, settle) })]))
+                let mut who = bytes.from_i64(line)
+                who.push(0)
+                bytes.append(inout who, peer)
+                unsafe { bao_event(id, sockets.ACCEPTED, who) }
+            }
             Engine => {}
         }
     }
 
     fn alive(self) -> bool uses ffi {
-        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > self.idle.len() || self.asked.len() > 0 || self.servers.len() > 0 || engine_pending()
+        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > self.idle.len() || self.asked.len() > 0 || self.servers.len() > 0 || self.lines.len() > 0 || self.listeners.len() > 0 || engine_pending()
     }
 
     // Signals do not keep the program alive.
@@ -347,7 +442,7 @@ impl Loop {
 /// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
 /// may still be waiting, and returning would wait for them.
 pub fn run() uses io, fs, net, clock, threads, ffi {
-    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new())
+    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new())
     while !failed() {
         l.collect()
         let now = time.mono_ns()

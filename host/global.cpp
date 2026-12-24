@@ -666,6 +666,41 @@ JSC_DEFINE_HOST_FUNCTION(operation, (JSGlobalObject* globalObject, CallFrame* ca
     return JSValue::encode(promise);
 }
 
+// __bao_queue(id, kind, number, first, second): an operation that nobody waits for
+JSC_DEFINE_HOST_FUNCTION(queueOnly, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    std::string first = bytesOf(globalObject, callFrame->argument(3));
+    RETURN_IF_EXCEPTION(scope, { });
+    std::string second = bytesOf(globalObject, callFrame->argument(4));
+    RETURN_IF_EXCEPTION(scope, { });
+    queue({ .kind = static_cast<Op::Kind>(callFrame->argument(1).asInt32()), .id = callFrame->argument(0).asAnyInt(), .number = callFrame->argument(2).asAnyInt(),
+        .first = std::move(first), .second = std::move(second) });
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_on_event(tell): `tell(connection, kind, bytes)` runs when something happens on one
+JSC_DEFINE_HOST_FUNCTION(onEvent, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    state().event.set(globalObject->vm(), asObject(callFrame->argument(0)));
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_listen(id, host, port): the real port; connections come as events of `id`
+JSC_DEFINE_HOST_FUNCTION(listenRaw, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    std::string host = bytesOf(globalObject, callFrame->argument(1));
+    RETURN_IF_EXCEPTION(scope, { });
+    int64_t listening = eider_listen(host.c_str(), callFrame->argument(2).asInt32());
+    if (listening < 0) {
+        throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
+        return { };
+    }
+    queue({ .kind = Op::Listen, .id = callFrame->argument(0).asAnyInt(), .number = listening });
+    return JSValue::encode(jsNumber(listening % 65536));
+}
+
 // __bao_abort(id): nobody waits for this operation any more
 JSC_DEFINE_HOST_FUNCTION(abort, (JSGlobalObject*, CallFrame* callFrame))
 {
@@ -1016,6 +1051,9 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_immediate"_s, immediate, 1);
     add("__bao_uncaught"_s, uncaught, 1);
     add("__bao_op"_s, operation, 5);
+    add("__bao_queue"_s, queueOnly, 5);
+    add("__bao_on_event"_s, onEvent, 1);
+    add("__bao_listen"_s, listenRaw, 3);
     add("__bao_abort"_s, abort, 1);
     add("__bao_file"_s, file, 3);
     add("__bao_url"_s, parseURL, 2);

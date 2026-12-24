@@ -10,7 +10,7 @@ const expose = (names) => {
 };
 
 // Asks the event loop for something. The kinds are in host/host.h.
-const FILE = 6, FETCH = 8, STOP = 10, CRYPTO = 11, READ = 12, PULL = 15;
+const FILE = 6, FETCH = 8, ABORT = 9, STOP = 10, CRYPTO = 11, READ = 12, PULL = 15;
 let lastOperation = 0;
 const operation = (kind, number, first, second) => __bao_op(++lastOperation, kind, number, first, second);
 operation.last = () => lastOperation;

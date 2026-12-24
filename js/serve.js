@@ -1,36 +1,88 @@
 // Bao.serve.
-const servers = new Map();
+const servers = new Map(); // by id: { object, options }, or { raw } for node:http
 let lastServer = 0;
 
 const fail = (id, error) => {
   printError(error);
   __bao_respond(id, 500, 'content-type\0text/plain\0', 'Internal Server Error');
 };
-const answer = (id, response) => {
+// Requests that were answered with an upgrade, until their handler returns.
+const upgraded = new Set();
+// Ways to answer (core/serve.ei), times 1000.
+const STREAMED = 1000, WEBSOCKET = 2000, RAW = 3000;
+
+// Sends a body as it comes. One that is over before the program waits for anything is sent
+// whole, with its length.
+const sendStream = async (id, status, headers, stream, headOnly) => {
+  const reader = stream.getReader();
+  const cancel = (reason) => reader.cancel(reason).catch(() => {});
+  if (headOnly) {
+    cancel(new DOMException('a HEAD request has no body', 'AbortError'));
+    return __bao_respond(id, status, headers);
+  }
+  const chunk = ({ value }) => {
+    if (typeof value === 'string') return __bao_encode(value);
+    if (!isObject(value)) throw new TypeError('the body stream must give bytes');
+    return viewOf(value);
+  };
+  let begun = false;
+  const parts = [], line = -id;
+  const begin = () => {
+    if (begun) return;
+    begun = true;
+    connections.set(line, () => cancel(new DOMException('the client has gone', 'AbortError'))); // told only of the end
+    __bao_respond(id, status + STREAMED, headers);
+    for (const part of parts.splice(0)) writePiece(line, PIECE.binary, part).catch(() => {});
+  };
+  const soon = setImmediate(begin);
+  try {
+    for (let r = await reader.read(); !r.done; r = await reader.read()) {
+      const part = chunk(r);
+      if (!part.length) continue;
+      if (!begun) parts.push(part.slice());
+      else {
+        try { await writePiece(line, PIECE.binary, part); } catch { return; }
+      }
+    }
+    clearImmediate(soon);
+    if (begun) writePiece(line, PIECE.end).catch(() => {});
+    else __bao_respond(id, status, headers, concat(parts));
+  } catch (error) {
+    clearImmediate(soon);
+    if (!begun) return fail(id, error);
+    printError(error);
+    dropConnection(line);
+  }
+};
+const answer = (id, response, headOnly) => {
+  if (upgraded.delete(id)) return;
   try {
     if (!(response instanceof Response)) throw new TypeError('the handler did not answer a Response');
-    const headers = headOf(response), body = takeBody(response);
-    if (body instanceof Promise) body.then((bytes) => __bao_respond(id, response.status, headers, bytes), (error) => fail(id, error));
+    const headers = headOf(response), body = takeBody(response, true);
+    if (body instanceof ReadableStream) sendStream(id, response.status, headers, body, headOnly);
     else __bao_respond(id, response.status, headers, body ?? undefined);
   } catch (error) { fail(id, error); }
 };
 const receive = (id, server, method, target, headers, body) => {
-  const { object, options } = servers.get(server) ?? {};
+  const { object, options, raw } = servers.get(server) ?? {};
+  if (raw) return raw(id, method, target, headers, body); // node:http
   if (!object) return fail(id, new Error('a request came after the server stopped'));
+  const headOnly = method === 'HEAD';
   const recover = (error) => {
+    if (upgraded.delete(id)) return uncaught(error);
     if (typeof options.error !== 'function') return fail(id, error);
     try {
-      Promise.resolve(options.error(error)).then((response) => answer(id, response), (error) => fail(id, error));
+      Promise.resolve(options.error(error)).then((response) => answer(id, response, headOnly), (error) => fail(id, error));
     } catch (error) { fail(id, error); }
   };
   let response;
-  try { response = options.fetch(makeRequest(method, target, headers, body, object.url.host), object); } catch (error) { return recover(error); }
-  if (response instanceof Response) return answer(id, response);
-  Promise.resolve(response).then((response) => answer(id, response), recover);
+  try { response = options.fetch(makeRequest(method, target, headers, body, object.url.host, id), object); } catch (error) { return recover(error); }
+  if (response instanceof Response) return answer(id, response, headOnly);
+  Promise.resolve(response).then((response) => answer(id, response, headOnly), recover);
 };
 
 class Server {
-  #id; #port; #hostname; #stopped;
+  #id; #port; #hostname; #stopped; #topics = new Map();
   constructor(id, hostname, port) { this.#id = id; this.#hostname = hostname; this.#port = port; }
   get port() { return this.#port; }
   get hostname() { return this.#hostname; }
@@ -38,6 +90,24 @@ class Server {
     const host = this.#hostname === '0.0.0.0' || this.#hostname === '::' ? 'localhost' : this.#hostname;
     return new URL(`http://${host.includes(':') ? `[${host}]` : host}:${this.#port}/`);
   }
+  // Makes a WebSocket of the connection that the request came on; false if it did not ask.
+  upgrade(request, { headers, data } = {}) {
+    const handlers = servers.get(this.#id)?.options.websocket;
+    if (!handlers) throw new TypeError('upgrade: Bao.serve needs `websocket` handlers');
+    const id = requestId(request);
+    if (id === undefined || request.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !request.headers.has('sec-websocket-key')) return false;
+    const extra = new Headers(headers), offered = request.headers.get('sec-websocket-protocol');
+    const protocol = extra.get('sec-websocket-protocol') ?? offered?.split(',')[0].trim() ?? '';
+    extra.delete('sec-websocket-protocol');
+    upgraded.add(id);
+    new ServerWebSocket(-id, handlers, this.#topics, data, this.requestIP(request)?.address);
+    __bao_respond(id, 101 + WEBSOCKET, joinHeaders(extra), protocol);
+    return true;
+  }
+  publish(topic, data) { return publishTo(this.#topics, topic, data); }
+  subscriberCount(topic) { return this.#topics.get(String(topic))?.size ?? 0; }
+  // Who sent the request: { address, port, family }.
+  requestIP(request) { return peerOf(request); }
   // Stops listening, and is done when the requests in progress are answered; with `true` it
   // does not wait for them.
   stop(now = false) {
@@ -81,3 +151,4 @@ expose({
     },
   },
 });
+internal.http = { servers, lastServer: () => ++lastServer, receive, STREAMED, RAW };

@@ -206,13 +206,14 @@ class Body {
   static check(body) {
     if (body.bodyUsed || (body.#data instanceof ReadableStream && body.#data.locked)) throw new TypeError('the body has been read already');
   }
-  // The data for sending: null, a string or bytes, or a promise of bytes.
-  static take(body) {
+  // The data for sending: null, a string or bytes, or a promise of bytes; the stream itself if
+  // the caller can send one.
+  static take(body, streams = false) {
     checkBody(body);
     const data = body.#data;
     if (data === null) return null;
     body.#used = true;
-    return data instanceof ReadableStream ? readAll(data) : data;
+    return data instanceof ReadableStream && !streams ? readAll(data) : data;
   }
   static copy(from, to) {
     checkBody(from);
@@ -272,7 +273,7 @@ const originOf = (host) => {
 };
 
 class Request extends Body {
-  #method = 'GET'; #url; #headers; #raw; #signal; #redirect = 'follow'; #host;
+  #method = 'GET'; #url; #headers; #raw; #signal; #redirect = 'follow'; #host; #id; #peer;
 
   constructor(input, init = {}) {
     super();
@@ -300,7 +301,7 @@ class Request extends Body {
     }
   }
   // A request that the server received. The URL and headers are made when they are asked for.
-  static make(method, target, headers, body, host) {
+  static make(method, target, headers, body, host, id) {
     making = {};
     try {
       const request = new Request(making);
@@ -308,9 +309,16 @@ class Request extends Body {
       request.#url = target;
       request.#raw = headers;
       request.#host = host;
+      request.#id = id;
       if (body) giveBody(request, body);
       return request;
     } finally { making = false; }
+  }
+  static id(request) { return request.#id; }
+  // The address is after the last header.
+  static peer(request) {
+    if (request.#id === undefined) return null;
+    return (request.#peer ??= parsePeer(request.#raw.slice(request.#raw.lastIndexOf('\0') + 1)));
   }
   get method() { return this.#method; }
   get url() {
@@ -346,8 +354,14 @@ class Request extends Body {
   }
   get [Symbol.toStringTag]() { return 'Request'; }
 }
-const makeRequest = Request.make;
-delete Request.make;
+const parsePeer = (text) => {
+  const at = text.lastIndexOf(':');
+  if (at < 0) return null;
+  const address = text.slice(0, at).replace(/^\[|\]$/g, '');
+  return { address, port: Number(text.slice(at + 1)), family: address.includes(':') ? 'IPv6' : 'IPv4' };
+};
+const makeRequest = Request.make, requestId = Request.id, peerOf = Request.peer;
+for (const name of ['make', 'id', 'peer']) delete Request[name];
 
 const NO_BODY = [101, 103, 204, 205, 304];
 class Response extends Body {
@@ -464,7 +478,8 @@ const fetch = async (input, init) => {
   let bytes, fail = null; // `fail` ends the body's stream
   const aborted = Promise.withResolvers();
   aborted.promise.catch(() => {});
-  const stop = () => { __bao_abort(id); fail ? fail(signal.reason) : aborted.reject(signal.reason); };
+  const giveUp = () => { __bao_abort(id); __bao_queue(id, ABORT); };
+  const stop = () => { giveUp(); fail ? fail(signal.reason) : aborted.reject(signal.reason); };
   signal.addEventListener('abort', stop, { once: true });
   const over = () => signal.removeEventListener('abort', stop);
   try {
@@ -479,7 +494,7 @@ const fetch = async (input, init) => {
   const status = Number(text.slice(0, first)), finalUrl = text.slice(first + 1, second), goesOn = text[second + 1] === '1';
   if (redirect === 'error' && status >= 300 && status < 400 && status !== 304) {
     over();
-    if (goesOn) __bao_abort(id);
+    if (goesOn) giveUp();
     throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
   }
   let data = bytes.slice(4 + length);
@@ -502,12 +517,12 @@ const fetch = async (input, init) => {
         if (piece.length) controller.enqueue(piece);
         else { over(); controller.close(); }
       },
-      cancel() { over(); __bao_abort(id); },
+      cancel() { over(); giveUp(); },
     }, { highWaterMark: 0 });
     unread.register(data, id);
   }
   return makeResponse(status, finalUrl, parseHeaders(text.slice(second + 3)), data, finalUrl !== url.href);
 };
 // A response that is dropped without being read gives its connection back.
-const unread = new FinalizationRegistry((id) => __bao_abort(id));
+const unread = new FinalizationRegistry((id) => __bao_queue(id, ABORT));
 expose({ Blob, File, FormData, Headers, Request, Response, fetch });

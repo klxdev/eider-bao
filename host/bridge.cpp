@@ -247,6 +247,26 @@ void bao_request(int64_t id, int64_t server, const uint8_t* method, uint64_t met
     });
 }
 
+void bao_event(int64_t id, int32_t kind, const uint8_t* p, uint64_t n)
+{
+    bao::turn([&](VM& vm, JSGlobalObject* globalObject) {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        auto buffer = ArrayBuffer::tryCreate(std::span { p, static_cast<size_t>(n) });
+        if (!buffer) {
+            throwOutOfMemoryError(globalObject, scope);
+            return;
+        }
+        auto* bytes = JSUint8Array::create(globalObject, globalObject->typedArrayStructure(TypeUint8, false), WTF::move(buffer), 0, n);
+        RETURN_IF_EXCEPTION(scope, void());
+        MarkedArgumentBuffer arguments;
+        arguments.append(jsNumber(id));
+        arguments.append(jsNumber(kind));
+        arguments.append(bytes);
+        scope.release();
+        call(globalObject, state().event.get(), arguments, "not a function"_s);
+    });
+}
+
 int64_t bao_engine(int64_t now)
 {
     bao::State& s = state();
