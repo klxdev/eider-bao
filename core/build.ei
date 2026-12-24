@@ -119,7 +119,7 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
         }
         let v = value.unwrap()
         if is(option, "--outdir") { outdir = v } else if is(option, "--outfile") { outfile = v } else if is(option, "--external") || is(option, "-e") { opt.external.push(v) } else if is(option, "--target") {
-            if !is(v, "bao") && !is(v, "bun") && !is(v, "node") && !is(v, "browser") { fail(b("--target is bao, node or browser")) }
+            if !is(v, "bao") && !is(v, "node") && !is(v, "browser") { fail(b("--target is bao, node or browser")) }
             opt.browser = is(v, "browser")
         } else if is(option, "--format") {
             opt.format = if is(v, "esm") { link.Esm } else if is(v, "cjs") { link.Cjs } else { link.Iife }

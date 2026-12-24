@@ -31,6 +31,9 @@ fn helper(name: List[u8]) -> List[u8] {
     List.new()
 }
 
+// What importers of a module look at
+type Few = { kind: link.Kind, runs: i32, object: i32, waits: bool, whole: bool, file: List[u8] }
+
 type Slot = { count: i32, m: i32, s: i32, depth: i32 } // a symbol, or all nested ones at a depth
 
 type Emitter = {
@@ -150,9 +153,12 @@ impl Emitter {
 
     // A name inside a function must not hide one of another module that is used there.
     fn make_way(inout self, m: i32) {
+        if self.l.all[m as usize].kind == link.External { return }
         let mut foreign: Map[List[u8], bool] = Map.new()
         let mut own: Map[List[u8], bool] = Map.new()
+        for k in List["__commonJS", "__esm", "__export", "__copy", "__toESM", "__toCommonJS", "__missing", "__require"] { foreign.insert(b(k), true) }
         for d in self.l.all[m as usize].deps {
+            if self.l.all[d.to as usize].kind == link.External { continue }
             foreign.insert(self.l.texts[d.to as usize][self.symbol_at(d.to, true) as usize].text, true)
             foreign.insert(self.l.texts[d.to as usize][self.symbol_at(d.to, false) as usize].text, true)
         }
@@ -173,7 +179,7 @@ impl Emitter {
 
     fn symbol_at(self, m: i32, object: bool) -> i32 {
         let unit = self.l.all[m as usize]
-        if unit.kind == link.External { 0 } else if object { unit.object } else { unit.runs }
+        if object { unit.object } else { unit.runs }
     }
 
     // The shortest names for what stands most often. Nested names at the same depth share one:
@@ -225,6 +231,8 @@ impl Emitter {
         match f {
             link.Missing => print.Text(b("undefined"), false)
             link.Symbol(m, s) => {
+                // Only code that is left out has this name.
+                if m as usize >= self.l.texts.len() || s as usize >= self.l.texts[m as usize].len() { return print.Text(b("undefined"), false) }
                 let t = self.l.texts[m as usize][s as usize]
                 if self.l.all[m as usize].imports.contains(s) { print.Text(b("undefined"), false) } else { t }
             }
@@ -259,7 +267,8 @@ impl Emitter {
         let mut out: List[u8] = List.new()
         let s = b(text)
         for i in 0..s.len() {
-            let word = i > 0 && i + 1 < s.len() && syntax.is_name_byte(s[i - 1]) && syntax.is_name_byte(s[i + 1])
+            // At the end a name may follow.
+            let word = i > 0 && syntax.is_name_byte(s[i - 1]) && (i + 1 == s.len() || syntax.is_name_byte(s[i + 1]))
             if s[i] != 32 || word { out.push(s[i]) }
         }
         out
@@ -267,7 +276,8 @@ impl Emitter {
 
     // Code that makes a module run, for one that imports it.
     fn start(inout self, d: i32, from: i32, declare: bool) -> List[u8] {
-        let unit = self.l.all[d as usize].copy()
+        let kind = self.l.all[d as usize].kind
+        let unit = Few(kind, self.l.all[d as usize].runs, self.l.all[d as usize].object, self.l.all[d as usize].waits, self.l.all[d as usize].whole, List.new())
         if unit.kind == link.Common {
             let call = say(List[self.name(d, unit.runs), b("()")])
             if !unit.whole { return bytes.concat(call, b(";")) }
@@ -297,6 +307,12 @@ impl Emitter {
             let row1 = List[self.use("__export"), b("("), object, self.tight(", "), List[123 as u8], parts, List[125 as u8], b(");")]
             self.line(row1)
          }
+    }
+
+    // Names of modules that show them only when they have run
+    fn copy_names(inout self, m: i32) {
+        if !self.l.all[m as usize].whole { return }
+        let object = self.name(m, self.l.all[m as usize].object)
         for s in self.l.all[m as usize].stars.copy() {
             if self.l.all[s as usize].kind == link.Es { continue }
             let from = self.text_of(self.l.find(s, b("*"), 0)).text
@@ -358,7 +374,8 @@ impl Emitter {
 
     // What `require(...)` or `import(...)` of a module becomes.
     fn later(inout self, d: link.Dep) -> List[u8] {
-        let unit = self.l.all[d.to as usize].copy()
+        let kind = self.l.all[d.to as usize].kind
+        let unit = Few(kind, self.l.all[d.to as usize].runs, self.l.all[d.to as usize].object, self.l.all[d.to as usize].waits, self.l.all[d.to as usize].whole, self.l.all[d.to as usize].file.copy())
         let specifier = json.quote(unit.file)
         if unit.kind == link.External {
             return if d.how == link.Dynamic { say(List[b("import("), specifier, b(")")]) } else { say(List[self.use("__require"), b("("), specifier, b(")")]) }
@@ -405,6 +422,7 @@ impl Emitter {
                 let row8 = List[text]
                 self.line(row8)
             }
+            self.copy_names(m)
             self.body(m, 1)
             let row9 = List[List[125 as u8], b(");")]
             self.line(row9)
@@ -491,6 +509,7 @@ impl Emitter {
                 self.run_in_order(d.to, inout started)
             }
             if !unit.used { return }
+            self.copy_names(m)
             let before = self.out.len()
             self.header(m)
             let written = self.out.len()
@@ -518,6 +537,7 @@ impl Emitter {
                     Some(link.Local(s)) => s
                     _ => { continue }
                 }
+                if s as usize >= self.l.texts[m as usize].len() { continue } // only unused code has it
                 let here = self.name(m, s)
                 any = true
                 if is(name, "*") {

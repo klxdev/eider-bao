@@ -134,6 +134,7 @@ fn title(file: List[u8]) -> List[u8] {
     last = bytes.slice(last, 0, if dot == 0 { last.len() } else { dot })
     if is(last, "index") && parts.len() > 0 { last = parts.pop().unwrap() }
     let mut out: List[u8] = List.new()
+    if last.len() > 0 && last[0] >= 48 && last[0] <= 57 { out.push(95) }
     for c in last { out.push(if syntax.is_name_byte(c) && c != 92 && c < 128 { c } else { 95 }) }
     if out.len() == 0 { b("module") } else { out }
 }
@@ -206,35 +207,11 @@ impl Linker {
     fn module_at(inout self, file: List[u8]) -> Result[i32, List[u8]] uses fs {
         if let Some(i) = self.known.get(file) { return Ok(i) }
         let i = self.all.len() as i32
+        let m = read_module(file)?
         self.known.insert(file, i)
-        let mut m = bundled(file, Es)
-        let is_json = bytes.ends_with(file, b(".json")) || bytes.ends_with(file, b(".jsonc"))
-        let is_text = bytes.ends_with(file, b(".txt")) || bytes.ends_with(file, b(".md")) || bytes.ends_with(file, b(".html"))
-        let mut js: List[u8] = List.new()
-        let mut esm = true
-        if is_json || is_text {
-            m.text = match fs.read(file) {
-                Ok(t) => t
-                Err(e) => { return Err(e.bytes()) }
-            }
-            m.pure = true
-            js = if is_json { say(List[b("module.exports ="), packages.plain_json(m.text)]) } else { say(List[b("export default "), json.quote(m.text), b(";")]) }
-            esm = is_text
-        } else {
-            let (text, made) = resolve.source(file)?
-            m.text = text
-            js = made
-            esm = resolve.kind(file, js)? != 3
-            m.pure = no_effects(file)?
-            m.typed = bytes.ends_with(file, b("ts")) || bytes.ends_with(file, b("tsx"))
-        }
-        m.t = match syntax.parse(js, esm) {
-            Ok(t) => t
-            Err(e) => { return Err(resolve.failure(file, js, e.at, String.from(e.msg))) }
-        }
-        m.kind = if esm { Es } else { Common }
+        let common = m.kind == Common
         self.all.push(m)
-        self.prepare(i, !esm)
+        self.prepare(i, common)
         self.follow(i)?
         Ok(i)
     }
@@ -642,6 +619,37 @@ impl Linker {
         }
         Ok(())
     }
+}
+
+// Reads a file and makes a tree of it.
+fn read_module(file: List[u8]) -> Result[Bundled, List[u8]] uses fs {
+    let mut m = bundled(file, Es)
+    let is_json = bytes.ends_with(file, b(".json")) || bytes.ends_with(file, b(".jsonc"))
+    let is_text = bytes.ends_with(file, b(".txt")) || bytes.ends_with(file, b(".md")) || bytes.ends_with(file, b(".html"))
+    let mut js: List[u8] = List.new()
+    let mut esm = true
+    if is_json || is_text {
+        m.text = match fs.read(file) {
+            Ok(t) => t
+            Err(e) => { return Err(e.bytes()) }
+        }
+        m.pure = true
+        js = if is_json { say(List[b("module.exports ="), packages.plain_json(m.text)]) } else { say(List[b("export default "), json.quote(m.text), b(";")]) }
+        esm = is_text
+    } else {
+        let (text, made) = resolve.source(file)?
+        m.text = text
+        js = made
+        esm = resolve.kind(file, js)? != 3
+        m.pure = no_effects(file)?
+        m.typed = bytes.ends_with(file, b("ts")) || bytes.ends_with(file, b("tsx"))
+    }
+    m.t = match syntax.parse(js, esm) {
+        Ok(t) => t
+        Err(e) => { return Err(resolve.failure(file, js, e.at, String.from(e.msg))) }
+    }
+    m.kind = if esm { Es } else { Common }
+    Ok(m)
 }
 
 // What the `browser` field of the package says about a file or name: another one, or nothing (an
