@@ -41,6 +41,7 @@ run on the server and in the browser.
   `Bao.build` does the same for programs. With `--splitting`, what `import()` loads and what several
   programs share get files of their own, and modules still run in the order the program says;
   without it a dynamic `import()` is in the same file and runs when it is reached. No CSS yet.
+  Sizes and times beside esbuild and Bun: `bench/bundle/RESULTS.md`.
 - **Tests.** `bao test` runs each test file in a process of its own, several at a time. `bao:test`
   has Jest's `test`, `describe`, `expect`, mocks, fake timers and snapshots, which are globals too;
   `bao test --help` lists the options, among them `--coverage`, `-t`, `--bail` and JUnit reports.
