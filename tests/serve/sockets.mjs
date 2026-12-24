@@ -56,6 +56,7 @@ console.log(ann.log.map((m) => String(m).slice(0, 20)), bob.log);
 const gone = next(ann, 'close');
 ann.send('close');
 const { code, reason, wasClean } = await gone;
+await wait(20); // the server hears of it at about the same time
 console.log(code, reason, wasClean);
 bob.close(1000, 'bye');
 await next(bob, 'close');

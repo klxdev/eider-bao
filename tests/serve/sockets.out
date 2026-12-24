@@ -2,8 +2,8 @@
 24 null
 the stream was cancelled cut short
 [ 'ann joined', 'bob joined', 'bob: xxxxxxxxxxxxxxx' ] [ 'bob joined', 'ann: hello', 70000 ]
-4001 as asked true
 closed ann 4001 as asked 1
+4001 as asked true
 closed bob 1000 bye 0
 https: refused
 local /x
