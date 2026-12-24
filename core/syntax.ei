@@ -80,6 +80,7 @@ pub const EXPORT: u8 = 65 // a: list, b: module or -1, c: attributes
 pub const EXPORT_ALL: u8 = 66 // a: name or -1, b: module, c
 pub const EXPORT_DEFAULT: u8 = 67 // a: statement or expression
 pub const EXPORT_DECLARATION: u8 = 68 // a
+pub const RAW: u8 = 69 // text that is written as it is
 
 // Flags of functions, classes' members and others
 pub const ASYNC: i32 = 1
@@ -94,6 +95,7 @@ pub const OPTIONAL: i32 = 256 // `?.` stands here
 pub const BRACES: i32 = 512 // an arrow function's body is a block
 pub const PAREN: i32 = 1024 // was in parentheses, which matters after `?.` and for `(a, b) => c`
 pub const PREFIX: i32 = 2048
+pub const PURE: i32 = 4096 // a call after /* @__PURE__ */
 pub const DEFAULT: i32 = 1 // of a specifier: `import a from`
 pub const VAR: i32 = 1
 pub const LET: i32 = 2
@@ -229,11 +231,12 @@ type Parser = {
     awaits: bool, // `await` is an operator here
     yields: bool,
     esm: bool,
+    pure: usize, // where a token starts that follows /* @__PURE__ */
 }
 
 /// `esm` says that the file is an ES module, where `await` works outside functions.
 pub fn parse(src: List[u8], esm: bool) -> Result[Tree, Fail] {
-    let mut p = Parser(src, src.len(), List.new(), List.new(), END, 0, 0, 0, 0, false, false, esm, false, esm)
+    let mut p = Parser(src, src.len(), List.new(), List.new(), END, 0, 0, 0, 0, false, false, esm, false, esm, 1000000000)
     if p.n > 1 && src[0] == 35 && src[1] == 33 {
         while p.e < p.n && src[p.e] != 10 { p.e += 1 }
     }
@@ -249,7 +252,24 @@ pub fn parse(src: List[u8], esm: bool) -> Result[Tree, Fail] {
 pub fn is_name_start(c: u8) -> bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || c == 36 || c == 92 || c >= 128 }
 pub fn is_name_byte(c: u8) -> bool { is_name_start(c) || (c >= 48 && c <= 57) }
 
+/// Whether text can stand as a name after a dot.
+pub fn is_word(text: List[u8]) -> bool {
+    if text.len() == 0 || !is_name_start(text[0]) || text[0] == 92 { return false }
+    for c in text { if !is_name_byte(c) || c == 92 { return false } }
+    true
+}
+
 impl Tree {
+    fn push(inout self, n: Node) -> i32 {
+        self.nodes.push(n)
+        self.nodes.len() as i32 - 1
+    }
+    fn list(inout self, items: List[i32]) -> i32 {
+        let at = self.kids.len() as i32
+        self.kids.push(items.len() as i32)
+        for i in items { self.kids.push(i) }
+        at
+    }
     fn count(self, list: i32) -> i32 { if list < 0 { 0 } else { self.kids[list as usize] } }
     fn kid(self, list: i32, i: i32) -> i32 { self.kids[(list + 1 + i) as usize] }
     fn text(self, n: i32) -> List[u8] {
@@ -291,6 +311,7 @@ impl Parser {
         self.pe = self.e
         self.nl = false
         let mut i = self.e
+        let mut pure = false
         while i < self.n {
             let c = self.src[i]
             if c == 32 || c == 9 || c == 13 || c == 11 || c == 12 {
@@ -308,6 +329,7 @@ impl Parser {
                     i += 1
                 }
                 if i >= self.n { return Err(Fail(start, "This comment never ends")) }
+                if i - start < 40 && i - start > 10 && self.says_pure(start, i) { pure = true }
                 i += 2
             } else if c == 0xC2 && self.at(i + 1) == 0xA0 {
                 i += 2
@@ -322,7 +344,16 @@ impl Parser {
                 break
             }
         }
+        if pure { self.pure = i }
         self.token(i)
+    }
+
+    fn says_pure(self, s: usize, e: usize) -> bool {
+        let mark = "__PURE__".bytes()
+        for i in s + 3..e {
+            if self.src[i] == 95 && (self.src[i - 1] == 35 || self.src[i - 1] == 64) { return bytes.starts_with(bytes.slice(self.src, i, e), mark) }
+        }
+        false
     }
 
     fn token(inout self, start: usize) -> Result[(), Fail] {
@@ -619,10 +650,14 @@ impl Parser {
 
     fn postfix(inout self) -> Result[i32, Fail] {
         let s = self.s
+        let pure = self.pure == s
         let first = self.primary()?
         // An arrow function ends the operand.
         if self.nodes[first as usize].k == ARROW && (self.nodes[first as usize].f & PAREN) == 0 { return Ok(first) }
-        self.chain(s, first, true)
+        let x = self.chain(s, first, true)?
+        let k = self.nodes[x as usize].k
+        if pure && (k == CALL || k == NEW) { self.nodes[x as usize].f = self.nodes[x as usize].f | PURE }
+        Ok(x)
     }
 
     // Accesses and calls after an operand. Without `calls`, for `new a.b(...)`, it ends at `(`.

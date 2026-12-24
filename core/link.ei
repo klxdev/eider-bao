@@ -1,0 +1,742 @@
+// `bao build`: the modules that a program needs, in one file.
+//
+// ES modules lie flat beside each other, with new names where two clash, and what nobody uses is
+// left out. A CommonJS module is a function that runs once, as `require` would. So is an ES
+// module that is wanted later, by `import()` or `require`, and what it imports: the others see its
+// exports as members of an object.
+import core.sys
+import std.bytes
+import std.fs
+import std.path
+import json
+import bao_core.names
+import bao_core.packages
+import bao_core.print
+import bao_core.resolve
+import bao_core.shape
+import bao_core.syntax
+
+pub type Options = {
+    root: List[u8], // the current directory
+    browser: bool,
+    short: bool, // no spaces
+    rename: bool, // short names
+    format: Format,
+    maps: bool,
+    external: List[List[u8]],
+    define: List[(List[u8], List[u8])], // `process.env.NODE_ENV` and the like, and JavaScript for it
+}
+
+pub type Format = | Esm | Cjs | Iife
+
+pub type Output = { js: List[u8], map: List[u8], files: List[List[u8]], warnings: List[List[u8]] }
+
+pub type Kind = | Es | Common | External
+
+// Where an export is found.
+pub type Export = | Local(i32) | From(i32, List[u8]) // a symbol; or a name of another module, `*` for all of it
+
+pub type Found = | Missing | Symbol(i32, i32) | Member(i32, i32, List[u8]) // module and symbol; and a name in it
+
+pub type Dep = { node: i32, to: i32, how: How }
+pub type How = | Import | Require | Dynamic
+
+// A statement of an ES module.
+pub type Item = { node: i32, from: i32, to: i32, effects: bool, live: bool }
+
+pub type Bundled = {
+    file: List[u8],
+    text: List[u8],
+    kind: Kind,
+    t: syntax.Tree,
+    n: names.Names,
+    deps: List[Dep],
+    exports: Map[List[u8], Export],
+    order: List[List[u8]], // names of `exports`
+    stars: List[i32], // `export * from`
+    items: List[Item],
+    declares: Map[i32, List[i32]], // which statements declare a symbol
+    imports: Map[i32, (i32, List[u8])], // symbols that stand for something of another module
+    wrapped: bool,
+    pure: bool, // package.json says that it has no side effects
+    typed: bool,
+    used: bool, // it, or something of it, is in the output
+    placed: bool, // and written there already
+    waits: bool,
+    object: i32, // symbols: the object with its exports,
+    runs: i32, // the function that runs it
+    whole: bool, // `object` is needed
+}
+
+pub type Linker = {
+    opt: Options,
+    all: List[Bundled],
+    known: Map[List[u8], i32],
+    warnings: List[List[u8]],
+    todo: List[(i32, i32)], // statements that became live
+    swaps: List[(i32, i32, Found, bool)], // module, node, what stands there, whether it is called
+    helpers: Map[List[u8], bool],
+    texts: List[List[print.Text]], // for each module, by symbol
+}
+
+const NODE: str = " assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector module net os path path/posix path/win32 perf_hooks process punycode querystring readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls trace_events tty url util util/types v8 vm wasi worker_threads zlib "
+
+fn b(s: str) -> List[u8] { s.bytes() }
+fn is(a: List[u8], s: str) -> bool { bytes.eq(a, s.bytes()) }
+
+fn say(parts: List[List[u8]]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for p in parts { bytes.append(inout out, p) }
+    out
+}
+
+fn no_tree() -> syntax.Tree { syntax.Tree(List.new(), List.new(), List.new(), 0, true) }
+
+fn bundled(file: List[u8], kind: Kind) -> Bundled {
+    Bundled(file, List.new(), kind, no_tree(), names.none(), List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), Map.new(),
+        false, false, false, false, false, false, -1, -1, false)
+}
+
+/// The text of a string literal.
+fn unquoted(text: List[u8]) -> List[u8] {
+    let inner = bytes.slice(text, 1, text.len() - 1)
+    if bytes.find_byte(inner, 92, 0).is_none() { return inner }
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < inner.len() {
+        if inner[i] == 92 && i + 1 < inner.len() {
+            if inner[i + 1] == 117 || inner[i + 1] == 120 {
+                // \u0041, \u{41} and \x41
+                let braces = i + 2 < inner.len() && inner[i + 2] == 123
+                let width: usize = if inner[i + 1] == 120 { 2 } else { 4 }
+                let end = if braces { bytes.find_byte(inner, 125, i).unwrap_or(inner.len() - 1) + 1 } else { i + 2 + width }
+                let digits = bytes.slice(inner, if braces { i + 3 } else { i + 2 }, if braces { end - 1 } else { end })
+                bytes.append(inout out, names.plain(say(List[b("\\u"), List[123 as u8], digits, List[125 as u8]])))
+                i = end
+                continue
+            }
+            let c = inner[i + 1]
+            out.push(if c == 110 { 10 } else if c == 116 { 9 } else if c == 114 { 13 } else { c })
+            i += 2
+            continue
+        }
+        out.push(inner[i])
+        i += 1
+    }
+    out
+}
+
+// A name for a module's function and object: its file's, or the package's for an index.js.
+fn title(file: List[u8]) -> List[u8] {
+    let mut parts = bytes.split(file, 47)
+    let mut last = parts.pop().unwrap_or(List.new())
+    let dot = bytes.rfind_byte(last, 46).unwrap_or(last.len())
+    last = bytes.slice(last, 0, if dot == 0 { last.len() } else { dot })
+    if is(last, "index") && parts.len() > 0 { last = parts.pop().unwrap() }
+    let mut out: List[u8] = List.new()
+    for c in last { out.push(if syntax.is_name_byte(c) && c != 92 && c < 128 { c } else { 95 }) }
+    if out.len() == 0 { b("module") } else { out }
+}
+
+impl Linker {
+    // ---- The modules
+
+    fn is_external(self, specifier: List[u8]) -> bool {
+        for e in self.opt.external {
+            if bytes.eq(e, specifier) || bytes.starts_with(specifier, bytes.concat(e, b("/"))) { return true }
+            if e.len() > 0 && e[e.len() - 1] == 42 && bytes.starts_with(specifier, bytes.slice(e, 0, e.len() - 1)) { return true }
+        }
+        if bytes.starts_with(specifier, b("https://")) || bytes.starts_with(specifier, b("http://")) || bytes.starts_with(specifier, b("data:")) { return true }
+        if self.opt.browser { return false }
+        if bytes.starts_with(specifier, b("node:")) || bytes.starts_with(specifier, b("bao:")) { return true }
+        bytes.find(NODE.bytes(), say(List[b(" "), specifier, b(" ")]), 0).is_some()
+    }
+
+    fn external(inout self, specifier: List[u8]) -> i32 {
+        let key = bytes.concat(List[1 as u8], specifier)
+        if let Some(i) = self.known.get(key) { return i }
+        self.all.push(bundled(specifier, External))
+        let i = self.all.len() as i32 - 1
+        self.known.insert(key, i)
+        i
+    }
+
+    // The module for `specifier` in module `from`, read if it is new. None if there is none.
+    fn module_for(inout self, specifier: List[u8], from: i32, require: bool) -> Result[i32, List[u8]] uses fs {
+        if self.is_external(specifier) { return Ok(self.external(specifier)) }
+        let referrer = if from < 0 { List.new() } else { self.all[from as usize].file }
+        let mut wanted = specifier.copy()
+        if self.opt.browser && from >= 0 {
+            // `browser` in package.json may name another module, or none
+            match browser_map(referrer, wanted)? {
+                Some(other) => {
+                    if other.len() == 0 { return Ok(self.nothing(specifier)) }
+                    wanted = other
+                }
+                None => {}
+            }
+        }
+        let file = resolve.resolve_path(wanted, referrer, packages.Want(require, self.opt.browser))?
+        if self.opt.browser {
+            match browser_map(file, file)? {
+                Some(other) => {
+                    if other.len() == 0 { return Ok(self.nothing(file)) }
+                    return self.module_at(resolve.resolve_path(other, file, packages.Want(require, true))?)
+                }
+                None => {}
+            }
+        }
+        self.module_at(file)
+    }
+
+    // An empty module, for what a package leaves out in browsers.
+    fn nothing(inout self, name: List[u8]) -> i32 {
+        let key = bytes.concat(List[2 as u8], name)
+        if let Some(i) = self.known.get(key) { return i }
+        let mut m = bundled(name, Common)
+        m.t = syntax.parse(List.new(), false).unwrap()
+        m.pure = true
+        self.all.push(m)
+        let i = self.all.len() as i32 - 1
+        self.known.insert(key, i)
+        self.prepare(i, true)
+        i
+    }
+
+    fn module_at(inout self, file: List[u8]) -> Result[i32, List[u8]] uses fs {
+        if let Some(i) = self.known.get(file) { return Ok(i) }
+        let i = self.all.len() as i32
+        self.known.insert(file, i)
+        let mut m = bundled(file, Es)
+        let is_json = bytes.ends_with(file, b(".json")) || bytes.ends_with(file, b(".jsonc"))
+        let is_text = bytes.ends_with(file, b(".txt")) || bytes.ends_with(file, b(".md")) || bytes.ends_with(file, b(".html"))
+        let mut js: List[u8] = List.new()
+        let mut esm = true
+        if is_json || is_text {
+            m.text = match fs.read(file) {
+                Ok(t) => t
+                Err(e) => { return Err(e.bytes()) }
+            }
+            m.pure = true
+            js = if is_json { say(List[b("module.exports ="), packages.plain_json(m.text)]) } else { say(List[b("export default "), json.quote(m.text), b(";")]) }
+            esm = is_text
+        } else {
+            let (text, made) = resolve.source(file)?
+            m.text = text
+            js = made
+            esm = resolve.kind(file, js)? != 3
+            m.pure = no_effects(file)?
+            m.typed = bytes.ends_with(file, b("ts")) || bytes.ends_with(file, b("tsx"))
+        }
+        m.t = match syntax.parse(js, esm) {
+            Ok(t) => t
+            Err(e) => { return Err(resolve.failure(file, js, e.at, String.from(e.msg))) }
+        }
+        m.kind = if esm { Es } else { Common }
+        self.all.push(m)
+        self.prepare(i, !esm)
+        self.follow(i)?
+        Ok(i)
+    }
+
+    // Finds what each name means, and cuts out what can never run.
+    fn prepare(inout self, i: i32, common: bool) {
+        let outside = if common { List[b("exports"), b("module")] } else { List.new() }
+        let (t, n) = names.bind(self.all[i as usize].t, outside)
+        let (cut, changed) = shape.fold(t, n, self.opt.define)
+        let (t2, n2) = if changed { names.bind(cut, outside) } else { (cut, n) }
+        let name = title(self.all[i as usize].file)
+        self.all[i as usize].t = t2
+        self.all[i as usize].n = n2
+        self.all[i as usize].waits = self.all[i as usize].n.waits
+        self.all[i as usize].runs = self.symbol(i, bytes.concat(if common { b("require_") } else { b("init_") }, name))
+        self.all[i as usize].object = self.symbol(i, if common { bytes.concat(b("import_"), name) } else { bytes.concat(name, b("_exports")) })
+    }
+
+    fn symbol(inout self, i: i32, name: List[u8]) -> i32 { self.all[i as usize].n.add(name) }
+
+    fn node(self, m: i32, i: i32) -> syntax.Node { self.all[m as usize].t.nodes[i as usize] }
+
+    fn string(self, m: i32, i: i32) -> List[u8] {
+        let text = self.all[m as usize].t.text(i)
+        if self.node(m, i).k == syntax.STR { unquoted(text) } else { names.plain(text) }
+    }
+
+    fn cannot(self, m: i32, node: i32, what: List[u8]) -> List[u8] {
+        resolve.failure(self.all[m as usize].file, self.all[m as usize].t.src, self.node(m, node).s as usize, String.from_bytes(what).unwrap_or(String.from("Not found")))
+    }
+
+    // Reads what the module asks for.
+    fn follow(inout self, m: i32) -> Result[(), List[u8]] uses fs {
+        if self.all[m as usize].kind == Es { self.statements(m)? }
+        let count = self.all[m as usize].t.nodes.len() as i32
+        for i in 0..count {
+            let n = self.node(m, i)
+            let mut how = Require
+            let mut argument = -1
+            if n.k == syntax.IMPORT_CALL {
+                if n.d < 0 { continue }
+                how = Dynamic
+                argument = self.all[m as usize].t.kid(n.a, 0)
+            } else if n.k == syntax.CALL && self.node(m, n.a).k == syntax.IDENT && self.is_free(m, n.a, "require") {
+                if self.all[m as usize].t.count(n.b) == 0 { continue }
+                argument = self.all[m as usize].t.kid(n.b, 0)
+            } else { continue }
+            if self.node(m, argument).k != syntax.STR { continue }
+            let specifier = self.string(m, argument)
+            match self.module_for(specifier, m, how == Require) {
+                Ok(to) => { self.all[m as usize].deps.push(Dep(i, to, how)) }
+                Err(e) => {
+                    // Programs look for modules that need not be there: only one that is missing
+                    // when it runs is an error.
+                    let guarded = self.guarded(m, i)
+                    if e.len() > 0 && bytes.find_byte(e, 10, 0).is_some() { return Err(e) }
+                    if !guarded { self.warnings.push(self.cannot(m, i, say(List[b("Cannot find module '"), specifier, b("': "), e]))) }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Whether the node is inside a `try`.
+    fn guarded(self, m: i32, i: i32) -> bool {
+        let at = self.node(m, i).s
+        for n in self.all[m as usize].t.nodes {
+            if n.k == syntax.TRY && n.s < at && at < self.node(m, n.a).e { return true }
+        }
+        false
+    }
+
+    fn is_free(self, m: i32, i: i32, name: str) -> bool {
+        let s = self.node(m, i).a
+        s >= 0 && self.all[m as usize].n.symbols[s as usize].scope < 0 && is(self.all[m as usize].n.symbols[s as usize].name, name)
+    }
+
+    fn import_from(inout self, m: i32, node: i32) -> Result[i32, List[u8]] uses fs {
+        let specifier = self.string(m, node)
+        let to = match self.module_for(specifier, m, false) {
+            Ok(to) => to
+            Err(e) => {
+                if bytes.find_byte(e, 10, 0).is_some() { return Err(e) }
+                return Err(self.cannot(m, node, say(List[b("Cannot find module '"), specifier, b("': "), e])))
+            }
+        }
+        self.all[m as usize].deps.push(Dep(node, to, Import))
+        Ok(to)
+    }
+
+    fn put_export(inout self, m: i32, name: List[u8], e: Export) {
+        if !self.all[m as usize].exports.contains(name) { self.all[m as usize].order.push(name) }
+        self.all[m as usize].exports.insert(name, e)
+    }
+
+    // The statements of an ES module: what they declare, import and export.
+    fn statements(inout self, m: i32) -> Result[(), List[u8]] uses fs {
+        let list = self.node(m, self.all[m as usize].t.root).a
+        let mut from = 0
+        for k in 0..self.all[m as usize].t.count(list) {
+            let i = self.all[m as usize].t.kid(list, k)
+            let n = self.node(m, i)
+            let mut effects = false
+            match n.k {
+                syntax.IMPORT => {
+                    let to = self.import_from(m, n.b)?
+                    for j in 0..self.all[m as usize].t.count(n.a) {
+                        let s = self.node(m, self.all[m as usize].t.kid(n.a, j))
+                        let name = if s.a >= 0 { self.string(m, s.a) } else if s.f == syntax.DEFAULT { b("default") } else { b("*") }
+                        let symbol = self.node(m, s.b).a
+                        self.all[m as usize].imports.insert(symbol, (to, name))
+                    }
+                }
+                syntax.EXPORT => {
+                    let to = if n.b >= 0 { self.import_from(m, n.b)? } else { -1 }
+                    for j in 0..self.all[m as usize].t.count(n.a) {
+                        let s = self.node(m, self.all[m as usize].t.kid(n.a, j))
+                        let e = if to >= 0 { From(to, self.string(m, s.b)) } else { Local(self.node(m, s.b).a) }
+                        self.put_export(m, self.string(m, s.a), e)
+                    }
+                }
+                syntax.EXPORT_ALL => {
+                    let to = self.import_from(m, n.b)?
+                    if n.a >= 0 { self.put_export(m, self.string(m, n.a), From(to, b("*"))) } else { self.all[m as usize].stars.push(to) }
+                }
+                syntax.EXPORT_DEFAULT => { effects = self.default_export(m, i) }
+                syntax.EXPORT_DECLARATION => {
+                    self.all[m as usize].t.nodes[i as usize].k = syntax.EMPTY
+                    self.all[m as usize].t.kids[(list + 1 + k) as usize] = n.a
+                    for s in shape.declared(self.all[m as usize].t, n.a) {
+                        let name = self.all[m as usize].n.symbols[s as usize].name.copy()
+                        self.put_export(m, name, Local(s))
+                    }
+                    effects = !shape.pure_statement(self.all[m as usize].t, self.all[m as usize].n, n.a)
+                }
+                syntax.EMPTY => {}
+                _ => { effects = !shape.pure_statement(self.all[m as usize].t, self.all[m as usize].n, i) }
+            }
+            let item = self.all[m as usize].items.len() as i32
+            let node = self.all[m as usize].t.kid(list, k)
+            for s in shape.declared(self.all[m as usize].t, node) {
+                let mut which = self.all[m as usize].declares.get(s).unwrap_or(List.new()).copy()
+                which.push(item)
+                self.all[m as usize].declares.insert(s, which)
+            }
+            self.all[m as usize].items.push(Item(node, from, i + 1, effects, false))
+            from = i + 1
+        }
+        Ok(())
+    }
+
+    // `export default x` becomes `var x_default = x`, and a function without a name gets one.
+    fn default_export(inout self, m: i32, i: i32) -> bool {
+        let n = self.node(m, i)
+        let inner = self.node(m, n.a)
+        let has_name = (inner.k == syntax.FUNCTION_STATEMENT || inner.k == syntax.CLASS_STATEMENT) && self.node(m, inner.a).a >= 0
+        let effects = if inner.k == syntax.FUNCTION_STATEMENT { false } else if inner.k == syntax.CLASS_STATEMENT { !shape.pure_statement(self.all[m as usize].t, self.all[m as usize].n, n.a) } else { !shape.pure(self.all[m as usize].t, self.all[m as usize].n, n.a) }
+        if has_name {
+            self.put_export(m, b("default"), Local(self.node(m, self.node(m, inner.a).a).a))
+            self.all[m as usize].t.nodes[i as usize].k = syntax.EXPORT_DECLARATION
+            return effects
+        }
+        let s = self.symbol(m, bytes.concat(title(self.all[m as usize].file), b("_default")))
+        self.put_export(m, b("default"), Local(s))
+        let id = self.all[m as usize].t.push(syntax.Node(syntax.IDENT, 0, n.s, n.s, s, -1, -1, -1))
+        if inner.k == syntax.FUNCTION_STATEMENT || inner.k == syntax.CLASS_STATEMENT {
+            self.all[m as usize].t.nodes[inner.a as usize].a = id
+            self.all[m as usize].t.nodes[i as usize].k = syntax.EXPORT_DECLARATION
+        } else {
+            let d = self.all[m as usize].t.push(syntax.Node(syntax.DECLARATOR, 0, n.s, n.e, id, n.a, -1, -1))
+            let l = self.all[m as usize].t.list(List[d])
+            self.all[m as usize].t.nodes[i as usize] = syntax.Node(syntax.DECLARE, syntax.VAR, n.s, n.e, l, -1, -1, -1)
+        }
+        effects
+    }
+
+    // ---- Which modules are functions
+
+    fn wrap(inout self, i: i32) {
+        if self.all[i as usize].wrapped || self.all[i as usize].kind == External { return }
+        self.all[i as usize].wrapped = true
+        if self.all[i as usize].kind == Common { return }
+        for d in self.all[i as usize].deps.copy() { if d.how == Import { self.wrap(d.to) } }
+    }
+
+    // ---- What a name stands for
+
+    fn find(inout self, m: i32, name: List[u8], depth: i32) -> Found {
+        if depth > 100 { return Missing }
+        let kind = self.all[m as usize].kind
+        let all = is(name, "*")
+        let object = self.all[m as usize].object
+        if kind == External {
+            let key = if all { b("*") } else { name }
+            if let Some(Local(s)) = self.all[m as usize].exports.get(key) { return Symbol(m, s) }
+            let clean = syntax.is_word(name) && !is(name, "default")
+            let s = self.symbol(m, if clean { name } else { title(self.all[m as usize].file) })
+            self.put_export(m, key, Local(s))
+            return Symbol(m, s)
+        }
+        if all { return Symbol(m, object) }
+        if kind == Common { return Member(m, object, name) }
+        let own = self.all[m as usize].exports.get(name)
+        if self.all[m as usize].wrapped {
+            if own.is_some() { return Member(m, object, name) }
+            for s in self.all[m as usize].stars.copy() {
+                match self.find(s, name, depth + 1) {
+                    Missing => {}
+                    _ => { return Member(m, object, name) }
+                }
+            }
+            return Missing
+        }
+        match own {
+            Some(Local(s)) => { return self.meaning(m, s, depth + 1) }
+            Some(From(to, there)) => { return self.find(to, there, depth + 1) }
+            None => {}
+        }
+        if is(name, "default") { return Missing }
+        let mut dynamic = Missing
+        for s in self.all[m as usize].stars.copy() {
+            let k = self.all[s as usize].kind
+            if k != Es {
+                // Its names are known only when it runs.
+                if k == Common { dynamic = self.find(s, name, depth + 1) } else if self.all[m as usize].stars.len() == 1 { dynamic = self.find(s, name, depth + 1) }
+                continue
+            }
+            match self.find(s, name, depth + 1) {
+                Missing => {}
+                found => { return found }
+            }
+        }
+        dynamic
+    }
+
+    // A symbol of a module, or what it was imported as.
+    fn meaning(inout self, m: i32, s: i32, depth: i32) -> Found {
+        match self.all[m as usize].imports.get(s) {
+            Some((to, name)) => self.find(to, name, depth)
+            None => Symbol(m, s)
+        }
+    }
+
+    // All names that an ES module exports, those of `export *` too.
+    fn names_of(self, m: i32, depth: i32) -> List[List[u8]] {
+        let mut out = self.all[m as usize].order.copy()
+        if depth > 50 { return out }
+        for s in self.all[m as usize].stars {
+            if self.all[s as usize].kind != Es { continue }
+            for name in self.names_of(s, depth + 1) {
+                let mut has = is(name, "default")
+                for o in out { has = has || bytes.eq(o, name) }
+                if !has { out.push(name) }
+            }
+        }
+        out
+    }
+
+    // ---- What is used
+
+    fn need(inout self, f: Found) {
+        match f {
+            Missing => {}
+            Symbol(m, s) => {
+                if self.all[m as usize].kind == External {
+                    self.all[m as usize].used = true
+                    return
+                }
+                if s == self.all[m as usize].object {
+                    self.need_object(m)
+                    return
+                }
+                self.include(m)
+                for i in self.all[m as usize].declares.get(s).unwrap_or(List.new()) { self.live(m, i) }
+            }
+            Member(m, s, name) => { self.need_object(m) }
+        }
+    }
+
+    fn need_object(inout self, m: i32) {
+        self.include(m)
+        if self.all[m as usize].whole { return }
+        self.all[m as usize].whole = true
+        if self.all[m as usize].kind != Es { return }
+        for name in self.names_of(m, 0) {
+            // Inside itself a wrapped module's exports are its own symbols.
+            let f = self.inside(m, name)
+            self.need(f)
+        }
+        for s in self.all[m as usize].stars.copy() { if self.all[s as usize].kind != Es { self.need(self.find(s, b("*"), 0)) } }
+    }
+
+    // What an export of `m` is, seen from the module itself.
+    fn inside(inout self, m: i32, name: List[u8]) -> Found {
+        match self.all[m as usize].exports.get(name) {
+            Some(Local(s)) => self.meaning(m, s, 0)
+            Some(From(to, there)) => self.find(to, there, 0)
+            None => {
+                for s in self.all[m as usize].stars.copy() {
+                    if self.all[s as usize].kind != Es { continue }
+                    match self.find(s, name, 1) {
+                        Missing => {}
+                        found => { return found }
+                    }
+                }
+                Missing
+            }
+        }
+    }
+
+    fn live(inout self, m: i32, i: i32) {
+        if self.all[m as usize].items[i as usize].live { return }
+        self.all[m as usize].items[i as usize].live = true
+        self.todo.push((m, i))
+    }
+
+    // The module runs: what it does by itself stays, and so do the modules it imports.
+    fn include(inout self, m: i32) {
+        if self.all[m as usize].used { return }
+        self.all[m as usize].used = true
+        if self.all[m as usize].kind == Common || self.all[m as usize].kind == External {
+            if self.all[m as usize].kind == Common { self.todo.push((m, -1)) }
+            return
+        }
+        if self.all[m as usize].wrapped { self.need_object(m) }
+        for i in 0..self.all[m as usize].items.len() {
+            if self.all[m as usize].wrapped || self.all[m as usize].items[i].effects { self.live(m, i as i32) }
+        }
+        for d in self.all[m as usize].deps.copy() {
+            if d.how == Import && !self.all[d.to as usize].pure { self.include(d.to) }
+        }
+    }
+
+    // Goes through the live statements until nothing new is found.
+    fn trace(inout self) -> Result[(), List[u8]] {
+        while self.todo.len() > 0 {
+            let (m, i) = self.todo.pop().unwrap()
+            let from = if i < 0 { 0 } else { self.all[m as usize].items[i as usize].from }
+            let to = if i < 0 { self.all[m as usize].t.nodes.len() as i32 } else { self.all[m as usize].items[i as usize].to }
+            let kind = if i < 0 { syntax.EMPTY } else { self.node(m, self.all[m as usize].items[i as usize].node).k }
+            for d in self.all[m as usize].deps.copy() {
+                if d.how != Import && d.node >= from && d.node < to {
+                    if self.all[d.to as usize].kind == Es { self.need_object(d.to) } else { self.include(d.to) }
+                }
+            }
+            if kind == syntax.IMPORT || kind == syntax.EXPORT { continue }
+            self.members(m, from, to)?
+            for k in from..to {
+                let n = self.node(m, k)
+                if n.k != syntax.IDENT || n.a < 0 { continue }
+                if self.all[m as usize].imports.contains(n.a) {
+                    if n.b == -2 { continue } // `ns.name`, seen by `members`
+                    let f = self.meaning(m, n.a, 0)
+                    match f {
+                        Missing => { self.missing(m, k, n.a)? }
+                        _ => { self.need(f) }
+                    }
+                } else if self.all[m as usize].n.symbols[n.a as usize].scope == 0 {
+                    for j in self.all[m as usize].declares.get(n.a).unwrap_or(List.new()) { self.live(m, j) }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn missing(inout self, m: i32, node: i32, s: i32) -> Result[(), List[u8]] {
+        let (to, name) = self.all[m as usize].imports.get(s).unwrap()
+        let text = self.cannot(m, node, say(List[b("'"), name, b("' is not exported by "), self.all[to as usize].file]))
+        // A type that is exported again looks like a value.
+        if self.all[to as usize].typed { self.warnings.push(text) } else { return Err(text) }
+        Ok(())
+    }
+
+    // `ns.name` after `import * as ns` is the export itself, without the object.
+    fn members(inout self, m: i32, from: i32, to: i32) -> Result[(), List[u8]] {
+        let mut called: Map[i32, bool] = Map.new()
+        for k in from..to {
+            let n = self.node(m, k)
+            if n.k == syntax.CALL || n.k == syntax.TAGGED { called.insert(n.a, true) }
+        }
+        for k in from..to {
+            let n = self.node(m, k)
+            if n.k != syntax.MEMBER || (n.f & syntax.OPTIONAL) != 0 || self.node(m, n.b).k != syntax.WORD { continue }
+            let id = self.node(m, n.a)
+            if id.k != syntax.IDENT || id.a < 0 { continue }
+            let (to, name) = match self.all[m as usize].imports.get(id.a) {
+                Some(x) => x
+                None => { continue }
+            }
+            // The object may be an import's own: import { ns } from "./all"
+            let object = self.find(to, name, 0)
+            let d = match object {
+                Symbol(d, s) => if self.all[d as usize].kind == Es && s == self.all[d as usize].object { d } else { -1 }
+                _ => -1
+            }
+            if d < 0 { continue }
+            let f = self.find(d, self.string(m, n.b), 0)
+            match f {
+                Missing => { continue }
+                _ => {}
+            }
+            self.need(f)
+            self.all[m as usize].t.nodes[n.a as usize].b = -2
+            self.swaps.push((m, k, f, called.contains(k)))
+        }
+        Ok(())
+    }
+}
+
+// What the `browser` field of the package says about a file or name: another one, or nothing (an
+// empty answer).
+fn browser_map(file: List[u8], name: List[u8]) -> Result[Option[List[u8]], List[u8]] uses fs {
+    let (dir, d) = match packages.scope_of(file)? {
+        Some(x) => x
+        None => { return Ok(None) }
+    }
+    let table = match json.field(d, d.root, "browser") {
+        Some(t) => t
+        None => { return Ok(None) }
+    }
+    if json.kind(d, table) != json.OBJECT { return Ok(None) }
+    let inside = if path.is_absolute(name) && bytes.starts_with(name, bytes.concat(dir, b("/"))) { bytes.concat(b("."), bytes.slice(name, dir.len(), name.len())) } else { name }
+    for i in 0..json.len(d, table) {
+        let key = json.as_str(d, json.key_at(d, table, i).unwrap()).unwrap()
+        if !bytes.eq(key, inside) && !bytes.eq(bytes.concat(key, b(".js")), inside) { continue }
+        let value = json.val_at(d, table, i).unwrap()
+        return match json.as_str(d, value) {
+            Some(to) => if bytes.starts_with(to, b("./")) { Ok(Some(path.normalize(path.join(dir, to)))) } else { Ok(Some(to)) }
+            None => Ok(Some(List.new()))
+        }
+    }
+    Ok(None)
+}
+
+// `sideEffects` of package.json: false, or the files that have some.
+fn no_effects(file: List[u8]) -> Result[bool, List[u8]] uses fs {
+    let (dir, d) = match packages.scope_of(file)? {
+        Some(x) => x
+        None => { return Ok(false) }
+    }
+    let field = match json.field(d, d.root, "sideEffects") {
+        Some(t) => t
+        None => { return Ok(false) }
+    }
+    if json.kind(d, field) == json.ARRAY {
+        let inside = bytes.slice(file, dir.len() + 1, file.len())
+        for i in 0..json.len(d, field) {
+            let mut glob = json.as_str(d, json.at(d, field, i).unwrap()).unwrap_or(List.new())
+            if bytes.starts_with(glob, b("./")) { glob = bytes.slice(glob, 2, glob.len()) }
+            let last = bytes.rfind_byte(inside, 47)
+            let name = if bytes.find_byte(glob, 47, 0).is_none() && last.is_some() { bytes.slice(inside, last.unwrap() + 1, inside.len()) } else { inside }
+            if shape.matches(glob, name) { return Ok(false) }
+        }
+        return Ok(true)
+    }
+    Ok(json.as_bool(d, field).unwrap_or(true) == false)
+}
+
+impl Linker {
+    /// A module's file as people know it: from the current directory.
+    fn shown(self, m: i32) -> List[u8] {
+        let file = self.all[m as usize].file
+        let here = self.opt.root
+        if bytes.starts_with(file, bytes.concat(here, b("/"))) { bytes.slice(file, here.len() + 1, file.len()) } else { file }
+    }
+}
+
+/// Reads a program from its first file, and leaves only what it needs.
+pub fn link(entry: List[u8], opt: Options) -> Result[(Linker, i32), List[u8]] uses fs {
+    let mut l = Linker(opt, List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), List.new())
+    let first = match l.module_for(entry, -1, false) {
+        Ok(m) => m
+        Err(e) => { return Err(if bytes.find_byte(e, 10, 0).is_some() { e } else { say(List[b("Cannot find "), entry, b(": "), e]) }) }
+    }
+    if l.all[first as usize].kind == External { return Err(say(List[entry, b(" is external")])) }
+    for i in 0..l.all.len() {
+        for d in l.all[i].deps.copy() { if d.how != Import { l.wrap(d.to) } }
+    }
+    // One that waits makes those wait that import it.
+    let mut again = true
+    while again {
+        again = false
+        for i in 0..l.all.len() {
+            if l.all[i].waits { continue }
+            for d in l.all[i].deps.copy() {
+                if d.how == Import && l.all[d.to as usize].waits {
+                    l.all[i].waits = true
+                    again = true
+                }
+            }
+        }
+    }
+    l.include(first)
+    if l.all[first as usize].kind == Es {
+        for name in l.names_of(first, 0) {
+            let f = l.inside(first, name)
+            match f {
+                Missing => { if !l.all[first as usize].typed { return Err(say(List[l.shown(first), b(" exports '"), name, b("', which is not there")])) } }
+                _ => { l.need(f) }
+            }
+        }
+    }
+    l.trace()?
+    Ok((l, first))
+}

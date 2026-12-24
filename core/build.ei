@@ -1,0 +1,189 @@
+// The command `bao build`.
+import std.bytes
+import std.env
+import std.fs
+import std.io
+import std.path
+import std.time
+import json
+import bao_core.emit
+import bao_core.link
+
+fn b(s: str) -> List[u8] { s.bytes() }
+fn is(a: List[u8], s: str) -> bool { bytes.eq(a, s.bytes()) }
+
+fn say(parts: List[List[u8]]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for p in parts { bytes.append(inout out, p) }
+    out
+}
+
+const HELP: str = "usage: bao build <file>... [options]\n\nPuts each program in one file with all its modules, without what it does not use.\n\n  --outdir <directory>    Where the files go (default: dist)\n  --outfile <file>        The name of the only file; - prints it\n  --target <target>       bao (the default), node or browser\n  --format <format>       esm (the default), cjs or iife\n  --minify                As short as possible; also --minify-whitespace and --minify-identifiers\n  --sourcemap [<kind>]    linked (the default), inline or external\n  --external <name>       Leaves a module to be imported when the program runs; may have a *\n  --define <name>=<value> JavaScript to put in place of a global name, such as process.env.NODE_ENV\n"
+
+fn fail(text: List[u8]) uses io, fs {
+    io.err(say(List[b("error: "), text, b("\n")]))
+    env.exit(1)
+}
+
+fn kilobytes(n: usize) -> List[u8] {
+    let tenths = (n * 10 + 500) / 1000
+    say(List[bytes.from_u64((tenths / 10) as u64), b("."), bytes.from_u64((tenths % 10) as u64), b(" kB")])
+}
+
+fn base_name(file: List[u8]) -> List[u8] {
+    let from = match bytes.rfind_byte(file, 47) {
+        Some(i) => i + 1
+        None => 0
+    }
+    let name = bytes.slice(file, from, file.len())
+    let dot = bytes.rfind_byte(name, 46).unwrap_or(name.len())
+    bytes.slice(name, 0, if dot == 0 { name.len() } else { dot })
+}
+
+const DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn base64(data: List[u8]) -> List[u8] {
+    let digits = DIGITS.bytes()
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < data.len() {
+        let mut n = data[i] as usize * 65536
+        if i + 1 < data.len() { n += data[i + 1] as usize * 256 }
+        if i + 2 < data.len() { n += data[i + 2] as usize }
+        out.push(digits[n / 262144])
+        out.push(digits[n / 4096 % 64])
+        out.push(if i + 1 < data.len() { digits[n / 64 % 64] } else { 61 })
+        out.push(if i + 2 < data.len() { digits[n % 64] } else { 61 })
+        i += 3
+    }
+    out
+}
+
+pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
+    let started = time.mono_ms()
+    let root = match fs.cwd() {
+        Ok(d) => d
+        Err(e) => List.new()
+    }
+    let mut opt = link.Options(root, false, false, false, link.Esm, false, List.new(), List.new())
+    let mut entries: List[List[u8]] = List.new()
+    let mut outdir = b("dist")
+    let mut outfile: List[u8] = List.new()
+    let mut map_kind: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < arguments.len() {
+        let mut option = arguments[i].copy()
+        i += 1
+        if option.len() == 0 || option[0] != 45 {
+            entries.push(option)
+            continue
+        }
+        let mut value: Option[List[u8]] = None
+        if let Some(e) = bytes.find_byte(option, 61, 0) {
+            value = Some(bytes.slice(option, e + 1, option.len()))
+            option = bytes.slice(option, 0, e)
+        }
+        if is(option, "--help") || is(option, "-h") {
+            io.out(b(HELP))
+            env.exit(0)
+        }
+        if is(option, "--minify") {
+            opt.short = true
+            opt.rename = true
+            continue
+        }
+        if is(option, "--minify-whitespace") {
+            opt.short = true
+            continue
+        }
+        if is(option, "--minify-identifiers") {
+            opt.rename = true
+            continue
+        }
+        if is(option, "--sourcemap") {
+            map_kind = value.unwrap_or(b("linked"))
+            if value.is_none() && i < arguments.len() && (is(arguments[i], "inline") || is(arguments[i], "linked") || is(arguments[i], "external") || is(arguments[i], "none")) {
+                map_kind = arguments[i].copy()
+                i += 1
+            }
+            if is(map_kind, "none") { map_kind = List.new() } else if !is(map_kind, "linked") && !is(map_kind, "inline") && !is(map_kind, "external") { fail(b("--sourcemap is linked, inline, external or none")) }
+            opt.maps = map_kind.len() > 0
+            continue
+        }
+        let known = is(option, "--outdir") || is(option, "--outfile") || is(option, "--target") || is(option, "--format") || is(option, "--external") || is(option, "--define") || is(option, "-e")
+        if !known { fail(say(List[b("unknown option "), option, b("; see bao build --help")])) }
+        if value.is_none() {
+            if i >= arguments.len() { fail(say(List[option, b(" needs a value")])) }
+            value = Some(arguments[i].copy())
+            i += 1
+        }
+        let v = value.unwrap()
+        if is(option, "--outdir") { outdir = v } else if is(option, "--outfile") { outfile = v } else if is(option, "--external") || is(option, "-e") { opt.external.push(v) } else if is(option, "--target") {
+            if !is(v, "bao") && !is(v, "bun") && !is(v, "node") && !is(v, "browser") { fail(b("--target is bao, node or browser")) }
+            opt.browser = is(v, "browser")
+        } else if is(option, "--format") {
+            opt.format = if is(v, "esm") { link.Esm } else if is(v, "cjs") { link.Cjs } else { link.Iife }
+            if !is(v, "esm") && !is(v, "cjs") && !is(v, "iife") { fail(b("--format is esm, cjs or iife")) }
+        } else {
+            match bytes.find_byte(v, 61, 0) {
+                Some(e) => { opt.define.push((bytes.slice(v, 0, e), bytes.slice(v, e + 1, v.len()))) }
+                None => { fail(b("--define needs name=value")) }
+            }
+        }
+    }
+    if entries.len() == 0 { fail(b("which file? See bao build --help")) }
+    if outfile.len() > 0 && entries.len() > 1 { fail(b("--outfile is for one program; use --outdir")) }
+    let mut has = false
+    for (name, value) in opt.define { has = has || is(name, "process.env.NODE_ENV") }
+    // Packages have a part for development that a small program does not want.
+    if !has && (opt.browser || opt.rename) { opt.define.push((b("process.env.NODE_ENV"), b(if opt.rename { "\"production\"" } else { "\"development\"" }))) }
+    let printed = is(outfile, "-")
+    let mut report: List[u8] = List.new()
+    let mut modules: usize = 0
+    for entry in entries {
+        let start = if bytes.find_byte(entry, 47, 0).is_none() { bytes.concat(b("./"), entry) } else { entry }
+        let linked = link.link(start, opt)
+        let made = match linked {
+            Ok((l, first)) => emit.emit(l, first)
+            Err(e) => Err(e)
+        }
+        let output = match made {
+            Ok(o) => o
+            Err(e) => {
+                fail(e)
+                return
+            }
+        }
+        for w in output.warnings { io.err(say(List[b("warning: "), w, b("\n")])) }
+        modules += output.files.len()
+        let mut js = output.js.copy()
+        let file = if outfile.len() > 0 { outfile } else { path.join(outdir, bytes.concat(base_name(entry), b(".js"))) }
+        if is(map_kind, "inline") { bytes.append(inout js, say(List[b("//# sourceMappingURL=data:application/json;base64,"), base64(output.map), b("\n")])) }
+        if is(map_kind, "linked") && !printed { bytes.append(inout js, say(List[b("//# sourceMappingURL="), base_name(file), b(".js.map\n")])) }
+        if printed {
+            io.out(js)
+            continue
+        }
+        if let Some(dir) = path.parent(file) {
+            match fs.mkdir_all(dir) {
+                Ok(_) => {}
+                Err(e) => { fail(e.bytes()) }
+            }
+        }
+        match fs.write(file, js) {
+            Ok(_) => {}
+            Err(e) => { fail(e.bytes()) }
+        }
+        bytes.append(inout report, say(List[b("  "), file, b("  "), kilobytes(js.len()), b("\n")]))
+        if output.map.len() > 0 && !is(map_kind, "inline") {
+            let name = bytes.concat(file, b(".map"))
+            match fs.write(name, output.map) {
+                Ok(_) => {}
+                Err(e) => { fail(e.bytes()) }
+            }
+            bytes.append(inout report, say(List[b("  "), name, b("  "), kilobytes(output.map.len()), b("\n")]))
+        }
+    }
+    if !printed { io.out(say(List[report, b("Bundled "), bytes.from_u64(modules as u64), b(" modules in "), bytes.from_i64(time.mono_ms() - started), b(" ms\n")])) }
+    env.exit(0)
+}

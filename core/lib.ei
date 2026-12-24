@@ -2,6 +2,7 @@
 import core.sys
 import std.bytes
 import bao_core.crypto as primitives
+import bao_core.build as builder
 import bao_core.files
 import bao_core.install as installer
 import bao_core.jobs
@@ -62,6 +63,14 @@ export fn install() uses io, fs, net, clock, threads, ffi {
     let mut arguments = bytes.split(text, 0)
     let last = arguments.pop()
     installer.run(arguments)
+}
+
+/// `bao build` (build.ei), as for `install`.
+export fn build() uses io, fs, clock, ffi {
+    let text = loop.text(0)
+    let mut arguments = bytes.split(text, 0)
+    let last = arguments.pop()
+    builder.run(arguments)
 }
 
 /// `bao run <name>` (scripts.ei).

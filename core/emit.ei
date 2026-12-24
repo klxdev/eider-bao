@@ -1,0 +1,679 @@
+// The output of `bao build`: names for everything, the modules in their order, and a source map.
+import std.bytes
+import std.sort
+import json
+import bao_core.link
+import bao_core.names
+import bao_core.print
+import bao_core.shape
+import bao_core.syntax
+
+fn b(s: str) -> List[u8] { s.bytes() }
+fn is(a: List[u8], s: str) -> bool { bytes.eq(a, s.bytes()) }
+
+fn say(parts: List[List[u8]]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for p in parts { bytes.append(inout out, p) }
+    out
+}
+
+const RESERVED: str = "break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static await async of implements interface package private protected public arguments eval undefined NaN Infinity require module exports"
+
+/// JavaScript that modules call, by name.
+fn helper(name: List[u8]) -> List[u8] {
+    if is(name, "__commonJS") { return b(r"var __commonJS = (run, module) => () => (module || run.call((module = { exports: {} }).exports, module.exports, module), module.exports);") }
+    if is(name, "__esm") { return b(r"var __esm = (run, result) => () => (run && (result = run(run = 0)), result);") }
+    if is(name, "__export") { return b(r"var __export = (object, all) => { for (var name in all) Object.defineProperty(object, name, { get: all[name], enumerable: true, configurable: true }); };") }
+    if is(name, "__copy") { return b(r"var __copy = (to, from, except) => { if (from && (typeof from === 'object' || typeof from === 'function')) for (let key of Object.getOwnPropertyNames(from)) if (!Object.prototype.hasOwnProperty.call(to, key) && key !== except) Object.defineProperty(to, key, { get: () => from[key], enumerable: true }); return to; };") }
+    if is(name, "__toESM") { return b(r"var __toESM = (module, node) => __copy(node || !module || !module.__esModule ? Object.defineProperty(Object.create(module ? Object.getPrototypeOf(Object(module)) : null), 'default', { value: module, enumerable: true }) : {}, module);") }
+    if is(name, "__toCommonJS") { return b(r"var __toCommonJS = (object) => object['module.exports'] ?? __copy(Object.defineProperty({}, '__esModule', { value: true }), object);") }
+    if is(name, "__missing") { return b(r"var __missing = (name) => { throw Object.assign(new Error(`Cannot find module '${name}'`), { code: 'MODULE_NOT_FOUND' }); };") }
+    List.new()
+}
+
+type Slot = { count: i32, m: i32, s: i32, depth: i32 } // a symbol, or all nested ones at a depth
+
+type Emitter = {
+    l: link.Linker,
+    out: List[u8],
+    marks: List[(i32, i32, i32)], // place in `out`, unit, place in its source
+    helpers: List[List[u8]],
+    taken: Map[List[u8], bool],
+    order: List[i32], // modules that lie flat, in the order they run
+    functions: List[i32], // and those that are functions
+    seen: Map[i32, bool],
+}
+
+pub fn emit(l: link.Linker, entry: i32) -> Result[link.Output, List[u8]] {
+    let mut e = Emitter(l, List.new(), List.new(), List.new(), Map.new(), List.new(), List.new(), Map.new())
+    e.arrange(entry)
+    e.name_all()
+    e.write(entry)
+}
+
+fn base64_vlq(inout out: List[u8], value: i32) {
+    let mut v = if value < 0 { (0 - value) * 2 + 1 } else { value * 2 }
+    let digits = b("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    while true {
+        let d = v % 32
+        v = v / 32
+        let digit = if v > 0 { d + 32 } else { d }
+        out.push(digits[digit as usize])
+        if v == 0 { return }
+    }
+}
+
+impl Emitter {
+    // ---- Order
+
+    // Depth first, as the engine runs them.
+    fn arrange(inout self, m: i32) {
+        if self.seen.contains(m) { return }
+        self.seen.insert(m, true)
+        let unit = self.l.all[m as usize].copy()
+        for d in unit.deps { if d.how == link.Import { self.arrange(d.to) } }
+        if unit.used && unit.kind != link.External && (unit.kind == link.Common || unit.wrapped) { self.functions.push(m) }
+        self.order.push(m)
+        for d in unit.deps { if d.how != link.Import { self.arrange(d.to) } }
+    }
+
+    // ---- Names
+
+    // `name`, or with a number if it is taken.
+    fn unique(self, name: List[u8], inside: Map[List[u8], bool]) -> List[u8] {
+        if !self.taken.contains(name) && !inside.contains(name) { return name }
+        let mut k: i64 = 2
+        while true {
+            let next = bytes.concat(name, bytes.from_i64(k))
+            if !self.taken.contains(next) && !inside.contains(next) { return next }
+            k += 1
+        }
+        name
+    }
+
+    fn name_all(inout self) {
+        for word in bytes.split(RESERVED.bytes(), 32) { self.taken.insert(word, true) }
+        for k in List["__commonJS", "__esm", "__export", "__copy", "__toESM", "__toCommonJS", "__missing", "__require"] { self.taken.insert(b(k), true) }
+        for m in self.order.copy() {
+            let mut texts: List[print.Text] = List.new()
+            for s in self.l.all[m as usize].n.symbols { texts.push(print.Text(s.name.copy(), false)) }
+            // Names that come from outside, everywhere
+            for s in self.l.all[m as usize].n.symbols { if s.scope < 0 || s.fixed { self.taken.insert(s.name, true) } }
+            while self.l.texts.len() <= m as usize { self.l.texts.push(List.new()) }
+            self.l.texts[m as usize] = texts
+        }
+        if self.l.opt.rename { self.short_names() } else {
+            for m in self.order.copy() { self.long_names(m) }
+        }
+        // What was imported
+        for m in self.order.copy() {
+            for (s, x) in self.l.all[m as usize].imports.copy() {
+                let f = self.l.meaning(m, s, 0)
+                self.l.texts[m as usize][s as usize] = self.text_of(f)
+            }
+        }
+        if !self.l.opt.rename { for m in self.order.copy() { self.make_way(m) } }
+    }
+
+    fn flat(self, m: i32) -> bool { self.l.all[m as usize].kind == link.Es && !self.l.all[m as usize].wrapped }
+
+    // Whether a symbol stands beside those of other modules.
+    fn is_top(self, m: i32, s: i32) -> bool {
+        let unit = self.l.all[m as usize]
+        if s == unit.object || s == unit.runs { return true }
+        if unit.n.symbols[s as usize].scope != 0 { return false }
+        unit.kind == link.External || self.flat(m)
+    }
+
+    fn needed(self, m: i32, s: i32) -> bool {
+        let unit = self.l.all[m as usize]
+        if !unit.used || unit.imports.contains(s) { return false }
+        if s == unit.object || s == unit.runs || unit.kind == link.External || !self.flat(m) { return true }
+        if unit.n.symbols[s as usize].scope != 0 { return true }
+        match unit.declares.get(s) {
+            Some(items) => {
+                for i in items { if unit.items[i as usize].live { return true } }
+                false
+            }
+            None => true
+        }
+    }
+
+    fn long_names(inout self, m: i32) {
+        for s in 0..self.l.all[m as usize].n.symbols.len() as i32 {
+            if !self.is_top(m, s) || !self.needed(m, s) { continue }
+            let name = self.unique(self.l.all[m as usize].n.symbols[s as usize].name, Map.new())
+            self.taken.insert(name, true)
+            self.l.texts[m as usize][s as usize] = print.Text(name, false)
+        }
+    }
+
+    // A name inside a function must not hide one of another module that is used there.
+    fn make_way(inout self, m: i32) {
+        let mut foreign: Map[List[u8], bool] = Map.new()
+        let mut own: Map[List[u8], bool] = Map.new()
+        for d in self.l.all[m as usize].deps {
+            foreign.insert(self.l.texts[d.to as usize][self.symbol_at(d.to, true) as usize].text, true)
+            foreign.insert(self.l.texts[d.to as usize][self.symbol_at(d.to, false) as usize].text, true)
+        }
+        for s in 0..self.l.all[m as usize].n.symbols.len() as i32 {
+            let text = self.l.texts[m as usize][s as usize]
+            own.insert(self.l.all[m as usize].n.symbols[s as usize].name, true)
+            if self.is_top(m, s) || self.l.all[m as usize].imports.contains(s) { foreign.insert(root(text.text), true) }
+        }
+        for (k, node, f, called) in self.l.swaps { if k == m { foreign.insert(root(self.text_of(f).text), true) } }
+        for s in 0..self.l.all[m as usize].n.symbols.len() as i32 {
+            let symbol = self.l.all[m as usize].n.symbols[s as usize].copy()
+            if self.is_top(m, s) || symbol.scope < 0 || symbol.fixed || self.l.all[m as usize].imports.contains(s) || !foreign.contains(symbol.name) { continue }
+            let name = self.unique(symbol.name, own)
+            own.insert(name, true)
+            self.l.texts[m as usize][s as usize] = print.Text(name, false)
+        }
+    }
+
+    fn symbol_at(self, m: i32, object: bool) -> i32 {
+        let unit = self.l.all[m as usize]
+        if unit.kind == link.External { 0 } else if object { unit.object } else { unit.runs }
+    }
+
+    // The shortest names for what stands most often. Nested names at the same depth share one:
+    // no two of them are in reach of each other. Those of the modules' tops never clash with them.
+    fn short_names(inout self) {
+        let mut slots: List[Slot] = List.new()
+        let mut depths: List[i32] = List.new()
+        let mut nested: List[(i32, i32, i32)] = List.new()
+        for m in self.order.copy() {
+            let unit = self.l.all[m as usize].copy()
+            if !unit.used { continue }
+            for s in 0..unit.n.symbols.len() as i32 {
+                if self.is_top(m, s) && self.needed(m, s) && !unit.n.symbols[s as usize].fixed { slots.push(Slot(unit.n.symbols[s as usize].count, m, s, -1)) }
+            }
+            let mut start: List[i32] = List.new()
+            for k in 0..unit.n.scopes.len() {
+                let scope = unit.n.scopes[k]
+                let mut at = if scope.parent < 0 { 0 } else { start[scope.parent as usize] }
+                for s in scope.symbols {
+                    let symbol = unit.n.symbols[s as usize]
+                    if symbol.fixed || self.is_top(m, s) || unit.imports.contains(s) { continue }
+                    while depths.len() <= at as usize { depths.push(0) }
+                    depths[at as usize] += symbol.count
+                    nested.push((m, s, at))
+                    at += 1
+                }
+                start.push(at)
+            }
+        }
+        for k in 0..depths.len() { slots.push(Slot(depths[k], -1, -1, k as i32)) }
+        sort.sort_in_place_by(inout slots, |p: Slot, q: Slot| -> Ordering q.count.compare(p.count))
+        let mut listed: Map[i32, List[u8]] = Map.new()
+        let mut k: usize = 0
+        for slot in slots {
+            let mut name = short_name(k)
+            k += 1
+            while self.taken.contains(name) {
+                name = short_name(k)
+                k += 1
+            }
+            if slot.depth >= 0 { listed.insert(slot.depth, name) } else { self.l.texts[slot.m as usize][slot.s as usize] = print.Text(name, false) }
+        }
+        for (m, s, at) in nested { self.l.texts[m as usize][s as usize] = print.Text(listed.get(at).unwrap(), false) }
+    }
+
+    fn name(self, m: i32, s: i32) -> List[u8] { self.l.texts[m as usize][s as usize].text }
+
+    fn text_of(self, f: link.Found) -> print.Text {
+        match f {
+            link.Missing => print.Text(b("undefined"), false)
+            link.Symbol(m, s) => {
+                let t = self.l.texts[m as usize][s as usize]
+                if self.l.all[m as usize].imports.contains(s) { print.Text(b("undefined"), false) } else { t }
+            }
+            link.Member(m, s, name) => {
+                let object = self.name(m, s)
+                let text = if syntax.is_word(name) { say(List[object, b("."), name]) } else { say(List[object, b("["), json.quote(name), b("]")]) }
+                print.Text(text, true)
+            }
+        }
+    }
+
+    // ---- The output
+
+    fn use(inout self, name: str) -> List[u8] {
+        let mut has = false
+        for h in self.helpers { has = has || is(h, name) }
+        if !has {
+            if name == "__toESM" || name == "__toCommonJS" { let c = self.use("__copy") }
+            self.helpers.push(b(name))
+        }
+        b(name)
+    }
+
+    fn line(inout self, parts: List[List[u8]]) {
+        for p in parts { bytes.append(inout self.out, p) }
+        self.out.push(10)
+    }
+
+    // Text without the spaces that only people need
+    fn tight(self, text: str) -> List[u8] {
+        if !self.l.opt.short { return b(text) }
+        let mut out: List[u8] = List.new()
+        let s = b(text)
+        for i in 0..s.len() {
+            let word = i > 0 && i + 1 < s.len() && syntax.is_name_byte(s[i - 1]) && syntax.is_name_byte(s[i + 1])
+            if s[i] != 32 || word { out.push(s[i]) }
+        }
+        out
+    }
+
+    // Code that makes a module run, for one that imports it.
+    fn start(inout self, d: i32, from: i32, declare: bool) -> List[u8] {
+        let unit = self.l.all[d as usize].copy()
+        if unit.kind == link.Common {
+            let call = say(List[self.name(d, unit.runs), b("()")])
+            if !unit.whole { return bytes.concat(call, b(";")) }
+            let node = if self.l.opt.browser { List.new() } else { self.tight(", 1") }
+            return say(List[if declare { b("var ") } else { List.new() }, self.name(d, unit.object), self.tight(" = "), self.use("__toESM"), b("("), call, node, b(");")])
+        }
+        say(List[if unit.waits { b("await ") } else { List.new() }, self.name(d, unit.runs), b("();")])
+    }
+
+    fn exports_object(inout self, m: i32) {
+        let object = self.name(m, self.l.all[m as usize].object)
+        let mut parts: List[u8] = List.new()
+        let mut first = true
+        for name in self.l.names_of(m, 0) {
+            let f = self.l.inside(m, name)
+            match f {
+                link.Missing => { continue }
+                _ => {}
+            }
+            if !first { bytes.append(inout parts, self.tight(", ")) }
+            first = false
+            bytes.append(inout parts, if syntax.is_word(name) { name } else { json.quote(name) })
+            bytes.append(inout parts, self.tight(": () => "))
+            bytes.append(inout parts, self.text_of(f).text)
+        }
+        if !first { 
+            let row1 = List[self.use("__export"), b("("), object, self.tight(", "), List[123 as u8], parts, List[125 as u8], b(");")]
+            self.line(row1)
+         }
+        for s in self.l.all[m as usize].stars.copy() {
+            if self.l.all[s as usize].kind == link.Es { continue }
+            let from = self.text_of(self.l.find(s, b("*"), 0)).text
+            let row2 = List[self.use("__copy"), b("("), object, self.tight(", "), from, self.tight(", 'default');")]
+            self.line(row2)
+        }
+    }
+
+    // Prints the statements of a module.
+    fn body(inout self, m: i32, depth: i32) {
+        let unit = self.l.all[m as usize].copy()
+        let mut p = print.printer(unit.t, self.l.texts[m as usize], self.l.opt.short)
+        p.depth = depth
+        for (k, node, f, called) in self.l.swaps {
+            if k != m { continue }
+            let t = self.text_of(f)
+            p.replaced.insert(node, if called && t.member { say(List[b("(0,"), t.text, b(")")]) } else { t.text })
+        }
+        for d in unit.deps {
+            if d.how == link.Import || (unit.kind == link.Es && !self.is_live(m, d.node)) { continue }
+            p.replaced.insert(d.node, self.later(d))
+        }
+        let known = p.replaced.copy()
+        for i in 0..unit.t.nodes.len() as i32 {
+            let n = unit.t.nodes[i as usize]
+            if n.k == syntax.IDENT && n.a >= 0 && unit.n.symbols[n.a as usize].scope < 0 {
+                let name = unit.n.symbols[n.a as usize].name
+                if is(name, "require") { p.replaced.insert(i, self.use("__require")) }
+                if unit.kind == link.Common && !self.l.opt.browser {
+                    if is(name, "__filename") { p.replaced.insert(i, b("import.meta.filename")) }
+                    if is(name, "__dirname") { p.replaced.insert(i, b("import.meta.dirname")) }
+                }
+            }
+            // A module that was not there when the bundle was made
+            if n.k == syntax.CALL && !known.contains(i) && self.l.opt.browser && unit.t.nodes[n.a as usize].k == syntax.IDENT && self.l.is_free(m, n.a, "require") {
+                p.replaced.insert(n.a, self.use("__missing"))
+            }
+        }
+        if unit.kind == link.Common {
+            p.statements(unit.t.nodes[unit.t.root as usize].a)
+        } else {
+            for item in unit.items {
+                let k = unit.t.nodes[item.node as usize].k
+                if !item.live || k == syntax.IMPORT || k == syntax.EXPORT || k == syntax.EXPORT_ALL || k == syntax.EMPTY || k == syntax.DIRECTIVE { continue }
+                p.line()
+                p.statement(if k == syntax.EXPORT_DECLARATION { unit.t.nodes[item.node as usize].a } else { item.node })
+            }
+        }
+        let base = self.out.len() as i32
+        for (at, from) in p.marks { self.marks.push((base + at, m, from)) }
+        bytes.append(inout self.out, p.out)
+        if p.out.len() > 0 { self.out.push(10) }
+    }
+
+    fn is_live(self, m: i32, node: i32) -> bool {
+        for item in self.l.all[m as usize].items { if node >= item.from && node < item.to { return item.live } }
+        true
+    }
+
+    // What `require(...)` or `import(...)` of a module becomes.
+    fn later(inout self, d: link.Dep) -> List[u8] {
+        let unit = self.l.all[d.to as usize].copy()
+        let specifier = json.quote(unit.file)
+        if unit.kind == link.External {
+            return if d.how == link.Dynamic { say(List[b("import("), specifier, b(")")]) } else { say(List[self.use("__require"), b("("), specifier, b(")")]) }
+        }
+        let run = say(List[self.name(d.to, unit.runs), b("()")])
+        if unit.kind == link.Common {
+            if d.how == link.Require { return run }
+            let node = if self.l.opt.browser { List.new() } else { b(",1") }
+            return say(List[self.tight("Promise.resolve().then(() => "), self.use("__toESM"), b("("), run, node, b("))")])
+        }
+        let object = self.name(d.to, unit.object)
+        if d.how == link.Require { return say(List[b("("), run, self.tight(", "), self.use("__toCommonJS"), b("("), object, b("))")]) }
+        if unit.waits { return say(List[run, self.tight(".then(() => "), object, b(")")]) }
+        say(List[self.tight("Promise.resolve().then(() => ("), run, self.tight(", "), object, b("))")])
+    }
+
+    fn header(inout self, m: i32) { if !self.l.opt.short { 
+        let row3 = List[b("\n// "), self.l.shown(m)]
+        self.line(row3)
+     } }
+
+    fn write(inout self, entry: i32) -> Result[link.Output, List[u8]] {
+        for m in self.functions.copy() {
+            self.header(m)
+            let unit = self.l.all[m as usize].copy()
+            if unit.kind == link.Common {
+                let row4 = List[b("var "), self.name(m, unit.runs), self.tight(" = "), self.use("__commonJS"), b("(function("), self.name(m, 0), self.tight(", "), self.name(m, 1), b(")"), self.tight(" "), List[123 as u8]]
+                self.line(row4)
+                self.body(m, 1)
+                let row5 = List[List[125 as u8], b(");")]
+                self.line(row5)
+                continue
+            }
+            let row6 = List[b("var "), self.name(m, unit.object), self.tight(" = "), List[123 as u8, 125], b(";")]
+            self.line(row6)
+            let row7 = List[b("var "), self.name(m, unit.runs), self.tight(" = "), self.use("__esm"), b("("), if unit.waits { b("async ") } else { List.new() }, self.tight("() => "), List[123 as u8]]
+            self.line(row7)
+            self.exports_object(m)
+            let mut done: Map[i32, bool] = Map.new()
+            for d in unit.deps {
+                if d.how != link.Import || done.contains(d.to) || self.l.all[d.to as usize].kind == link.External || !self.l.all[d.to as usize].used { continue }
+                done.insert(d.to, true)
+                let text = self.start(d.to, m, false)
+                let row8 = List[text]
+                self.line(row8)
+            }
+            self.body(m, 1)
+            let row9 = List[List[125 as u8], b(");")]
+            self.line(row9)
+            for d in unit.deps {
+                let to = self.l.all[d.to as usize].copy()
+                if d.how == link.Import && to.kind == link.Common && to.whole { 
+                    let row10 = List[b("var "), self.name(d.to, to.object), b(";")]
+                    self.line(row10)
+                 }
+            }
+        }
+        // Objects come first: modules that import each other in a circle find them.
+        for m in self.order.copy() {
+            if !self.flat(m) || !self.l.all[m as usize].used || !self.l.all[m as usize].whole { continue }
+            let row11 = List[b("var "), self.name(m, self.l.all[m as usize].object), self.tight(" = "), List[123 as u8, 125], b(";")]
+            self.line(row11)
+            self.exports_object(m)
+        }
+        let mut started: Map[i32, bool] = Map.new()
+        started.insert(entry, true)
+        self.run_in_order(entry, inout started)
+        let unit = self.l.all[entry as usize].copy()
+        let mut ends: List[u8] = List.new()
+        if !self.flat(entry) {
+            let run = say(List[self.name(entry, unit.runs), b("()")])
+            if self.l.opt.format == link.Esm && unit.kind == link.Common { ends = say(List[b("export default "), run, b(";")]) } else if self.l.opt.format == link.Cjs { ends = say(List[self.tight("module.exports = "), run, b(";")]) } else { ends = say(List[if unit.waits { b("await ") } else { List.new() }, run, b(";")]) }
+            if unit.kind == link.Es && self.l.opt.format == link.Esm {
+                // Its names are members; each becomes a variable of the bundle.
+                let mut k: i64 = 0
+                for name in self.l.names_of(entry, 0) {
+                    let f = self.l.find(entry, name, 0)
+                    let v = self.unique(bytes.concat(b("export_"), bytes.from_i64(k)), Map.new())
+                    k += 1
+                    bytes.append(inout ends, say(List[b("var "), v, b("="), self.text_of(f).text, b(";export{{"), v, b(" as "), if syntax.is_word(name) { name } else { json.quote(name) }, List[125 as u8], b(";")]))
+                }
+            }
+        } else if self.l.opt.format != link.Iife {
+            let esm = self.l.opt.format == link.Esm
+            let mut parts: List[u8] = List.new()
+            for name in self.l.names_of(entry, 0) {
+                let f = self.l.inside(entry, name)
+                match f {
+                    link.Missing => { continue }
+                    _ => {}
+                }
+                let t = self.text_of(f)
+                let shown = if syntax.is_word(name) { name } else { json.quote(name) }
+                if esm && t.member {
+                    let v = self.unique(bytes.concat(b("export_"), name), Map.new())
+                    self.taken.insert(v, true)
+                    let row12 = List[b("var "), v, self.tight(" = "), t.text, b(";")]
+                    self.line(row12)
+                    if parts.len() > 0 { bytes.append(inout parts, self.tight(", ")) }
+                    bytes.append(inout parts, say(List[v, b(" as "), shown]))
+                    continue
+                }
+                if parts.len() > 0 { bytes.append(inout parts, self.tight(", ")) }
+                bytes.append(inout parts, if !esm { say(List[shown, self.tight(": () => "), t.text]) } else if bytes.eq(name, t.text) { name } else { say(List[t.text, b(" as "), shown]) })
+            }
+            if parts.len() > 0 {
+                ends = if esm { say(List[b("export"), self.tight(" "), List[123 as u8], self.tight(" "), parts, self.tight(" "), List[125 as u8], b(";")]) } else {
+                    say(List[self.use("__export"), b("(module.exports"), self.tight(", "), List[123 as u8], parts, List[125 as u8], b(");")])
+                }
+            }
+            if esm {
+                for s in unit.stars { if self.l.all[s as usize].kind == link.External { bytes.append(inout ends, say(List[b("\nexport * from "), json.quote(self.l.all[s as usize].file), b(";")])) } }
+            }
+        }
+        if ends.len() > 0 { 
+            let row13 = List[ends]
+            self.line(row13)
+         }
+        self.finish()
+    }
+
+    // Each module after those that it imports.
+    fn run_in_order(inout self, m: i32, inout started: Map[i32, bool]) {
+        let unit = self.l.all[m as usize].copy()
+        if unit.kind == link.External { return }
+        if self.flat(m) {
+            for d in unit.deps {
+                if d.how != link.Import || started.contains(d.to) { continue }
+                started.insert(d.to, true)
+                self.run_in_order(d.to, inout started)
+            }
+            if !unit.used { return }
+            let before = self.out.len()
+            self.header(m)
+            let written = self.out.len()
+            self.body(m, 0)
+            if self.out.len() == written { while self.out.len() > before { let c = self.out.pop() } }
+        } else if unit.used && started.len() > 1 {
+            let text = self.start(m, -1, true)
+            let row14 = List[text]
+            self.line(row14)
+        }
+    }
+
+    // Imports of what stays outside, helpers, and the source map.
+    fn finish(inout self) -> Result[link.Output, List[u8]] {
+        let mut head: List[u8] = List.new()
+        let esm = self.l.opt.format == link.Esm
+        for m in self.order.copy() {
+            let unit = self.l.all[m as usize].copy()
+            if unit.kind != link.External { continue }
+            let from = json.quote(unit.file)
+            let mut listed: List[u8] = List.new()
+            let mut any = false
+            for name in unit.order {
+                let s = match unit.exports.get(name) {
+                    Some(link.Local(s)) => s
+                    _ => { continue }
+                }
+                let here = self.name(m, s)
+                any = true
+                if is(name, "*") {
+                    bytes.append(inout head, if esm { say(List[self.tight("import * as "), here, b(" from "), from, b(";\n")]) } else { say(List[b("var "), here, self.tight(" = "), b("require("), from, b(");\n")]) })
+                    continue
+                }
+                if listed.len() > 0 { bytes.append(inout listed, self.tight(", ")) }
+                let shown = if syntax.is_word(name) { name } else { json.quote(name) }
+                if esm {
+                    bytes.append(inout listed, if bytes.eq(here, name) { name } else { say(List[shown, b(" as "), here]) })
+                } else {
+                    let source = if is(name, "default") { say(List[b("require("), from, b(")")]) } else { say(List[b("require("), from, b(")["), json.quote(name), b("]")]) }
+                    bytes.append(inout head, say(List[b("var "), here, self.tight(" = "), source, b(";\n")]))
+                }
+            }
+            if esm && listed.len() > 0 { bytes.append(inout head, say(List[b("import"), self.tight(" "), List[123 as u8], self.tight(" "), listed, self.tight(" "), List[125 as u8], self.tight(" "), b("from"), self.tight(" "), from, b(";\n")])) }
+            if !any && self.imported(m) { bytes.append(inout head, if esm { say(List[b("import "), from, b(";\n")]) } else { say(List[b("require("), from, b(");\n")]) }) }
+        }
+        for h in self.helpers {
+            if is(h, "__require") {
+                bytes.append(inout head, b(if self.l.opt.browser { r"var __require = (name) => { throw new Error('There is no require in browsers: ' + name); };" } else if esm { r"import { createRequire as __createRequire } from 'node:module'; var __require = __createRequire(import.meta.url);" } else { "var __require = require;" }))
+                head.push(10)
+                continue
+            }
+            bytes.append(inout head, helper(h))
+            head.push(10)
+        }
+        let iife = self.l.opt.format == link.Iife
+        let start = if iife { bytes.concat(self.tight("(() => "), b("{{\n")) } else { List.new() }
+        let first = self.l.all[self.order[self.order.len() - 1] as usize].text
+        let mut all: List[u8] = List.new()
+        bytes.append(inout all, start)
+        bytes.append(inout all, head)
+        let base = all.len()
+        bytes.append(inout all, self.out)
+        if iife { bytes.append(inout all, b("}})();\n")) }
+        let map = if self.l.opt.maps { self.source_map(all, base) } else { List.new() }
+        let mut files: List[List[u8]] = List.new()
+        for m in self.order { if self.l.all[m as usize].kind != link.External && self.l.all[m as usize].used { files.push(self.l.all[m as usize].file) } }
+        Ok(link.Output(all, map, files, self.l.warnings))
+    }
+
+    // Whether an external module is imported by one that runs, if only for what it does.
+    fn imported(self, m: i32) -> bool {
+        for x in self.order {
+            if !self.l.all[x as usize].used { continue }
+            for d in self.l.all[x as usize].deps { if d.to == m && d.how == link.Import && !self.flat_unused(x, d.node) { return true } }
+        }
+        false
+    }
+
+    // An import of names, none of which is used
+    fn flat_unused(self, m: i32, node: i32) -> bool {
+        for item in self.l.all[m as usize].items {
+            let n = self.l.all[m as usize].t.nodes[item.node as usize]
+            if n.k == syntax.IMPORT && n.b == node { return self.l.all[m as usize].t.count(n.a) > 0 }
+        }
+        false
+    }
+
+    // ---- The source map
+
+    fn source_map(inout self, all: List[u8], base: usize) -> List[u8] {
+        let mut sources: List[i32] = List.new()
+        let mut number: Map[i32, i32] = Map.new()
+        let mut lines: List[List[i32]] = List.new()
+        let mut out: List[u8] = List.new()
+        // Where the output is while going through it, and what was written last
+        let mut at: usize = 0
+        let mut column = 0
+        let (mut last_column, mut last_source, mut last_line, mut last_from) = (0, 0, 0, 0)
+        let mut first = true
+        for (place, m, from) in self.marks {
+            let to = base + place as usize
+            while at < to {
+                let c = all[at]
+                if c == 10 {
+                    out.push(59)
+                    column = 0
+                    last_column = 0
+                    first = true
+                } else if c < 128 || c >= 192 {
+                    column += 1
+                    if c >= 240 { column += 1 }
+                }
+                at += 1
+            }
+            if from < 0 || from as usize >= self.l.all[m as usize].text.len() { continue }
+            let source = match number.get(m) {
+                Some(k) => k
+                None => {
+                    let k = sources.len() as i32
+                    sources.push(m)
+                    number.insert(m, k)
+                    let mut starts: List[i32] = List[0]
+                    let text = self.l.all[m as usize].t.src
+                    for i in 0..text.len() { if text[i] == 10 { starts.push(i as i32 + 1) } }
+                    lines.push(starts)
+                    k
+                }
+            }
+            // The line, by halves
+            let mut low: usize = 0
+            let mut high = lines[source as usize].len()
+            while high - low > 1 {
+                let middle = (low + high) / 2
+                if lines[source as usize][middle] <= from { low = middle } else { high = middle }
+            }
+            let text = self.l.all[m as usize].t.src
+            let mut from_column = 0
+            for i in lines[source as usize][low]..from {
+                let c = text[i as usize]
+                if c < 128 || c >= 192 { from_column += 1 }
+                if c >= 240 { from_column += 1 }
+            }
+            if !first { out.push(44) }
+            first = false
+            base64_vlq(inout out, column - last_column)
+            base64_vlq(inout out, source - last_source)
+            base64_vlq(inout out, low as i32 - last_line)
+            base64_vlq(inout out, from_column - last_from)
+            last_column = column
+            last_source = source
+            last_line = low as i32
+            last_from = from_column
+        }
+        let mut listed: List[u8] = List.new()
+        let mut texts: List[u8] = List.new()
+        for m in sources {
+            if listed.len() > 0 {
+                listed.push(44)
+                texts.push(44)
+            }
+            bytes.append(inout listed, json.quote(self.l.shown(m)))
+            bytes.append(inout texts, json.quote(self.l.all[m as usize].text))
+        }
+        say(List[List[123 as u8], b("\"version\":3,\"sources\":["), listed, b("],\"sourcesContent\":["), texts, b("],\"names\":[],\"mappings\":\""), out, b("\""), List[125 as u8]])
+    }
+}
+
+// The variable in `lib.name`
+fn root(text: List[u8]) -> List[u8] {
+    let mut end: usize = 0
+    while end < text.len() && syntax.is_name_byte(text[end]) { end += 1 }
+    bytes.slice(text, 0, end)
+}
+
+fn short_name(k: usize) -> List[u8] {
+    let first = b("etnriaoscludfpmhgvybxSCwTEDOkAjMNPFILRzBVHUWGKqJYXZQ_$")
+    let more = b("etnriaoscludfpmhg0v1y2b3xS4C5w6T8E7D9OkAjMNPFILRzBVHUWGKqJYXZQ_$")
+    let mut out = List[first[k % first.len()]]
+    let mut rest = k / first.len()
+    while rest > 0 {
+        rest -= 1
+        out.push(more[rest % more.len()])
+        rest = rest / more.len()
+    }
+    out
+}

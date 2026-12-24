@@ -178,6 +178,11 @@ impl Printer {
 
     fn bare(inout self, i: i32, n: syntax.Node, level: i32) {
         match n.k {
+            syntax.RAW => {
+                self.put(List[40 as u8])
+                self.source(i)
+                self.out.push(41)
+            }
             syntax.WORD | syntax.PRIVATE_NAME | syntax.NUM | syntax.STR | syntax.REGEX | syntax.THIS | syntax.SUPER => { self.source(i) }
             syntax.LITERAL => {
                 let c = self.t.src[n.s as usize]

@@ -123,6 +123,7 @@ static constexpr auto kUsage = R"(usage: bao [options] <file.ts|file.tsx|file.js
 
 Commands
   run [<script|file>]     Runs a script of package.json, a command of a package, or a file
+  build <file>...         Puts a program and its modules in one file; see bao build --help
   test [<name>...]        Runs the tests in *.test.ts and similar files; see bao test --help
   install                 Installs what package.json asks for; --production: without devDependencies
   ci                      Installs exactly what bao.lock has
@@ -294,6 +295,11 @@ int main(int argc, char** argv)
         for (auto& argument : rest)
             bao::state().op.first.append(argument).push_back('\0');
         eider_install(); // ends the process
+    }
+    if (command == "build") {
+        for (auto& argument : rest)
+            bao::state().op.first.append(argument).push_back('\0');
+        eider_build(); // ends the process
     }
     if (command == "test") {
         bao::state().envFiles = "-"; // the processes for the files read them

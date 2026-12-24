@@ -17,7 +17,7 @@ pub fn done(code: i32, data: List[u8]) -> i32 uses ffi {
 
 /// `referrer` is the absolute path of the importing file, or "" for the entry module.
 /// The answer has no symlinks, so that a linked package is one module wherever it is used.
-pub fn resolve_path(specifier: List[u8], referrer: List[u8], require: bool) -> packages.Found uses fs {
+pub fn resolve_path(specifier: List[u8], referrer: List[u8], want: packages.Want) -> packages.Found uses fs {
     let entry = referrer.len() == 0
     let above = bytes.starts_with(specifier, sys.lit("../")) || bytes.eq(specifier, sys.lit(".."))
     let relative = above || bytes.starts_with(specifier, sys.lit("./")) || bytes.eq(specifier, sys.lit("."))
@@ -31,12 +31,12 @@ pub fn resolve_path(specifier: List[u8], referrer: List[u8], require: bool) -> p
             path.parent(referrer).unwrap_or(sys.lit("/"))
         }
         let full = if path.is_absolute(specifier) { specifier } else { path.join(base, specifier) }
-        match packages.file_at(full) {
+        match packages.file_at(full, want) {
             Some(p) => p
             None => { return Err(sys.lit("no such file")) }
         }
     } else {
-        packages.resolve(specifier, referrer, require)?
+        packages.resolve(specifier, referrer, want)?
     }
     match fs.canonical(found) {
         Ok(p) => Ok(p)
@@ -45,7 +45,7 @@ pub fn resolve_path(specifier: List[u8], referrer: List[u8], require: bool) -> p
 }
 
 pub fn resolve(specifier: List[u8], referrer: List[u8], require: bool) -> i32 uses fs, ffi {
-    match resolve_path(specifier, referrer, require) {
+    match resolve_path(specifier, referrer, packages.Want(require, false)) {
         Ok(p) => done(0, p)
         Err(e) => done(1, e)
     }
@@ -75,6 +75,21 @@ fn may_use(text: List[u8]) -> bool {
         }
     }
     false
+}
+
+/// A module's text and its JavaScript, which has the same lines and columns, for `bao build`.
+pub fn source(file: List[u8]) -> Result[(List[u8], List[u8]), List[u8]] uses fs {
+    let text = match fs.read(file) {
+        Ok(b) => b
+        Err(e) => { return Err(e.bytes()) }
+    }
+    let options = packages.compiler_options(file)?.unwrap_or(typescript.options())
+    let plain = packages.compiler_options(file)?.is_none()
+    if plain && !may_use(text) { return Ok((text, text)) }
+    match typescript.compile(text, options) {
+        Ok(js) => Ok((text, js))
+        Err(e) => if plain { Ok((text, text)) } else { Err(place(file, text, e)) }
+    }
 }
 
 /// A module's JavaScript: 0 if it is an ES module, 3 if it is CommonJS, 4 if it could be both (it
@@ -111,7 +126,7 @@ pub fn load(file: List[u8], mocks: bool) -> i32 uses fs, ffi {
 
 // The extension and the package's `type` say it. Where they do not, or where they say CommonJS
 // and the file has import or export statements, the file itself does.
-fn kind(file: List[u8], js: List[u8]) -> Result[i32, List[u8]] uses fs {
+pub fn kind(file: List[u8], js: List[u8]) -> Result[i32, List[u8]] uses fs {
     if bytes.ends_with(file, sys.lit(".mjs")) || bytes.ends_with(file, sys.lit(".mts")) { return Ok(0) }
     if bytes.ends_with(file, sys.lit(".cjs")) { return Ok(3) }
     let mut old = bytes.ends_with(file, sys.lit(".cts"))
@@ -140,7 +155,7 @@ pub fn names(file: List[u8], js: List[u8]) -> i32 uses fs, ffi {
         let s = commonjs.scan(text)
         for n in s.names { out.push(n) }
         for specifier in s.from {
-            match resolve_path(specifier, at, true) {
+            match resolve_path(specifier, at, packages.Want(true, false)) {
                 Ok(next) => {
                     let mut known = bytes.ends_with(next, sys.lit(".json"))
                     for p in seen { known = known || bytes.eq(p, next) }
@@ -179,8 +194,10 @@ pub fn transpile(settings: List[u8], text: List[u8]) -> i32 uses ffi {
 
 // The error, then file:line:column and the source line with a mark, as host/global.cpp
 // writes it for the errors the engine finds.
-fn place(file: List[u8], text: List[u8], e: typescript.Fail) -> List[u8] {
-    let at = if e.at < text.len() { e.at } else { text.len() }
+pub fn place(file: List[u8], text: List[u8], e: typescript.Fail) -> List[u8] { failure(file, text, e.at, String.from(e.msg)) }
+
+pub fn failure(file: List[u8], text: List[u8], where: usize, message: String) -> List[u8] {
+    let at = if where < text.len() { where } else { text.len() }
     let mut line: u64 = 1
     let mut start: usize = 0
     for i in 0..at {
@@ -199,7 +216,7 @@ fn place(file: List[u8], text: List[u8], e: typescript.Fail) -> List[u8] {
         if c >= 240 { column += 1 }
         mark.push(if c == 9 { 9 } else { 32 })
     }
-    let mut out = sys.lit(e.msg)
+    let mut out = message.bytes().copy()
     out.push(10)
     bytes.append(inout out, file)
     out.push(58)

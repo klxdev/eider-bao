@@ -1,0 +1,322 @@
+// What `bao build` knows of a piece of a program without running it: whether it can be left out,
+// what it declares, and conditions that are always true or false.
+import std.bytes
+import bao_core.names
+import bao_core.syntax
+
+fn b(s: str) -> List[u8] { s.bytes() }
+
+/// The symbols that a statement declares.
+pub fn declared(t: syntax.Tree, i: i32) -> List[i32] {
+    let n = t.nodes[i as usize]
+    let mut out: List[i32] = List.new()
+    if n.k == syntax.FUNCTION_STATEMENT || n.k == syntax.CLASS_STATEMENT || n.k == syntax.EXPORT_DECLARATION {
+        let inner = if n.k == syntax.EXPORT_DECLARATION { t.nodes[n.a as usize] } else { n }
+        let name = t.nodes[inner.a as usize].a
+        if name >= 0 { out.push(t.nodes[name as usize].a) }
+    } else if n.k == syntax.DECLARE {
+        for k in 0..t.count(n.a) { bound(t, t.nodes[t.kid(n.a, k) as usize].a, inout out) }
+    } else {
+        vars(t, i, inout out)
+    }
+    out
+}
+
+// The names in a pattern
+fn bound(t: syntax.Tree, i: i32, inout out: List[i32]) {
+    let n = t.nodes[i as usize]
+    match n.k {
+        syntax.IDENT => { out.push(n.a) }
+        syntax.ARRAY | syntax.OBJECT => { for k in 0..t.count(n.a) { bound(t, t.kid(n.a, k), inout out) } }
+        syntax.PROPERTY => { bound(t, n.b, inout out) }
+        syntax.SPREAD | syntax.ASSIGN => { bound(t, n.a, inout out) }
+        _ => {}
+    }
+}
+
+// `var` in blocks, which declares for the whole file
+fn vars(t: syntax.Tree, i: i32, inout out: List[i32]) {
+    if i < 0 { return }
+    let n = t.nodes[i as usize]
+    match n.k {
+        syntax.DECLARE => { if n.f == syntax.VAR { for k in 0..t.count(n.a) { bound(t, t.nodes[t.kid(n.a, k) as usize].a, inout out) } } }
+        syntax.BLOCK => { for k in 0..t.count(n.a) { vars(t, t.kid(n.a, k), inout out) } }
+        syntax.IF => {
+            vars(t, n.b, inout out)
+            vars(t, n.c, inout out)
+        }
+        syntax.FOR => {
+            vars(t, n.a, inout out)
+            vars(t, n.d, inout out)
+        }
+        syntax.FOR_IN | syntax.FOR_OF => {
+            vars(t, n.a, inout out)
+            vars(t, n.c, inout out)
+        }
+        syntax.WHILE | syntax.DO | syntax.LABEL | syntax.WITH => { vars(t, n.b, inout out) }
+        syntax.TRY => {
+            vars(t, n.a, inout out)
+            vars(t, n.c, inout out)
+            vars(t, n.d, inout out)
+        }
+        syntax.SWITCH => {
+            for k in 0..t.count(n.b) {
+                let c = t.nodes[t.kid(n.b, k) as usize]
+                for j in 0..t.count(c.b) { vars(t, t.kid(c.b, j), inout out) }
+            }
+        }
+        _ => {}
+    }
+}
+
+// Names of the language that are there for sure
+const GLOBALS: str = " undefined NaN Infinity Object Array Map Set WeakMap WeakSet Symbol Math JSON Promise String Number Boolean BigInt Error TypeError RangeError SyntaxError Date RegExp Reflect Proxy Function globalThis console Uint8Array ArrayBuffer DataView Int32Array Float64Array Uint32Array Uint16Array URL TextEncoder TextDecoder "
+
+fn standard(name: List[u8]) -> bool {
+    let mut word = b(" ")
+    bytes.append(inout word, name)
+    word.push(32)
+    bytes.find(GLOBALS.bytes(), word, 0).is_some()
+}
+
+fn is_free(t: syntax.Tree, n: names.Names, i: i32) -> bool {
+    let x = t.nodes[i as usize]
+    x.k == syntax.IDENT && x.a >= 0 && n.symbols[x.a as usize].scope < 0
+}
+
+fn all_pure(t: syntax.Tree, n: names.Names, list: i32) -> bool {
+    for k in 0..t.count(list) { if !pure(t, n, t.kid(list, k)) { return false } }
+    true
+}
+
+fn plain(k: u8) -> bool { k == syntax.NUM || k == syntax.STR || k == syntax.LITERAL }
+
+/// Whether nothing happens when an expression is worked out, apart from its answer.
+pub fn pure(t: syntax.Tree, n: names.Names, i: i32) -> bool {
+    if i < 0 { return true }
+    let x = t.nodes[i as usize]
+    match x.k {
+        syntax.NUM | syntax.STR | syntax.LITERAL | syntax.REGEX | syntax.THIS | syntax.FUNCTION | syntax.ARROW | syntax.HOLE | syntax.IMPORT_META => true
+        syntax.IDENT => x.a >= 0 && (n.symbols[x.a as usize].scope >= 0 || standard(n.symbols[x.a as usize].name))
+        syntax.TEMPLATE => {
+            for k in 0..t.count(x.a) { if k % 2 == 1 && !plain(t.nodes[t.kid(x.a, k) as usize].k) { return false } }
+            true
+        }
+        syntax.ARRAY | syntax.SEQUENCE => all_pure(t, n, x.a)
+        syntax.OBJECT => {
+            for k in 0..t.count(x.a) {
+                let p = t.nodes[t.kid(x.a, k) as usize]
+                if p.k == syntax.SPREAD { return false }
+                if (p.f & syntax.COMPUTED) != 0 && !plain(t.nodes[p.a as usize].k) { return false }
+                if !pure(t, n, p.b) { return false }
+            }
+            true
+        }
+        syntax.CLASS => {
+            if x.b >= 0 && !pure(t, n, x.b) { return false }
+            for k in 0..t.count(x.c) {
+                let p = t.nodes[t.kid(x.c, k) as usize]
+                if p.k == syntax.STATIC_BLOCK { return false }
+                if (p.f & syntax.COMPUTED) != 0 && !pure(t, n, p.a) { return false }
+                if (p.f & syntax.STATIC) != 0 && p.k == syntax.FIELD && !pure(t, n, p.b) { return false }
+            }
+            true
+        }
+        syntax.UNARY => {
+            let c = t.src[x.c as usize]
+            let safe = c == 33 || c == 116 || c == 118 // ! typeof void
+            (safe && (pure(t, n, x.a) || (c == 116 && is_free(t, n, x.a)))) || t.nodes[x.a as usize].k == syntax.NUM
+        }
+        syntax.BINARY => {
+            let c = t.src[x.c as usize]
+            let same = x.d == 3 && (c == 61 || c == 33)
+            let logical = x.d == 2 && (c == 38 || c == 124 || c == 63)
+            if !same && !logical && !(plain(t.nodes[x.a as usize].k) && plain(t.nodes[x.b as usize].k)) { return false }
+            pure(t, n, x.a) && pure(t, n, x.b)
+        }
+        syntax.CONDITIONAL => pure(t, n, x.a) && pure(t, n, x.b) && pure(t, n, x.c)
+        syntax.MEMBER => is_free(t, n, x.a) && standard(n.symbols[t.nodes[x.a as usize].a as usize].name)
+        syntax.CALL | syntax.NEW => {
+            if (x.f & syntax.PURE) != 0 { return all_pure(t, n, x.b) }
+            if !is_free(t, n, x.a) { return false }
+            let name = n.symbols[t.nodes[x.a as usize].a as usize].name
+            let collection = bytes.eq(name, b("Map")) || bytes.eq(name, b("Set")) || bytes.eq(name, b("WeakMap")) || bytes.eq(name, b("WeakSet"))
+            if x.k == syntax.NEW { return collection && t.count(x.b) == 0 }
+            let first = if t.count(x.b) == 1 { t.nodes[t.kid(x.b, 0) as usize].k } else { syntax.EMPTY }
+            bytes.eq(name, b("Symbol")) && (t.count(x.b) == 0 || first == syntax.STR)
+        }
+        _ => false
+    }
+}
+
+/// The same for a statement at the top of an ES module: whether it is only there for the names it
+/// declares.
+pub fn pure_statement(t: syntax.Tree, n: names.Names, i: i32) -> bool {
+    let x = t.nodes[i as usize]
+    match x.k {
+        syntax.FUNCTION_STATEMENT | syntax.EMPTY | syntax.IMPORT | syntax.EXPORT => true
+        // "use strict" says nothing in a module
+        syntax.DIRECTIVE => bytes.eq(bytes.slice(t.src, x.s as usize + 1, x.e as usize - 1), b("use strict"))
+        syntax.CLASS_STATEMENT | syntax.EXPRESSION => pure(t, n, x.a)
+        syntax.DECLARE => {
+            for k in 0..t.count(x.a) {
+                let d = t.nodes[t.kid(x.a, k) as usize]
+                if t.nodes[d.a as usize].k != syntax.IDENT || !pure(t, n, d.b) { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+// ---- Conditions that are known
+
+// What is known of an expression
+type Value = | Unknown | Truth(bool) | Text(List[u8]) | Null
+
+fn truth(v: Value) -> Option[bool] {
+    match v {
+        Unknown => None
+        Truth(x) => Some(x)
+        Text(s) => Some(s.len() > 0)
+        Null => Some(false)
+    }
+}
+
+// Whether the node is the member chain `path`, from a name that the file does not declare.
+fn is_path(t: syntax.Tree, n: names.Names, i: i32, path: List[List[u8]]) -> bool {
+    let mut at = i
+    let mut k = path.len()
+    while k > 1 {
+        k -= 1
+        let x = t.nodes[at as usize]
+        if x.k != syntax.MEMBER || !bytes.eq(t.text(x.b), path[k]) { return false }
+        at = x.a
+    }
+    is_free(t, n, at) && bytes.eq(t.text(at), path[0])
+}
+
+fn literal(text: List[u8]) -> Value {
+    if text.len() == 0 { return Unknown }
+    let c = text[0]
+    if c == 34 || c == 39 { return if bytes.find_byte(text, 92, 0).is_some() { Unknown } else { Text(bytes.slice(text, 1, text.len() - 1)) } }
+    if bytes.eq(text, b("true")) { return Truth(true) }
+    if bytes.eq(text, b("false")) { return Truth(false) }
+    if bytes.eq(text, b("null")) || bytes.eq(text, b("undefined")) { return Null }
+    if bytes.eq(text, b("0")) { return Truth(false) }
+    Unknown
+}
+
+/// Puts the values of `define` in, and takes out the branches that cannot run. Says whether
+/// anything changed; the names must be bound again then.
+pub fn fold(tree: syntax.Tree, n: names.Names, define: List[(List[u8], List[u8])]) -> (syntax.Tree, bool) {
+    let mut t = tree.copy()
+    let mut changed = false
+    let mut paths: List[List[List[u8]]] = List.new()
+    for (name, value) in define { paths.push(bytes.split(name, 46)) }
+    let mut values: Map[i32, Value] = Map.new()
+    // A node comes after those inside it.
+    for i in 0..t.nodes.len() as i32 {
+        let x = t.nodes[i as usize].copy()
+        match x.k {
+            syntax.LITERAL | syntax.STR | syntax.NUM => {
+                match literal(t.text(i)) {
+                    Unknown => {}
+                    v => { values.insert(i, v) }
+                }
+            }
+            syntax.MEMBER | syntax.IDENT => {
+                let mut k: usize = 0
+                while k < paths.len() {
+                    if is_path(t, n, i, paths[k]) {
+                        let text = define[k].1
+                        let at = t.src.len()
+                        bytes.append(inout t.src, text)
+                        let v = literal(text)
+                        let c = if text.len() == 0 { 0 as u8 } else { text[0] }
+                        let kind = match v {
+                            Text(s) => syntax.STR
+                            Truth(s) => if c == 48 { syntax.NUM } else { syntax.LITERAL }
+                            _ => syntax.RAW
+                        }
+                        t.nodes[i as usize] = syntax.Node(kind, 0, at as i32, (at + text.len()) as i32, -1, -1, -1, -1)
+                        values.insert(i, v)
+                        changed = true
+                        break
+                    }
+                    k += 1
+                }
+            }
+            syntax.UNARY => {
+                if t.src[x.c as usize] == 33 {
+                    if let Some(v) = truth(values.get(x.a).unwrap_or(Unknown)) { values.insert(i, Truth(!v)) }
+                }
+            }
+            syntax.BINARY => {
+                let c = t.src[x.c as usize]
+                let l = values.get(x.a).unwrap_or(Unknown)
+                let r = values.get(x.b).unwrap_or(Unknown)
+                if x.f % 1024 == 6 { // == and !=
+                    let same = match (l, r) {
+                        (Text(p), Text(q)) => Some(bytes.eq(p, q))
+                        (Truth(p), Truth(q)) => Some(p == q)
+                        _ => None
+                    }
+                    if let Some(s) = same { values.insert(i, Truth(s == (c == 61))) }
+                } else if x.d == 2 && (c == 38 || c == 124) {
+                    if let Some(v) = truth(l) {
+                        let left = v == (c == 124) // the right side never counts
+                        let keep = if left { x.a } else { x.b }
+                        t.nodes[i as usize] = t.nodes[keep as usize]
+                        t.nodes[i as usize].f = t.nodes[i as usize].f | (x.f & syntax.PAREN)
+                        let known = if left { l } else { r }
+                        values.insert(i, known)
+                        changed = true
+                    }
+                }
+            }
+            syntax.CONDITIONAL => {
+                if let Some(v) = truth(values.get(x.a).unwrap_or(Unknown)) {
+                    let keep = if v { x.b } else { x.c }
+                    t.nodes[i as usize] = t.nodes[keep as usize]
+                    let known = values.get(keep).unwrap_or(Unknown)
+                    values.insert(i, known)
+                    changed = true
+                }
+            }
+            syntax.IF => {
+                if let Some(v) = truth(values.get(x.a).unwrap_or(Unknown)) {
+                    let gone = if v { x.c } else { x.b }
+                    // `var` in the part that goes declares names for the rest.
+                    let mut left: List[i32] = List.new()
+                    vars(t, gone, inout left)
+                    if left.len() > 0 { continue }
+                    let keep = if v { x.b } else { x.c }
+                    if keep >= 0 { t.nodes[i as usize] = t.nodes[keep as usize] } else { t.nodes[i as usize].k = syntax.EMPTY }
+                    changed = true
+                }
+            }
+            _ => {}
+        }
+    }
+    (t, changed)
+}
+
+/// A file name against a pattern with `*`, `**` and `?`.
+pub fn matches(glob: List[u8], name: List[u8]) -> bool { match_at(glob, 0, name, 0) }
+
+fn match_at(g: List[u8], gi: usize, s: List[u8], si: usize) -> bool {
+    if gi == g.len() { return si == s.len() }
+    if g[gi] == 42 {
+        let deep = gi + 1 < g.len() && g[gi + 1] == 42
+        let mut after = if deep { gi + 2 } else { gi + 1 }
+        if deep && after < g.len() && g[after] == 47 && match_at(g, after + 1, s, si) { return true }
+        for k in si..s.len() + 1 {
+            if match_at(g, after, s, k) { return true }
+            if k < s.len() && s[k] == 47 && !deep { return false }
+        }
+        return false
+    }
+    if si == s.len() { return false }
+    (g[gi] == s[si] || (g[gi] == 63 && s[si] != 47)) && match_at(g, gi + 1, s, si + 1)
+}

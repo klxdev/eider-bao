@@ -29,6 +29,7 @@ pub type Names = {
     symbols: List[Symbol],
     scopes: List[Scope],
     free: Map[List[u8], i32],
+    waits: bool, // `await` outside functions
     evals: bool, // calls `eval` directly, or has `with`: no name in reach can change
 }
 
@@ -39,14 +40,29 @@ type Binder = { t: syntax.Tree, n: Names, refs: List[Ref], scope: i32 }
 /// Scope 0 is the file's own. `outside` are names that the file finds there without declaring
 /// them: `exports`, `require` and `module` of a CommonJS module.
 pub fn bind(tree: syntax.Tree, outside: List[List[u8]]) -> (syntax.Tree, Names) {
-    let mut b = Binder(tree, Names(List.new(), List.new(), Map.new(), false), List.new(), -1)
-    b.open(true, b.t.esm)
+    let mut b = Binder(tree, Names(List.new(), List.new(), Map.new(), false, false), List.new(), -1)
+    for i in 0..b.t.nodes.len() {
+        // Set only at what the walk reaches; code that was cut out before is not.
+        if b.t.nodes[i].k == syntax.IDENT { b.t.nodes[i].a = -1 }
+        if b.t.nodes[i].k == syntax.IMPORT_CALL { b.t.nodes[i].d = -1 }
+    }
+    let outer = b.open(true, b.t.esm)
     for o in outside { let s = b.declare_name(0, o, BY_PARAMETER) }
     let root = b.t.nodes[b.t.root as usize].a
     b.strictness(root)
     b.all(root)
     b.resolve()
     (b.t, b.n)
+}
+
+pub fn none() -> Names { Names(List.new(), List.new(), Map.new(), false, false) }
+
+impl Names {
+    /// One more name at the top of the file.
+    fn add(inout self, name: List[u8]) -> i32 {
+        self.symbols.push(Symbol(name, 0, 1, false, false, BY_VAR))
+        self.symbols.len() as i32 - 1
+    }
 }
 
 /// The name that the text of an identifier means: `\u0061` is `a`.
@@ -267,6 +283,13 @@ impl Binder {
         self.scope = outer
     }
 
+    // Notes an `await` that no function is around.
+    fn wait(inout self) {
+        let mut at = self.scope
+        while !self.n.scopes[at as usize].function { at = self.n.scopes[at as usize].parent }
+        if at == 0 { self.n.waits = true }
+    }
+
     fn visit(inout self, i: i32) {
         if i < 0 { return }
         let n = self.node(i)
@@ -276,7 +299,15 @@ impl Binder {
             syntax.FUNCTION_STATEMENT => { self.function(n.a, true) }
             syntax.CLASS => { self.class(i, false) }
             syntax.CLASS_STATEMENT => { self.class(n.a, true) }
-            syntax.TEMPLATE | syntax.ARRAY | syntax.OBJECT | syntax.SEQUENCE | syntax.IMPORT_CALL => { self.all(n.a) }
+            syntax.IMPORT_CALL => {
+                self.t.nodes[i as usize].d = self.scope
+                self.all(n.a)
+            }
+            syntax.AWAIT => {
+                self.wait()
+                self.visit(n.a)
+            }
+            syntax.TEMPLATE | syntax.ARRAY | syntax.OBJECT | syntax.SEQUENCE => { self.all(n.a) }
             syntax.PROPERTY | syntax.METHOD_OF | syntax.FIELD => {
                 if (n.f & syntax.COMPUTED) != 0 { self.visit(n.a) }
                 if n.k == syntax.FIELD && n.b >= 0 {
@@ -303,7 +334,7 @@ impl Binder {
                 self.visit(n.a)
                 self.all(n.b)
             }
-            syntax.MEMBER | syntax.SPREAD | syntax.UNARY | syntax.YIELD | syntax.AWAIT | syntax.EXPRESSION | syntax.RETURN | syntax.THROW => { self.visit(n.a) }
+            syntax.MEMBER | syntax.SPREAD | syntax.UNARY | syntax.YIELD | syntax.EXPRESSION | syntax.RETURN | syntax.THROW => { self.visit(n.a) }
             syntax.UPDATE => { self.pattern(n.a, FREE) }
             syntax.INDEX | syntax.TAGGED | syntax.BINARY | syntax.WHILE | syntax.DO => {
                 self.visit(n.a)
@@ -341,6 +372,7 @@ impl Binder {
                 self.scope = outer
             }
             syntax.FOR_IN | syntax.FOR_OF => {
+                if (n.f & syntax.ASYNC) != 0 { self.wait() }
                 let outer = self.open(false, self.strict())
                 if self.node(n.a).k == syntax.DECLARE { self.visit(n.a) } else { self.pattern(n.a, FREE) }
                 self.visit(n.b)
