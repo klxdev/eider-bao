@@ -50,9 +50,15 @@ run on the server and in the browser.
   `fetch` response is read as it comes; that of a request is sent whole. `tests/wpt/run.sh` runs
   the web platform tests: 95% pass, and `tests/wpt/expected.json` lists the rest, such as Brotli
   and the curves X448 and Ed448.
-- **`Bao.serve({ port, hostname, unix, tls, fetch, error, websocket })`**, on 127.0.0.1 unless told
-  otherwise. Streams are sent as they come. WebSockets have topics (`subscribe`, `publish`), as in
+- **`Bao.serve({ port, hostname, unix, tls, routes, fetch, error, websocket })`**, on 127.0.0.1 unless
+  told otherwise. Routes have `:name` parts, `*`, and a handler for each method, or are a fixed
+  response or file. With `tls` it speaks HTTP/2 too. `maxRequestBodySize` (128 MB) and
+  `idleTimeout` (10 s) are the limits. On SIGTERM a program that does not listen for it stops
+  accepting, answers what it has begun, and ends. Streams are sent as they come. WebSockets have topics (`subscribe`, `publish`), as in
   Bun.
+- **Files and processes.** `Bao.file(path)` is a `Blob` that is read when it is needed; as a
+  response it is sent without passing through JavaScript, with ranges. `Bao.write`, `Bao.spawn`,
+  `Bao.spawnSync`, `Bao.which` and `Bao.sleep` are as in Bun.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
   `readline`, `dns` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. Missing: Brotli, `http2`, `worker_threads`, `dgram`,

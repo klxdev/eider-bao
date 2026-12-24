@@ -1,0 +1,51 @@
+13 3 15
+13 application/json;charset=utf-8 { a: [ 1, 2 ] } true false 0 true
+hi! i! hi i i!
+Error ENOENT
+Error EISDIR
+<hi!> 3 hi!
+6
+1 "one\n2\n3"
+false
+through cat 0 0 true
+BLOB INPUT
+exit 3 null
+given
+/
+ wrong
+ 3
+143 SIGTERM
+Error ENOENT
+2 false in
+/ 200 fixed text/plain;charset=UTF-8
+/ 200 fixed text/plain;charset=UTF-8
+/users/me 200 me text/plain;charset=UTF-8
+/users/a%2Fb 200 {"id":"a/b"} application/json
+/users/7/posts/8?x 200 7,8 text/plain;charset=UTF-8
+/users 201 fetch GET /users text/plain;charset=UTF-8
+/users/7/other 201 fetch GET /users/7/other text/plain;charset=UTF-8
+/skip 201 fetch GET /skip text/plain;charset=UTF-8
+/throws 555 error: thrown text/plain;charset=UTF-8
+/later 555 error: later text/plain;charset=UTF-8
+/files/none 555 error: ENOENT text/plain;charset=UTF-8
+/files/empty.txt 200  text/plain;charset=utf-8
+/files/deep/er/a.json 200 {"a": [1, 2]} application/json;charset=utf-8
+201 fetch PATCH / text/plain;charset=UTF-8 201 fetch DELETE /big text/plain;charset=UTF-8
+200 posted text/plain;charset=UTF-8 201 fetch PUT /users/7/posts/8 text/plain;charset=UTF-8 413
+1300000 true true
+bytes=0-3 206 bytes 0-3/1300000 4
+bytes=5- 206 bytes 5-1299999/1300000 1299995
+bytes=-5 206 bytes 1299995-1299999/1300000 5
+bytes=1299998-1400000 206 bytes 1299998-1299999/1300000 2
+bytes=2000000- 416 bytes */1300000 0
+bytes=1-2,4-5 200 null 1300000
+lines=1-2 200 null 1300000
+200 1300000 0
+200 reloaded text/plain;charset=UTF-8 201 fetch GET /users/me text/plain;charset=UTF-8 reloaded
+TypeError Bao.serve: fetch must be a function, or there must be routes
+TypeError Bao.serve: the route "x" must start with /
+TypeError Bao.serve: idleTimeout must be from 0 to 255 seconds
+true null &lt;a href=&quot;x&quot;&gt;&#x27;&amp; true undefined true
+/two body 2 200 | /one body 1.1 200
+started
+0 000 | /slow  1.1 200 | 143 SIGTERM

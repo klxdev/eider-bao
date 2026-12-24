@@ -32,6 +32,7 @@ const COPY: i32 = 10 // data: the new path
 const REALPATH: i32 = 11
 const SYMLINK: i32 = 12 // data: what it points to
 const CHMOD: i32 = 13 // data: the mode, in decimal
+const PART: i32 = 14 // data: where to start and how much to read, with a space between
 
 pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, ffi {
     let nothing: List[u8] = List.new()
@@ -48,6 +49,10 @@ pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] 
         // The system lets a directory be opened, and then says only "input/output error".
         if fs.is_dir(path) { return Err(String.from("Is a directory")) }
         return fs.read(path)
+    }
+    if op == PART {
+        let numbers = bytes.split(data, 32)
+        return fs.read_range(path, bytes.parse_u64(numbers[0]).unwrap_or(0) as i64, bytes.parse_u64(numbers[1]).unwrap_or(0) as i64)
     }
     if op == REALPATH { return fs.canonical(path) }
     if op == STAT || op == LSTAT {

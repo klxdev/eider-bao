@@ -209,7 +209,7 @@ impl Loop {
                         self.replies.remove(id)
                         let way = (number / 1000) as i32
                         let mut line: Option[sockets.Line] = None
-                        if way != serve.WHOLE {
+                        if way != serve.WHOLE && way != serve.FILE {
                             let l = sockets.line()
                             self.lines.insert(-id, Line(l, List.new()))
                             line = Some(l)

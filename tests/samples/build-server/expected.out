@@ -1,0 +1,42 @@
+A build that passes, as it happens:
+= running
+> check
+  index.html
+  style.css
+  target: production
+> build
+  a warning
+> pack
+= passed
+[
+  200,
+  {
+    id: 1,
+    state: 'passed',
+    failedAt: null,
+    artifacts: [ [Object], [Object], [Object] ]
+  }
+]
+page: [ 200, '<h1>Hello from build 1</h1>\n' ]
+large: 3000000 3000000 | the end of it: 206 bytes 2999990-2999999/3000000 xxxxxxxxxx
+unpacked: h1 { color: teal }
+One that fails:
+= running
+> test
+  1 test failed
+= failed
+[ 200, { id: 2, state: 'failed', failedAt: 'test', artifacts: [] } ] [ 200, '1 test failed\n' ]
+Three at once, two at a time; one is cancelled, and a reader comes back:
+= running > count 1 2 (gone) 3 4 5 6 = passed
+at last
+cancel: 202
+cancelled
+cancel again: 409
+What it refuses:
+400 { error: 'not JSON' }
+422 { error: 'steps: a list of { name, run }' }
+422 { error: 'files: must stay in the directory of the build' }
+413 413 Content Too Large
+
+403 { error: 'send JSON, from this machine' }
+404 { error: 'no build 99' } 404 { error: 'no artifact ../log.txt' } 404 { error: 'GET /nothing' } 405 { error: 'PATCH /' }

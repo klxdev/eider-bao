@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Builds</title>
+<style>
+  body { font: 16px/1.5 system-ui; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color-scheme: light dark }
+  textarea { width: 100%; box-sizing: border-box; font: 14px/1.4 ui-monospace, monospace }
+  pre { padding: 1rem; background: #8882; overflow: auto; min-height: 6rem }
+</style>
+<h1>Builds</h1>
+<form><label>Shell script. Files in <code>$OUT</code> can be downloaded.<textarea name="run" rows="5">for i in 1 2 3; do echo "step $i"; sleep 1; done
+date > "$OUT/date.txt"</textarea></label><button>Build</button></form>
+<h2 id="state" aria-live="polite">Nothing running</h2>
+<pre id="log"></pre>
+<ul id="files"></ul>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  document.querySelector('form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const run = new FormData(event.target).get('run');
+    const { id } = await (await fetch('/builds', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ steps: [{ name: 'script', run }] }) })).json();
+    $('log').textContent = '';
+    $('files').replaceChildren();
+    const events = new EventSource(`/builds/${id}/events`);
+    events.addEventListener('line', ({ data }) => { $('log').textContent += `${JSON.parse(data).text}\n`; });
+    events.addEventListener('state', async ({ data }) => {
+      const { state } = JSON.parse(data);
+      $('state').textContent = `Build ${id}: ${state}`;
+      if (state === 'running' || state === 'waiting') return;
+      events.close();
+      for (const { name, size } of (await (await fetch(`/builds/${id}`)).json()).artifacts) {
+        const link = Object.assign(document.createElement('a'), { href: `/builds/${id}/artifacts/${encodeURIComponent(name)}`, textContent: `${name} (${size} bytes)` }), item = document.createElement('li');
+        item.append(link);
+        $('files').append(item);
+      }
+    });
+  });
+</script>
+</html>

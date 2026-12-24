@@ -8,6 +8,7 @@ import std.net
 import std.task
 import std.time
 import http
+import http.h2
 import http.secure
 import http.server
 import http.transport
@@ -31,6 +32,7 @@ pub const WHOLE: i32 = 0
 pub const STREAMED: i32 = 1
 pub const WEBSOCKET: i32 = 2 // the body is the subprotocol
 pub const RAW: i32 = 3
+pub const FILE: i32 = 4 // the body is a path, where to start and how much to send, each ended by a NUL
 
 /// `stop` makes the task end: no new connections, and the requests in progress are answered.
 pub type Server = { task: Task[()], stop: task.Token }
@@ -58,7 +60,33 @@ fn host_first(headers: List[http.Header], peer: List[u8]) -> List[u8] {
     out
 }
 
-fn response(q: http.Request, a: Answer, tell: sockets.Tell, settle: sockets.Settle) -> http.Response uses io, clock, threads {
+// Sends a part of a file as the body, whose length the headers have. A file that turns out to be
+// shorter ends the connection, because the client waits for the rest.
+fn send_file(what: List[u8]) -> fn(http.Duplex) -> () uses io, fs {
+    let parts = bytes.split(what, 0)
+    |d: http.Duplex| -> () {
+        let file = match fd.open_owned(parts[0], 0, 0) {
+            Ok(f) => f
+            Err(e) => { panic("cannot open the file to send: {e}") }
+        }
+        let mut at = bytes.parse_u64(parts[1]).unwrap_or(0) as i64
+        let end = at + bytes.parse_u64(parts[2]).unwrap_or(0) as i64
+        while at < end {
+            let piece = match fd.read_at(file.fd, if end - at < 262144 { end - at } else { 262144 }, at) {
+                Ok(p) => p
+                Err(e) => { panic("cannot read the file to send: {e}") }
+            }
+            if piece.len() == 0 { panic("the file to send became shorter") }
+            at += piece.len() as i64
+            match d.write(piece) {
+                Ok(_) => {}
+                Err(_) => { break }
+            }
+        }
+    }
+}
+
+fn response(q: http.Request, a: Answer, tell: sockets.Tell, settle: sockets.Settle) -> http.Response uses io, fs, clock, threads {
     let headers = fetch.pairs(bytes.split(a.headers, 0), 0)
     let mut r = http.response(a.status)
     r.headers = headers
@@ -68,7 +96,9 @@ fn response(q: http.Request, a: Answer, tell: sockets.Tell, settle: sockets.Sett
             if a.way == RAW { return sockets.raw_upgrade(a.id, a.status, headers, l, tell, settle) }
             r.stream = Some(http.Stream(sockets.answer(a.id, l, tell, settle), false))
         }
-        None => { r.body = a.body }
+        None => {
+            if a.way == FILE { r.stream = Some(http.Stream(send_file(a.body), false)) } else { r.body = a.body }
+        }
     }
     r
 }
@@ -87,15 +117,29 @@ pub fn acceptor(tls: List[u8]) -> Result[transport.Acceptor, String] uses io, cl
     Ok(secure.server_from_pem(parts[0], parts[1])?.acceptor())
 }
 
+/// `how` is the certificates and the key as for `acceptor`, or two empty texts, and after them the
+/// most bytes of a body, how many seconds an idle connection is kept, and 1 for HTTP/2.
+///
 /// Serves what `listen` answered, in a task; `pass` hands a request to the event loop.
-pub fn start(id: i64, listening: i64, tls: List[u8], pass: fn(Call), tell: sockets.Tell, settle: sockets.Settle) -> Result[Server, String] uses io, net, clock, threads {
+pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: sockets.Tell, settle: sockets.Settle) -> Result[Server, String] uses io, fs, net, clock, threads {
     let mut cfg = server.config()
     cfg.max_requests = NO_LIMIT
     // eider-http would also log the traps that cut an answer short on purpose (sockets.ei), so
     // traps of the handler are printed here.
     cfg.log = None
     cfg.limits.max_body = MAX_BODY
-    if tls.len() > 0 { cfg.secure = Some(acceptor(tls)?) }
+    let parts = bytes.split(how, 0)
+    let mut both = false
+    if parts.len() > 4 {
+        cfg.limits.max_body = bytes.parse_u64(parts[2]).unwrap_or(MAX_BODY as u64) as usize
+        cfg.idle_timeout = time.seconds(bytes.parse_u64(parts[3]).unwrap_or(5) as i64)
+        both = parts[4].len() > 0
+    }
+    if both { cfg.h2 = Some(h2.options()) }
+    if parts[0].len() > 0 {
+        let s = secure.server_from_pem(parts[0], parts[1])?
+        cfg.secure = Some(if both { s.with_h2().acceptor() } else { s.acceptor() })
+    }
     // eider-http cannot take a socket that is already open, so it opens one of its own, which
     // is replaced.
     let mut srv = server.listen(net.ipv4(127, 0, 0, 1, 0), cfg)?

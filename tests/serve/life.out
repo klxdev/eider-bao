@@ -15,7 +15,7 @@ TypeError fetch failed true
 200 false /stream part part part  500 false /throw error: expected
 other true
 EADDRINUSE true
-Bao.serve: fetch must be a function
+Bao.serve: fetch must be a function, or there must be routes
 Bao.serve: port must be an integer from 0 to 65535
 ECONNREFUSED
 200 false /slow slow but done

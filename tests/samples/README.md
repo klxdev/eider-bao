@@ -20,6 +20,7 @@ $ bao main.ts
 | `todo-solid` | A todo app: JSON API, and Solid 2 components on the server and in the browser | `Bao.Transpiler`, conditions in `imports`; solid-js |
 | `library-api` | An API on Express | `node:http`, streams, `zlib`, descriptors, `readline`; express, multer, helmet, compression, cookie-parser, Zod |
 | `live-chat` | Chat rooms, with a page | WebSockets, both ends; topics |
+| `build-server` | Runs jobs, streams their logs, serves what they made | Routes, `Bao.spawn`, `Bao.file`, server-sent events, ranges |
 
 `run.sh` runs them and compares the output with `expected.out`. `passing` lists those that work;
 CI fails when one of them breaks, and when another starts to work and is not on the list.
@@ -33,4 +34,4 @@ Where `package.json` has a `test` script, `bao run test` must pass as well.
 A sample's `args` file has its command line, `exit` its exit code if that is not 0, and
 `bao-only` says that Node cannot run it.
 
-`bao main.ts --serve` in `todo-solid`, `library-api` or `live-chat` keeps the app running on port 3000, to try in a browser.
+`bao main.ts --serve` in `todo-solid`, `library-api`, `live-chat` or `build-server` keeps the app running on port 3000, to try in a browser.

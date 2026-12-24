@@ -14,11 +14,59 @@ declare module 'bao' {
     /** To all others that are subscribed. */
     publish(topic: string, data: string | ArrayBuffer | ArrayBufferView): number;
   }
+  export type Content = string | ArrayBuffer | ArrayBufferView | Blob | Response | Request;
+  /** Writes a file piece by piece. */
+  export interface FileSink { write(data: string | ArrayBuffer | ArrayBufferView): number; flush(): Promise<number>; end(error?: Error): Promise<number> }
+  /** A file that is read when its content is asked for. */
+  export interface BaoFile extends Blob {
+    readonly name: string;
+    readonly lastModified: number;
+    exists(): Promise<boolean>;
+    json(): Promise<any>;
+    formData(): Promise<FormData>;
+    slice(start?: number, end?: number, type?: string): BaoFile;
+    stat(): Promise<import('node:fs').Stats>;
+    delete(): Promise<void>;
+    write(data: Content): Promise<number>;
+    writer(): FileSink;
+  }
+  export type Pipe = 'pipe' | 'inherit' | 'ignore' | number | null;
+  export interface SpawnOptions {
+    cwd?: string;
+    env?: Record<string, string | undefined>;
+    stdin?: Pipe | ReadableStream | Blob | ArrayBuffer | ArrayBufferView | Response | Request;
+    stdout?: Pipe;
+    stderr?: Pipe;
+    timeout?: number;
+    signal?: AbortSignal;
+    killSignal?: string | number;
+    onExit?(process: Subprocess, code: number | null, signal: string | null): void;
+  }
+  export interface Subprocess extends AsyncDisposable {
+    readonly pid: number;
+    readonly stdin: { write(data: string | ArrayBuffer | ArrayBufferView): number; flush(): number; end(): number } | null;
+    readonly stdout: ReadableStream<Uint8Array<ArrayBuffer>> | null;
+    readonly stderr: ReadableStream<Uint8Array<ArrayBuffer>> | null;
+    /** The exit code, or 128 and the number of the signal. */
+    readonly exited: Promise<number>;
+    readonly exitCode: number | null;
+    readonly signalCode: string | null;
+    readonly killed: boolean;
+    kill(signal?: string | number): void;
+    ref(): void;
+    unref(): void;
+  }
+  export type RouteRequest = Request & { readonly params: Record<string, string> };
+  export type Handler<Data> = (request: RouteRequest, server: Server<Data>) => Response | undefined | Promise<Response | undefined>;
+  export type Route<Data> = Response | Blob | false | Handler<Data> | { [method in 'GET' | 'HEAD' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'OPTIONS']?: Handler<Data> | Response | Blob };
   export interface Server<Data> {
     readonly port: number;
     readonly url: URL;
     /** Stops listening. With `true`, also closes the connections that are open. */
     stop(closeConnections?: boolean): Promise<void>;
+    /** Other handlers or routes from now on. */
+    reload(options: Partial<ServeOptions<Data>>): Server<Data>;
+    fetch(request: Request | string): Promise<Response>;
     upgrade(request: Request, options?: { data?: Data; headers?: HeadersInit }): boolean;
     publish(topic: string, data: string | ArrayBuffer | ArrayBufferView): number;
     subscriberCount(topic: string): number;
@@ -30,7 +78,15 @@ declare module 'bao' {
     /** The path of a Unix socket, instead of a port. */
     unix?: string;
     tls?: { cert: string; key: string };
-    fetch(request: Request, server: Server<Data>): Response | undefined | Promise<Response | undefined>;
+    /** The most bytes of a request's body: 128 MB unless given. */
+    maxRequestBodySize?: number;
+    /** Seconds that an idle connection is kept, 0 for ever. */
+    idleTimeout?: number;
+    /** HTTP/2 beside HTTP/1.1; on with `tls` unless false. */
+    http2?: boolean;
+    /** Paths, with `:name` for a part and `*` for the rest. */
+    routes?: Record<string, Route<Data>>;
+    fetch?(request: Request, server: Server<Data>): Response | undefined | Promise<Response | undefined>;
     error?(error: unknown): Response | Promise<Response>;
     websocket?: {
       open?(ws: ServerWebSocket<Data>): void;
@@ -43,6 +99,14 @@ declare module 'bao' {
 declare const Bao: {
   /** TypeScript and JSX to JavaScript. Imports stay as they are written. */
   Transpiler: new (options?: { loader?: 'js' | 'jsx' | 'ts' | 'tsx'; jsxImportSource?: string }) => { transformSync(code: string): string };
+  file(path: string | URL | number, options?: { type?: string }): import('bao').BaoFile;
+  write(to: string | URL | import('bao').BaoFile, data: import('bao').Content | (string | Blob)[], options?: { mode?: number; createPath?: boolean }): Promise<number>;
+  spawn(command: string[], options?: import('bao').SpawnOptions): import('bao').Subprocess;
+  spawnSync(command: string[], options?: import('bao').SpawnOptions): { exitCode: number | null; signalCode?: string; success: boolean; stdout: Buffer; stderr: Buffer };
+  sleep(time: number | Date): Promise<void>;
+  which(name: string, options?: { PATH?: string; cwd?: string }): string | null;
+  escapeHTML(text: unknown): string;
+  readonly main: string;
   serve<Data = undefined>(options: import('bao').ServeOptions<Data>): import('bao').Server<Data>;
 };
 

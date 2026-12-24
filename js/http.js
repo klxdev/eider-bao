@@ -14,13 +14,15 @@ const blobParts = (parts, options, what) => {
   });
 };
 class Blob {
-  #bytes; #type;
+  #bytes; #type; #read = null;
   constructor(parts = undefined, options = undefined) {
     this.#bytes = concat(blobParts(parts, options, 'Blob'));
     const type = options?.type === undefined ? '' : `${options.type}`;
     this.#type = /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : '';
   }
-  static bytes(blob) { return blob.#bytes; }
+  static bytes(blob) { return blob.#read ? blob.#read() : blob.#bytes; }
+  // One whose bytes are elsewhere: Bao.file.
+  static defer(blob, read, type) { blob.#read = read; blob.#type = type; }
   // Without a copy of the bytes.
   static give(bytes, type) { const blob = new Blob([], { type }); blob.#bytes = bytes; return blob; }
   get size() { return this.#bytes.length; }
@@ -38,7 +40,8 @@ class Blob {
   textStream() { return this.stream().pipeThrough(new TextDecoderStream()); }
   get [Symbol.toStringTag]() { return 'Blob'; }
 }
-const blobBytes = Blob.bytes, giveBlob = Blob.give;
+const { bytes: blobBytes, give: giveBlob, defer: deferBlob } = Blob;
+delete Blob.defer;
 delete Blob.bytes;
 delete Blob.give;
 
@@ -247,7 +250,7 @@ class Body {
       if (data.locked || streamParts.isDisturbed(data)) throw new TypeError('the body stream is locked or has been read');
     } else if (data instanceof Blob) {
       type = data.type || null;
-      data = blobBytes(data);
+      if (!(data instanceof BaoFile)) data = blobBytes(data); // a file is read when it is needed
     } else if (data instanceof URLSearchParams) {
       type = 'application/x-www-form-urlencoded;charset=UTF-8';
       data = data.toString();
@@ -277,7 +280,8 @@ class Body {
     const data = body.#data;
     if (data === null) return null;
     body.#used = true;
-    return data instanceof ReadableStream && !streams ? readAll(data) : data;
+    if (streams) return data;
+    return data instanceof ReadableStream ? readAll(data) : data instanceof BaoFile ? data.bytes() : data;
   }
   static copy(from, to) {
     checkBody(from);
@@ -287,7 +291,7 @@ class Body {
 
   get body() {
     if (this.#data !== null && !(this.#data instanceof ReadableStream)) {
-      this.#data = streamOf(typeof this.#data === 'string' ? __bao_encode(this.#data) : this.#data);
+      this.#data = this.#data instanceof BaoFile ? this.#data.stream() : streamOf(typeof this.#data === 'string' ? __bao_encode(this.#data) : this.#data);
       if (this.#used) this.#data.getReader();
     }
     return this.#data;
@@ -406,6 +410,8 @@ class Request extends Body {
     } finally { making = false; }
   }
   static id(request) { return request.#id; }
+  // One header, without making them all.
+  static header(request, name) { return request.#headers ? request.#headers.get(name) : request.#raw.includes(`${name}\0`) ? request.headers.get(name) : null; }
   // The address is after the last header.
   static peer(request) {
     if (request.#id === undefined) return null;
@@ -462,8 +468,8 @@ const parsePeer = (text) => {
   return { address, port: Number(text.slice(at + 1)), family };
 };
 internal.splitAddress = (text) => parsePeer(text) ?? { address: text, port: undefined, family: undefined };
-const makeRequest = Request.make, requestId = Request.id, peerOf = Request.peer;
-for (const name of ['make', 'id', 'peer']) delete Request[name];
+const makeRequest = Request.make, requestId = Request.id, headerOf = Request.header, peerOf = Request.peer;
+for (const name of ['make', 'id', 'peer', 'header']) delete Request[name];
 
 const NO_BODY = [101, 103, 204, 205, 304];
 class Response extends Body {
