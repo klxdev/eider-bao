@@ -46,3 +46,27 @@ the version before it, three runs each. The tables above are from another day.
 
 The main thread is what limits it. With no JavaScript objects at all, the loop and the bridge
 take about 4.3 us of it.
+
+## One CPU again (2026-12-24)
+
+The same handler, on another machine (8 vCPUs, shared with other virtual machines, so only rows of one
+table compare): the server on CPU 0, h2load on CPUs 4 to 7. Median of 7 runs of a second, the
+versions taking turns.
+
+| Server | 64 connections | CPU per request | 256 connections | CPU per request |
+|---|---:|---:|---:|---:|
+| bao, before | 34,989 req/s | 28.6 us | 30,426 req/s | 33.9 us |
+| bao, now | 71,602 req/s | 14.1 us | 40,732 req/s | 25.0 us |
+| node | 68,672 req/s | 14.6 us | 55,900 req/s | 19.0 us |
+
+The row "before" is from a separate session, when Node did 59,673 and 48,887. What changed:
+
+- Before, a run in five fell to about 11,000 requests a second: the threads kept interrupting each
+  other. With one CPU, bao now asks for `SCHED_BATCH` and has one worker thread (`suitOneCPU` in
+  `host/main.cpp`). Both make two CPUs slower, so they are only for one.
+- Headers are copied once instead of three times, and the event loop takes up to 16 events per
+  round. With four CPUs this gives about 10% more, too: 176,552 to 193,836.
+
+With 256 connections it is still behind Node. The kernel's part does not grow, and the main thread
+with JavaScript takes 4 us. The server's threads go from 7 to 14 us, as their data is no longer in the
+CPU's cache: all waiting requests are read before the first is answered.

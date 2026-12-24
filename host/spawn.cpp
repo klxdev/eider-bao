@@ -106,9 +106,12 @@ int64_t spawnProgram(const std::string& what, std::string& answer)
         sigset_t none, all;
         sigemptyset(&none);
         sigfillset(&all);
+        sched_param usual { }; // this process may have another class (suitOneCPU in host/main.cpp)
+        posix_spawnattr_setschedpolicy(&attributes, SCHED_OTHER);
+        posix_spawnattr_setschedparam(&attributes, &usual);
         posix_spawnattr_setsigmask(&attributes, &none);
         posix_spawnattr_setsigdefault(&attributes, &all);
-        posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | (detached ? POSIX_SPAWN_SETSID : 0)));
+        posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSCHEDULER | (detached ? POSIX_SPAWN_SETSID : 0)));
         auto start = [&](std::string file) {
             error = posix_spawn(&pid, file.c_str(), &actions, &attributes, arguments.data(), variables.data());
             if (error == ENOEXEC) { // a script without #!, as a shell does it

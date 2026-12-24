@@ -37,26 +37,46 @@ pub const FILE: i32 = 4 // the body is a path, where to start and how much to se
 /// `stop` makes the task end: no new connections, and the requests in progress are answered.
 pub type Server = { task: Task[()], stop: task.Token }
 
-pub fn zeros(n: usize) -> List[u8] {
-    let mut out: List[u8] = List.new()
-    for i in 0..n { out.push(0) }
+pub fn zeros(n: usize) -> List[u8] { List.filled(0, n) }
+
+fn put_header(inout out: List[u8], h: http.Header) {
+    out.extend(h.name)
+    out.push(0)
+    out.extend(h.value)
+    out.push(0)
+}
+
+// The other way: name, value, name, value, each ended by a NUL.
+fn header_list(s: List[u8]) -> List[http.Header] {
+    let mut out: List[http.Header] = List.new()
+    let mut at: usize = 0
+    while true {
+        let middle = match bytes.find_byte(s, 0, at) {
+            Some(i) => i
+            None => { return out }
+        }
+        let end = match bytes.find_byte(s, 0, middle + 1) {
+            Some(i) => i
+            None => { return out }
+        }
+        out.push(http.Header(s.slice(at, middle), s.slice(middle + 1, end)))
+        at = end + 1
+    }
     out
 }
 
 // The headers for JavaScript, Host before the others, as js/http.js looks for it there, and
 // after them who sent the request.
 fn host_first(headers: List[http.Header], peer: List[u8]) -> List[u8] {
-    let name = sys.lit("host")
-    let mut sorted: List[http.Header] = List.new()
-    match http.find(headers, name) {
-        Some(value) => { sorted.push(http.Header(name, value)) }
-        None => {}
+    let mut out: List[u8] = List.filled(0, 256)
+    out.truncate(0)
+    for h in headers {
+        if http.eq_ci_s(h.name, "host") { put_header(inout out, h) }
     }
     for h in headers {
-        if !http.eq_ci(h.name, name) { sorted.push(h) }
+        if !http.eq_ci_s(h.name, "host") { put_header(inout out, h) }
     }
-    let mut out = fetch.joined(sorted)
-    bytes.append(inout out, peer)
+    out.extend(peer)
     out
 }
 
@@ -87,7 +107,7 @@ fn send_file(what: List[u8]) -> fn(http.Duplex) -> () uses io, fs {
 }
 
 fn response(q: http.Request, a: Answer, tell: sockets.Tell, settle: sockets.Settle) -> http.Response uses io, fs, clock, threads {
-    let headers = fetch.pairs(bytes.split(a.headers, 0), 0)
+    let headers = header_list(a.headers)
     let mut r = http.response(a.status)
     r.headers = headers
     match a.line {

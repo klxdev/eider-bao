@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <sched.h>
 #include <unistd.h>
 
 #include "baocore.h"
@@ -142,6 +143,25 @@ Options
     bao::finish(2);
 }
 
+// With one CPU, JavaScript and the tasks of the server take turns on it. By default a
+// thread that is woken interrupts the one that woke it, so each request costs two switches;
+// SCHED_BATCH leaves that one its turn, and work is handed over in batches. Eider's four workers
+// would only wake each other: a worker that blocks still gets a replacement.
+static void suitOneCPU()
+{
+    cpu_set_t cpus;
+    if (sched_getaffinity(0, sizeof cpus, &cpus) || CPU_COUNT(&cpus) != 1)
+        return;
+    sched_param none { };
+    if (sched_getscheduler(0) == SCHED_OTHER)
+        sched_setscheduler(0, SCHED_BATCH, &none); // the threads that follow have it too
+    if (getenv("EIDER_WORKERS"))
+        return;
+    setenv("EIDER_WORKERS", "1", 1);
+    eider_start_tasks();
+    unsetenv("EIDER_WORKERS"); // it is not for the programs that this one starts
+}
+
 [[noreturn]] static void runProgram(const std::string& name, std::vector<std::string> arguments)
 {
     initializeEngine();
@@ -152,6 +172,7 @@ Options
     if (!bao::createEngine())
         bao::finish(1);
     bao::start(name.c_str());
+    suitOneCPU();
     eider_run_loop(); // ends the process
     bao::finish(1);
 }

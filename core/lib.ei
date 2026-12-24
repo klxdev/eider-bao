@@ -10,6 +10,9 @@ import bao_core.resolve
 import bao_core.scripts
 import bao_core.serve
 
+/// Starts Eider's worker threads, which otherwise start with the first task.
+export fn start_tasks() uses threads { spawn(|| -> () {}).join() }
+
 /// `require` is 1 for `require(specifier)` and 0 for an import.
 export fn resolve_module(specifier: str, referrer: str, require: i32) -> i32 uses fs, ffi {
     resolve.resolve(sys.lit(specifier), sys.lit(referrer), require == 1)

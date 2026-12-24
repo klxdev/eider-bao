@@ -61,6 +61,9 @@ extern "c" fn bao_worker_end() -> i64
 // when no task of the loop is left
 extern "c" fn bao_worker_gone()
 
+// How many events a round of the loop takes.
+const EVENTS: i32 = 16
+
 // The kinds of operation; host/host.h has the same list.
 const TIMER_START: i32 = 1 // id, number: when, on the monotonic clock
 const TIMER_STOP: i32 = 2 // id
@@ -547,16 +550,20 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
         let engine_at = unsafe { bao_engine(now) }
         l.fire(now)
         if failed() { break }
-        // One event per round, then the immediates, so that neither holds up the other.
+        // Some events per round, but none after one that set an immediate, so that neither holds up
+        // the other, nor the timers.
         let mut busy = false
-        match l.events.try_recv() {
-            chan.Value(e) => {
-                l.handle(e)
-                busy = true
+        for i in 0..EVENTS {
+            match l.events.try_recv() {
+                chan.Value(e) => {
+                    l.handle(e)
+                    busy = true
+                }
+                _ => { break }
             }
-            _ => {}
+            l.collect()
+            if failed() || l.immediates.len() > 0 { break }
         }
-        l.collect()
         if failed() { break }
         if l.immediates.len() > 0 {
             l.fire_immediates()
