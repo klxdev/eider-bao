@@ -1,0 +1,14 @@
+{
+  "name": "cli-test",
+  "version": "1.2.3",
+  "scripts": {
+    "prehello": "echo pre $npm_lifecycle_event",
+    "hello": "echo hello",
+    "posthello": "echo post $npm_package_name $npm_package_version",
+    "fail": "exit 4",
+    "prestop": "exit 3",
+    "stop": "echo not reached",
+    "where": "basename \"$PWD\"",
+    "use-tool": "tool from-script"
+  }
+}

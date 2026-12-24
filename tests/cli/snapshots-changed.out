@@ -1,0 +1,28 @@
+
+tests/snapshots.spec.tsx:
+   1 | it('saved', () => { expect({ b: 2, a: ['x', { q: null }] }).toMatchSnapshot(); });
+                                                                                  ^
+error: expect(received).toMatchSnapshot()
+
+Snapshot: saved 1
+
+        "q": null,
+      },
+    ],
+-   "b": 1,
++   "b": 2,
+  }
+
+- Snapshot
++ Received
+
+Run `bao test -u` if the new value is right.
+      at <anonymous> (tests/snapshots.spec.tsx:1:76)
+✗ saved
+✓ inline
+
+ 1 pass
+ 1 fail
+ 3 expect() calls
+Ran 2 tests in 1 files.
+exit code 1

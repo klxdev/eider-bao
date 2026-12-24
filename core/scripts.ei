@@ -1,0 +1,80 @@
+// `bao run`: what a package.json says to run, for host/cli.cpp, which runs it.
+import std.bytes
+import std.fs
+import std.path
+import json
+import bao_core.install as installer
+import bao_core.packages
+import bao_core.resolve
+
+/// Finds a script, or a command of an installed package, by its name. Answers 0 and, each ended by
+/// a NUL: the package's directory, the directories to look for commands in (separated by colons),
+/// the package's name and version, then the name and the command of each step (with `pre` and
+/// `post`). A command of a package has the name "" and is a path. With no name: every script.
+/// Answers 1 if there is none, 2 and why if package.json cannot be read.
+pub fn find(name: List[u8]) -> i32 uses fs, ffi {
+    let here = match fs.cwd() {
+        Ok(d) => d
+        Err(e) => { return resolve.done(2, e.bytes()) }
+    }
+    let mut out: List[u8] = List.new()
+    let mut steps: List[u8] = List.new()
+    match packages.scope_of(path.join(here, "_".bytes())) {
+        Ok(Some(found)) => {
+            let (dir, d) = found
+            put(inout out, dir)
+            put(inout out, bins(here))
+            put(inout out, text(d, d.root, "name"))
+            put(inout out, text(d, d.root, "version"))
+            let scripts = installer.pairs(d, d.root, "scripts")
+            let mut there = name.len() == 0
+            for (k, _) in scripts { there = there || bytes.eq(k, name) }
+            if there {
+                for prefix in ["pre", "", "post"] {
+                    for (k, command) in scripts {
+                        if name.len() == 0 && prefix == "" { step(inout steps, k, command) }
+                        if name.len() > 0 && bytes.eq(k, bytes.concat(prefix.bytes(), name)) { step(inout steps, k, command) }
+                    }
+                }
+            }
+        }
+        Ok(None) => {
+            put(inout out, here)
+            put(inout out, bins(here))
+            put(inout out, List.new())
+            put(inout out, List.new())
+        }
+        Err(e) => { return resolve.done(2, e) }
+    }
+    if steps.len() == 0 && name.len() > 0 && bytes.find_byte(name, 47, 0).is_none() {
+        for dir in bytes.split(bins(here), 58) {
+            let command = path.join(dir, name)
+            if fs.exists(command) {
+                step(inout steps, List.new(), command)
+                break
+            }
+        }
+    }
+    if steps.len() == 0 && name.len() > 0 { return resolve.done(1, List.new()) }
+    bytes.append(inout out, steps)
+    resolve.done(0, out)
+}
+
+fn put(inout out: List[u8], text: List[u8]) {
+    bytes.append(inout out, text)
+    out.push(0)
+}
+
+fn step(inout out: List[u8], name: List[u8], command: List[u8]) {
+    put(inout out, name)
+    put(inout out, command)
+}
+
+fn text(d: json.Doc, id: u32, key: str) -> List[u8] { installer.string_field(d, id, key).unwrap_or(List.new()) }
+
+// node_modules/.bin here and above.
+fn bins(here: List[u8]) -> List[u8] {
+    let mut all: List[List[u8]] = List.new()
+    for dir in packages.parents(path.join(here, "_".bytes())) { all.push(path.join(dir, "node_modules/.bin".bytes())) }
+    bytes.join(all, List[58 as u8])
+}

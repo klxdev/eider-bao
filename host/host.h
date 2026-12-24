@@ -3,11 +3,13 @@
 
 #include <JavaScriptCore/JSGlobalObject.h>
 #include <JavaScriptCore/JSPromise.h>
+#include <JavaScriptCore/SourceCode.h>
 #include <JavaScriptCore/Strong.h>
 #include <cstdint>
 #include <deque>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace bao {
@@ -67,6 +69,10 @@ struct State {
     int exitCode = 0;                      // process.exitCode
     bool loaded = false;                   // the program's first file has been read
     std::unordered_map<std::string, std::string> commonjs; // JavaScript read but not run yet, by path
+    std::string evalPath, evalSource;      // for `bao -e`: a file that is not there, and its text
+    std::unordered_set<std::string> mocked; // modules that a test replaced, by path
+    bool coverage = false;                 // whether what runs is counted (bao test --coverage)
+    std::vector<std::pair<std::string, JSC::SourceCode>> covered; // the modules that count
     std::string result;                    // bao_result: the last answer from Eider
 };
 
@@ -83,5 +89,14 @@ void watchEngine();
 // Loads and evaluates the program's module, as the first turn.
 void start(const char* file);
 [[noreturn]] void finish(int code);
+
+// host/cli.cpp. What `bao run <name>` runs: a script or a package's command. Does not return, or
+// answers false if there is no such name.
+bool runScript(const std::string& name, const std::vector<std::string>& arguments);
+void listScripts();
+// Runs this program again, without `--watch`, each time a file that it had loaded changes.
+[[noreturn]] void watch(std::vector<std::string> arguments);
+// Tells the process that watches, if there is one, of a file.
+void loaded(const std::string& path);
 
 } // namespace bao

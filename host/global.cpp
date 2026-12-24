@@ -2,6 +2,8 @@
 // the few native functions the prelude is built on.
 #include "host.h"
 
+#include <JavaScriptCore/ControlFlowProfiler.h>
+#include <JavaScriptCore/FunctionHasExecutedCache.h>
 #include <JavaScriptCore/AbstractModuleRecord.h>
 #include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/CallData.h>
@@ -162,14 +164,34 @@ static String fromUTF8(const std::string& s)
     return String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(s.data()), s.size() });
 }
 
+// Reads a module as eider_load_module does, also the one that is only on the command line.
+static int loadModule(const std::string& path)
+{
+    if (path != state().evalPath) {
+        loaded(path);
+        return eider_load_module(path.c_str());
+    }
+    state().op.first = std::string("tsx\0\0[eval]\0", 13);
+    state().op.second = state().evalSource;
+    return eider_transpile() ? Load::Invalid : Load::Module;
+}
+
 // Finds a module: true and its path or `node:` name in state().result, or false and why not.
 static bool findModule(const std::string& specifier, const std::string& referrer, bool require)
 {
     // As in Node, its own modules come before a package of the same name, with the prefix or without.
     bool node = specifier.starts_with("node:");
     std::string name = node ? specifier.substr(5) : specifier;
+    if (specifier.starts_with("bao:") && !builtinModule(name)) {
+        state().result = "bao has no such module";
+        return false;
+    }
     if (builtinModule(name) || (node && isNodeModule(name))) {
         state().result = "node:" + name;
+        return true;
+    }
+    if (!state().evalPath.empty() && (specifier == "./[eval].tsx" || specifier == state().evalPath)) {
+        state().result = state().evalPath;
         return true;
     }
     if (specifier.find('\0') != std::string::npos) { // the core takes C strings
@@ -273,7 +295,7 @@ JSPromise* GlobalObject::fetch(JSGlobalObject* globalObject, JSModuleLoader*, JS
     RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
     URL url({ }, moduleKey);
     std::string path = pathOf(moduleKey);
-    if (path.starts_with("node:")) {
+    if (path.starts_with("node:") || state().mocked.contains(path)) {
         String source = describeModule(globalObject, path, nullptr, false);
         RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
         auto code = makeSource(source, SourceOrigin { url }, SourceTaintedOrigin::Untainted, moduleKey, TextPosition(), SourceProviderSourceType::Module);
@@ -283,7 +305,7 @@ JSPromise* GlobalObject::fetch(JSGlobalObject* globalObject, JSModuleLoader*, JS
         return promise;
     }
     bool entry = !std::exchange(state().loaded, true);
-    int kind = eider_load_module(path.c_str());
+    int kind = loadModule(path);
     if (kind == Load::CommonJS && !(parameters && parameters->type() == ScriptFetchParameters::Type::JSON)) {
         std::string& js = state().commonjs[path] = std::move(state().result);
         state().op.first = js;
@@ -322,6 +344,8 @@ JSPromise* GlobalObject::fetch(JSGlobalObject* globalObject, JSModuleLoader*, JS
     }
     auto code = makeSource(source, SourceOrigin { url }, SourceTaintedOrigin::Untainted, String::fromUTF8(path.c_str()), TextPosition(),
         json ? SourceProviderSourceType::JSON : SourceProviderSourceType::Module);
+    if (state().coverage && !json)
+        state().covered.emplace_back(path, code);
     auto* sourceCode = JSSourceCode::create(vm, WTF::move(code));
     scope.release();
     promise->resolve(globalObject, vm, sourceCode);
@@ -456,6 +480,8 @@ JSC_DEFINE_HOST_FUNCTION(resolveRequired, (JSGlobalObject* globalObject, CallFra
         throwException(globalObject, scope, codedError(globalObject, createError(globalObject, fromUTF8(message)), "MODULE_NOT_FOUND"_s));
         return { };
     }
+    if (state().result.ends_with(".json")) // js/modules.js reads these itself
+        loaded(state().result);
     return JSValue::encode(jsString(vm, fromUTF8(state().result)));
 }
 
@@ -496,6 +522,8 @@ static EncodedJSValue commonJSFunction(JSGlobalObject* globalObject, const std::
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     NakedPtr<Exception> exception;
     SourceCode code = commonJSSource(js, path, url);
+    if (state().coverage && !path.starts_with("node:"))
+        state().covered.emplace_back(path, code);
     JSValue run = JSC::evaluate(globalObject, code, JSValue(), exception);
     if (exception) {
         // The only thing that can go wrong is the syntax. The engine's error has no place in it.
@@ -537,7 +565,7 @@ JSC_DEFINE_HOST_FUNCTION(loadCommonJS, (JSGlobalObject* globalObject, CallFrame*
     if (auto read = state().commonjs.extract(path))
         js = std::move(read.mapped());
     else {
-        int kind = eider_load_module(path.c_str());
+        int kind = loadModule(path);
         if (kind == Load::Module)
             return JSValue::encode(jsUndefined());
         js = std::move(state().result);
@@ -548,6 +576,50 @@ JSC_DEFINE_HOST_FUNCTION(loadCommonJS, (JSGlobalObject* globalObject, CallFrame*
         }
     }
     RELEASE_AND_RETURN(scope, commonJSFunction(globalObject, js, path, URL::fileURLWithFileSystemPath(fromUTF8(path))));
+}
+
+// __bao_mock(path): imports of this file get what `require` answers for it (js/modules.js)
+JSC_DEFINE_HOST_FUNCTION(mockModule, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    std::string path = bytesOf(globalObject, callFrame->argument(0));
+    RETURN_IF_EXCEPTION(scope, { });
+    state().mocked.insert(std::move(path));
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_coverage(): for each module that ran, its path, its JavaScript, and numbers: how many
+// blocks, then the start, the end and how often it ran of each, then the same of the functions.
+JSC_DEFINE_HOST_FUNCTION(coverage, (JSGlobalObject* globalObject, CallFrame*))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    MarkedArgumentBuffer all;
+    if (vm.controlFlowProfiler()) {
+        for (auto& [path, code] : state().covered) {
+            SourceID id = code.provider()->asID();
+            auto blocks = vm.controlFlowProfiler()->getBasicBlocksForSourceID(id, vm);
+            MarkedArgumentBuffer numbers;
+            numbers.append(jsNumber(blocks.size()));
+            for (auto& block : blocks) {
+                numbers.append(jsNumber(block.m_startOffset));
+                numbers.append(jsNumber(block.m_endOffset));
+                numbers.append(jsNumber(block.m_hasExecuted ? std::max<size_t>(1, block.m_executionCount) : 0));
+            }
+            if (vm.functionHasExecutedCache()) {
+                for (auto& [executed, start, end] : vm.functionHasExecutedCache()->getFunctionRanges(id)) {
+                    numbers.append(jsNumber(start));
+                    numbers.append(jsNumber(end));
+                    numbers.append(jsNumber(executed ? 1 : 0));
+                }
+            }
+            all.append(jsString(vm, fromUTF8(path)));
+            all.append(jsString(vm, code.provider()->source().toString()));
+            all.append(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), numbers));
+            RETURN_IF_EXCEPTION(scope, { });
+        }
+    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), all)));
 }
 
 // __bao_require_module(path): the namespace of an ES module, loaded and run now. Promise
@@ -1047,6 +1119,8 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_resolve"_s, resolveRequired, 2);
     add("__bao_builtin"_s, loadBuiltin, 1);
     add("__bao_commonjs"_s, loadCommonJS, 1);
+    add("__bao_mock"_s, mockModule, 1);
+    add("__bao_coverage"_s, coverage, 0);
     add("__bao_require_module"_s, requireModule, 1);
     add("__bao_on_timer"_s, onTimer, 1);
     add("__bao_timer"_s, timer, 2);

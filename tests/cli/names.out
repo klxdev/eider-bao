@@ -1,0 +1,13 @@
+
+tests/passes.test.ts:
+✓ math > pick
+✎ math > later
+✓ fake timers
+
+ 2 pass
+ 10 skip
+ 1 todo
+ 0 fail
+ 4 expect() calls
+Ran 13 tests in 1 files.
+exit code 0

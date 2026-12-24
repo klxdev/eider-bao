@@ -48,6 +48,8 @@ one() { # sample: writes its result to $tmp/<sample>.result
     echo "exit code $code, expected $want: $(grep -m1 . "$dir.err")" > "$dir.result"
   elif ! diff "$here/$name/expected.out" "$dir.out" > "$dir.diff"; then
     { echo "wrong output"; head -3 "$dir.err"; head -10 "$dir.diff" | cut -c1-200; } > "$dir.result"
+  elif [ $runtime = bao ] && grep -q '"test":' package.json && ! PATH=$(dirname "$bao"):$PATH "$bao" run test --ci > "$dir.log" 2>&1; then
+    { echo "its tests fail"; grep -A8 -m3 '✗\|error' "$dir.log"; } > "$dir.result"
   else
     echo ok > "$dir.result"
   fi

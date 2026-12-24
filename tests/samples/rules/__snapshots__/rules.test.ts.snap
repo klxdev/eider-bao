@@ -1,0 +1,41 @@
+// Bao Snapshot v1, in Jest's format
+
+exports[`errors point at the place 1`] = `
+"unexpected \\"#\\"
+  order.total # 2
+              ^"
+`;
+
+exports[`tokens 1`] = `
+[
+  {
+    "at": 0,
+    "kind": "name",
+    "value": "a",
+  },
+  {
+    "at": 1,
+    "kind": "op",
+    "value": ".",
+  },
+  {
+    "at": 2,
+    "kind": "name",
+    "value": "b",
+  },
+  {
+    "at": 4,
+    "kind": "op",
+    "value": ">=",
+  },
+  {
+    "at": 7,
+    "kind": "number",
+    "value": 1.5,
+  },
+  {
+    "at": 10,
+    "kind": "end",
+  },
+]
+`;

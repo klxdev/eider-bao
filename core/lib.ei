@@ -7,6 +7,7 @@ import bao_core.install as installer
 import bao_core.jobs
 import bao_core.loop
 import bao_core.resolve
+import bao_core.scripts
 import bao_core.serve
 
 /// `require` is 1 for `require(specifier)` and 0 for an import.
@@ -59,6 +60,9 @@ export fn install() uses io, fs, net, clock, threads, ffi {
     let last = arguments.pop()
     installer.run(arguments)
 }
+
+/// `bao run <name>` (scripts.ei).
+export fn find_script(name: str) -> i32 uses fs, ffi { scripts.find(sys.lit(name)) }
 
 /// Does not return: the loop ends the process.
 export fn run_loop() uses io, fs, net, clock, threads, ffi {

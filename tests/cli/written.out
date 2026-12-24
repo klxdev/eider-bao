@@ -1,0 +1,24 @@
+it('saved', () => { expect({ b: 1, a: ['x', { q: null }] }).toMatchSnapshot(); });
+it('inline', () => {
+  expect('hi').toMatchInlineSnapshot(`"hi"`);
+  expect({ z: [1] }).toMatchInlineSnapshot(`
+    {
+      "z": [
+        1,
+      ],
+    }
+  `);
+});
+// Bao Snapshot v1, in Jest's format
+
+exports[`saved 1`] = `
+{
+  "a": [
+    "x",
+    {
+      "q": null,
+    },
+  ],
+  "b": 1,
+}
+`;

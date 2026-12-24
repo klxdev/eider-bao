@@ -135,7 +135,7 @@ fn read_json(file: List[u8]) -> Result[Option[json.Doc], List[u8]] uses fs {
 }
 
 /// The directories to look in, from `file`'s own up to the root.
-fn parents(file: List[u8]) -> List[List[u8]] {
+pub fn parents(file: List[u8]) -> List[List[u8]] {
     let mut out: List[List[u8]] = List.new()
     let mut at = path.parent(file)
     while true {
@@ -151,7 +151,7 @@ fn parents(file: List[u8]) -> List[List[u8]] {
 }
 
 // The package that `file` belongs to: its directory and package.json.
-fn scope_of(file: List[u8]) -> Result[Option[(List[u8], json.Doc)], List[u8]] uses fs {
+pub fn scope_of(file: List[u8]) -> Result[Option[(List[u8], json.Doc)], List[u8]] uses fs {
     for dir in parents(file) {
         if ends(dir, "/node_modules") { return Ok(None) }
         match read_json(path.join(dir, sys.lit("package.json")))? {

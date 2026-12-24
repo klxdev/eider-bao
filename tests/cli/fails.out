@@ -1,0 +1,63 @@
+
+tests/fails.test.ts:
+   3 | describe('failures', () => {
+   4 |   afterEach(() => { console.log('after'); });
+   5 |   test('equal', () => {
+   6 |     expect({ a: 1, b: [1, 2], c: pick(9) }).toEqual({ a: 1, b: [1, 3], c: 'big' });
+                                                          ^
+error: expect(received).toEqual(expected)
+
+    "a": 1,
+    "b": [
+      1,
+-     3,
++     2,
+    ],
+    "c": "big",
+  }
+
+- Expected
++ Received
+      at <anonymous> (tests/fails.test.ts:6:52)
+✗ failures > equal
+   5 |   test('equal', () => {
+   6 |     expect({ a: 1, b: [1, 2], c: pick(9) }).toEqual({ a: 1, b: [1, 3], c: 'big' });
+   7 |   });
+   8 |   test('wrong promise', async () => { await expect(Promise.resolve(1)).rejects.toThrow(); });
+                                                                                             ^
+error: expect(received).rejects.toThrow: the promise resolved to 1
+      at <anonymous> (tests/fails.test.ts:8:87)
+✗ failures > wrong promise
+after
+after
+error: Error: the test took longer than 20 ms
+✗ failures > too slow
+error: Error: expected 2 assertions, but there were 1
+✗ failures > assertion count
+✓ failures > known
+after
+after
+after
+   9 |   test('too slow', async () => { await new Promise(() => {}); }, 20);
+  10 |   test('assertion count', () => { expect.assertions(2); expect(1).toBe(1); });
+  11 |   test.failing('known', () => { expect(1).toBe(2); });
+  12 |   test('later', async () => { setTimeout(() => { throw new Error('from a timer'); }, 1); await new Promise((r) => setTimeout(r, 10)); });
+                                                                       ^
+error: Error: from a timer
+      at <anonymous> (tests/fails.test.ts:12:65)
+✗ failures > later
+  12 |   test('later', async () => { setTimeout(() => { throw new Error('from a timer'); }, 1); await new Promise((r) => setTimeout(r, 10)); });
+  13 | });
+  14 | describe('broken setup', () => {
+  15 |   beforeAll(() => { throw new Error('no setup'); });
+                                          ^
+error: Error: no setup
+      at <anonymous> (tests/fails.test.ts:15:36)
+✗ broken setup > never runs
+after
+
+ 1 pass
+ 6 fail
+ 3 expect() calls
+Ran 7 tests in 1 files.
+exit code 1

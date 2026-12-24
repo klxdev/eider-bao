@@ -121,7 +121,9 @@ const requireFrom = (file, parent) => {
 // `entry` is true for the program itself.
 __bao_on_module((key, names, entry) => {
   let list;
-  if (names === undefined) list = Object.keys(requireBuiltin(key));
+  const mocked = requireCache[key]?.mocked;
+  if (mocked) list = Object.keys(requireCache[key].exports);
+  else if (names === undefined) list = Object.keys(requireBuiltin(key));
   else {
     if (entry) mainPath = key;
     list = names.split('\0').slice(0, -1).flatMap((name) => {
@@ -130,7 +132,7 @@ __bao_on_module((key, names, entry) => {
     });
   }
   list = [...new Set(list)].filter((name) => name !== 'default' && name !== 'module.exports' && name.isWellFormed());
-  let source = `const m = __bao_import(${JSON.stringify(key)}), o = Object(m ?? {}); export { m as default, m as "module.exports" };\n`;
+  let source = `const m = __bao_import(${JSON.stringify(key)}), o = Object(m ?? {}); ${mocked && list.length !== Object.keys(requireCache[key].exports).length ? 'const d = o.default; export { d as default };' : 'export { m as default, m as "module.exports" };'}\n`;
   if (list.length) {
     source += `const ${list.map((name, i) => `$${i} = o[${JSON.stringify(name)}]`).join(', ')};\n`;
     source += `export { ${list.map((name, i) => `$${i} as ${JSON.stringify(name)}`).join(', ')} };\n`;

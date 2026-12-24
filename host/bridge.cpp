@@ -97,7 +97,7 @@ void start(const char* file)
     turn([&](VM& vm, JSGlobalObject* globalObject) {
         // "main.mjs" is a file here, not a package name.
         String name = String::fromUTF8(file);
-        if (!name.startsWith('/') && !name.startsWith("./"_s) && !name.startsWith("../"_s))
+        if (!name.startsWith('/') && !name.startsWith("node:"_s) && !name.startsWith("./"_s) && !name.startsWith("../"_s))
             name = makeString("./"_s, name);
         JSPromise* promise = loadAndEvaluateModule(globalObject, name, nullptr, nullptr);
         if (!promise)

@@ -6,8 +6,11 @@
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/SourceCode.h>
 #include <wtf/MainThread.h>
+#include <algorithm>
 #include <cstdio>
-#include <cstring>
+#include <string>
+#include <vector>
+#include <unistd.h>
 
 #include "baocore.h"
 #include "prelude.h"
@@ -28,6 +31,10 @@ static bool createEngine()
     VM& vm = VM::create(HeapType::Large).leakRef();
     s.vm = &vm;
     JSLockHolder lock(vm);
+    if (s.coverage) {
+        vm.enableControlFlowProfiler();
+        vm.enableTypeProfiler();
+    }
     auto* global = reinterpret_cast<JSGlobalObject*>(s.global = bao::createGlobalObject(vm));
     gcProtect(global);
 
@@ -38,37 +45,147 @@ static bool createEngine()
     return !exception;
 }
 
-int main(int argc, char** argv)
+static constexpr auto kUsage = R"(usage: bao [options] <file.ts|file.tsx|file.js> [arguments]
+       bao <command> [arguments]
+
+Commands
+  run [<script|file>]     Runs a script of package.json, a command of a package, or a file
+  test [<name>...]        Runs the tests in *.test.ts and similar files; see bao test --help
+  install                 Installs what package.json asks for; --frozen-lockfile: only what bao.lock has
+  add [-d] <package>...   Adds packages and installs them; -d: for development only
+
+Options
+  --watch                 Starts again when a file that was loaded changes
+  -e, --eval <code>       Runs TypeScript from the command line; - reads it from standard input
+  -p, --print <code>      Prints the value of an expression
+  -v, --version           Prints bao's version
+  -h, --help              Prints this
+)";
+
+[[noreturn]] static void misuse(const std::string& why)
 {
-    int first = 1;
-    if (argc > first && !strcmp(argv[first], "run"))
-        first++;
-    if (argc <= first) {
-        fprintf(stderr, "usage: bao [run] <file.ts|file.tsx|file.js> [arguments]\n"
-            "       bao install [--frozen-lockfile]\n"
-            "       bao add [-d] <package>[@<version>]...\n");
-        bao::finish(2);
-    }
+    fprintf(stderr, "error: %s\n\n%s", why.c_str(), kUsage);
+    bao::finish(2);
+}
 
-    std::string command = argc > 1 ? argv[1] : "";
-    if (command == "install" || command == "i" || command == "add") {
-        if (command == "add" && argc == 2) {
-            fprintf(stderr, "usage: bao add [-d] <package>[@<version>]...\n");
-            bao::finish(2);
-        }
-        for (int i = 2; i < argc; i++)
-            bao::state().op.first.append(argv[i]).push_back('\0');
-        eider_install(); // ends the process
-    }
-
+[[noreturn]] static void runProgram(const std::string& name, std::vector<std::string> arguments)
+{
     WTF::initializeMainThread();
     JSC::initialize();
-    bao::state().file = argv[first];
-    bao::state().arguments.assign(argv + first + 1, argv + argc);
+    bao::state().file = name;
+    bao::state().arguments = std::move(arguments);
     bao::watchEngine();
     if (!createEngine())
         bao::finish(1);
-
-    bao::start(argv[first]);
+    bao::start(name.c_str());
     eider_run_loop(); // ends the process
+    bao::finish(1);
+}
+
+static bool isFile(const std::string& name)
+{
+    return !eider_resolve_module(name.c_str(), "", 0);
+}
+
+int main(int argc, char** argv)
+{
+    std::vector<std::string> arguments(argv + std::min(argc, 1), argv + argc);
+    std::string called = argc ? argv[0] : "";
+    // Packages' commands ask for Node, and may give it options that mean nothing here.
+    bool node = called == "node" || called.ends_with("/node");
+    bool watch = false, eval = false;
+    size_t at = 0;
+    std::string code;
+    for (; at < arguments.size() && arguments[at].starts_with('-'); at++) {
+        const std::string& option = arguments[at];
+        if (option == "-v" || option == "--version") {
+            puts(node ? "v24.0.0" : "0.0.1");
+            bao::finish(0);
+        }
+        if (option == "-h" || option == "--help") {
+            fputs(kUsage, stdout);
+            bao::finish(0);
+        }
+        if (option == "-e" || option == "--eval" || option == "-p" || option == "--print") {
+            if (at + 1 == arguments.size())
+                misuse(option + " needs code");
+            code = arguments[++at];
+            if (option == "-p" || option == "--print")
+                code = "console.log(await (" + code + "\n))";
+            eval = true;
+            at++;
+            break;
+        }
+        if (option == "-") {
+            char buffer[65536];
+            for (size_t n; (n = fread(buffer, 1, sizeof buffer, stdin)) > 0;)
+                code.append(buffer, n);
+            eval = true;
+            at++;
+            break;
+        }
+        if (option == "--") {
+            at++;
+            break;
+        }
+        if (option == "--watch")
+            watch = true;
+        else if (!node)
+            misuse("unknown option " + option);
+    }
+    std::string command = eval || at == arguments.size() ? "" : arguments[at];
+    std::vector<std::string> rest(arguments.begin() + static_cast<ptrdiff_t>(std::min(at + !eval, arguments.size())), arguments.end());
+    // `bao run --watch main.ts` and `bao test --watch` too.
+    if ((command == "run" && !rest.empty() && rest[0] == "--watch") || (command == "test" && std::find(rest.begin(), rest.end(), "--watch") != rest.end())) {
+        rest.erase(std::find(rest.begin(), rest.end(), "--watch"));
+        watch = true;
+    }
+    if (watch) {
+        if (command.empty())
+            misuse("--watch needs a program");
+        std::vector<std::string> again { "bao", command };
+        again.insert(again.end(), rest.begin(), rest.end());
+        bao::watch(std::move(again));
+    }
+    if (eval) {
+        char here[4096];
+        bao::state().evalPath = std::string(getcwd(here, sizeof here) ? here : "") + "/[eval].tsx";
+        bao::state().evalSource = std::move(code);
+        runProgram("[eval].tsx", std::move(rest));
+    }
+    if (command.empty())
+        misuse("which program?");
+    if (node)
+        runProgram(command, std::move(rest));
+
+    if (command == "install" || command == "i" || command == "add" || command == "a") {
+        if (command[0] == 'a' && rest.empty())
+            misuse("bao add needs the name of a package");
+        // What to add, if anything.
+        for (size_t i = 0; i < rest.size(); i++)
+            bao::state().op.first.append(rest[i]).push_back('\0');
+        eider_install(); // ends the process
+    }
+    if (command == "test")
+        runProgram("node:bao:runner", std::move(rest));
+    if (command == "node:bao:testfile") { // what that starts for each file
+        dup2(STDERR_FILENO, STDOUT_FILENO); // so that what tests print stays between their results
+        bao::state().coverage = !rest.empty() && rest.back() == "--coverage";
+        runProgram(command, std::move(rest));
+    }
+    if (command == "run") {
+        if (rest.empty()) {
+            bao::listScripts();
+            bao::finish(0);
+        }
+        command = rest[0];
+        rest.erase(rest.begin());
+        bao::runScript(command, rest);
+    } else if (!isFile(command))
+        bao::runScript(command, rest);
+    if (!isFile(command) && command.find_first_of("./") == std::string::npos) {
+        fprintf(stderr, "error: there is no script, command or file %s\n", command.c_str());
+        bao::finish(1);
+    }
+    runProgram(command, std::move(rest));
 }

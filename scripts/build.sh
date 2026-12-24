@@ -25,6 +25,11 @@ mkdir -p "$out/obj"
     name=${file#./}
     printf '{ "%s", R"BAOJS(%s\n)BAOJS" },\n' "${name%.js}" "$(cat "$file")"
   done)
+  # And bao's own: `bao`, and bao:test for js/bao/test.js.
+  (cd "$root/js/bao" && for file in *.js; do
+    name=bao:${file%.js}
+    printf '{ "%s", R"BAOJS(%s\n)BAOJS" },\n' "${name%:index}" "$(cat "$file")"
+  done)
   echo '};'
 } > "$out/prelude.h"
 

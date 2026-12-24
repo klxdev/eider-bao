@@ -10,7 +10,7 @@ $ bao main.ts
 
 | Sample | What it is | What it needs from bao |
 |---|---|---|
-| `rules` | A rule language: lexer, parser, compiler to closures | Type stripping, imports of `.ts` files |
+| `rules` | A rule language: lexer, parser, compiler to closures, with tests | Type stripping, imports of `.ts` files, `bao test` |
 | `job-queue` | Priorities, retries, typed events, 50 workers | Enums, a namespace, parameter properties, `await using` |
 | `access-log` | A command-line report over a log file | `process`, `node:fs/promises`, `node:path`; date-fns |
 | `docs-site` | A static site generator | TSX, `tsconfig.json`, writing files; marked, Preact |
@@ -27,6 +27,8 @@ CI fails when one of them breaks, and when another starts to work and is not on 
 - `run.sh --npm` installs with npm, to see how far the rest is without `bao install`.
 - `run.sh --node` runs them on Node, with a TypeScript loader and `on-node.mjs` in place of
   `Bao.serve`, to check the samples themselves. `expected.out` was made this way.
+
+Where `package.json` has a `test` script, `bao run test` must pass as well.
 
 A sample's `args` file has its command line, `exit` its exit code if that is not 0, and
 `bao-only` says that Node cannot run it.

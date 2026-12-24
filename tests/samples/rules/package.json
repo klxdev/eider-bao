@@ -1,5 +1,9 @@
 {
   "name": "sample-rules",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "start": "bao main.ts",
+    "test": "bao test"
+  }
 }

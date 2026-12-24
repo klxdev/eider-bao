@@ -9,6 +9,9 @@ A JavaScript and TypeScript runtime in the style of [Bun](https://bun.com), writ
 ```console
 $ bao add hono          # or `bao install`, for what package.json asks
 $ bao main.ts           # TypeScript and JSX, with no build step
+$ bao --watch main.ts   # again when a file changes
+$ bao run build         # a script of package.json, or a package's command
+$ bao test              # *.test.ts and similar files
 ```
 
 [`tests/samples`](tests/samples) has programs that work this way, among them an API on Express, a
@@ -25,6 +28,14 @@ run on the server and in the browser.
   and write `bao.lock`; `--frozen-lockfile` is for CI. Archives are checked against the
   registry's checksums and kept in `~/.bao/cache`. Install scripts are never run. Not there
   yet: workspaces, `overrides`, git and file dependencies, and private registries.
+- **Scripts.** `bao run <name>` runs a script with its `pre` and `post` scripts, or a command from
+  `node_modules/.bin`; `bao <name>` does too when there is no such file. Commands written for
+  Node run on `bao` when there is no Node on the PATH. `-e` and `-p` take code, `-` reads it.
+- **Tests.** `bao test` runs each test file in a process of its own, several at a time. `bao:test`
+  has Jest's `test`, `describe`, `expect`, mocks, fake timers and snapshots, which are globals too;
+  `bao test --help` lists the options, among them `--coverage`, `-t`, `--bail` and JUnit reports.
+  `jest.mock` replaces a module for imports that come after it, so use it with `await import()`:
+  static imports of the same file have run already.
 - **Modules.** ES modules from files and packages, with `exports` and `imports` in
   `package.json`, JSON modules, dynamic `import`, top-level `await` and `import.meta`. As in Bun,
   imports may leave out extensions and `index` files.
