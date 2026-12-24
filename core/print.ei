@@ -163,7 +163,8 @@ impl Printer {
             return
         }
         let mut wrap = self.level_of(n) < level || (level >= CREATE && self.optional(i))
-        if self.out.len() == self.start && (n.k == syntax.OBJECT || n.k == syntax.FUNCTION || n.k == syntax.CLASS) { wrap = true }
+        let pattern = n.k == syntax.ASSIGN && self.node(n.a).k == syntax.OBJECT
+        if self.out.len() == self.start && (pattern || n.k == syntax.OBJECT || n.k == syntax.FUNCTION || n.k == syntax.CLASS) { wrap = true }
         if self.no_in && n.k == syntax.BINARY && n.d == 2 && self.t.src[n.c as usize] == 105 { wrap = true }
         let no_in = self.no_in
         if wrap {
