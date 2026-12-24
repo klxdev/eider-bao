@@ -21,10 +21,10 @@ console.log(answers.every(({ thread, sum }, i) => thread === i % 4 && sum === i 
 for (const s of servers) s.terminate();
 console.log(await Promise.all(servers.map(async (s) => (await next(s, 'close')).code)));
 // Threads that come and go give back what they had.
-const rss = () => Number(Bao.spawnSync(['ps', '-o', 'rss=', '-p', String(process.pid)]).stdout.toString()) / 1024;
+const about = (name) => Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(readFileSync('/proc/self/status', 'utf8'))[1]), rss = () => about('VmRSS') / 1024;
 const round = () => Promise.all(Array.from({ length: 10 }, (_, i) => { const one = new Worker(code('postMessage(new Uint8Array(1e6)); await Bao.write("/dev/null", "x"); setTimeout(() => {}, 5);')); return next(one, 'close'); }));
 for (let i = 0; i < 4; i++) await round();
-const threads = () => Number(/^Threads:\s+(\d+)/m.exec(readFileSync('/proc/self/status', 'utf8'))[1]);
+const threads = () => about('Threads');
 await Bao.sleep(100);
 const before = rss(), running = threads();
 for (let i = 0; i < 12; i++) await round();
