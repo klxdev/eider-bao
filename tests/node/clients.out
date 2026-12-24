@@ -1,0 +1,8 @@
+rejectUnauthorized undefined
+  tls   nobody: refused | known: true localhost
+  https nobody: refused | known: true localhost | by a context: true localhost
+  a stranger: refused refused
+rejectUnauthorized false
+  tls   nobody: false undefined | known: true localhost
+  https nobody: false undefined | known: true localhost | by a context: true localhost
+  a header: false undefined

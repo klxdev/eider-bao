@@ -65,6 +65,19 @@ fn header_list(s: List[u8]) -> List[http.Header] {
     out
 }
 
+// Who sent a request: the address, and after a byte 1 the certificate it showed, in hexadecimal.
+fn who(q: http.Request) -> List[u8] {
+    match q.get_ctx("tls_client_cert") {
+        Some(der) => {
+            let mut out = q.peer.copy()
+            out.push(1)
+            bytes.append(inout out, bytes.hex(der))
+            out
+        }
+        None => q.peer
+    }
+}
+
 // The headers for JavaScript, Host before the others, as js/http.js looks for it there, and
 // after them who sent the request.
 fn host_first(headers: List[http.Header], peer: List[u8]) -> List[u8] {
@@ -133,11 +146,18 @@ pub fn listen(host: List[u8], port: i32) -> Result[i64, String] uses io, net {
 
 /// `tls` has the certificates and the key, in PEM, each ended by a NUL.
 pub fn acceptor(tls: List[u8]) -> Result[transport.Acceptor, String] uses io, clock {
-    let parts = bytes.split(tls, 0)
-    Ok(secure.server_from_pem(parts[0], parts[1])?.acceptor())
+    Ok(secured(bytes.split(tls, 0))?.acceptor())
 }
 
-/// `how` is the certificates and the key as for `acceptor`, or two empty texts, and after them the
+// The certificates and the key; whom clients' certificates must come from; and "require" or
+// "request" if clients are asked for one.
+fn secured(parts: List[List[u8]]) -> Result[secure.ServerTls, String] {
+    let s = secure.server_from_pem(parts[0], parts[1])?
+    if parts[3].len() == 0 { return Ok(s) }
+    s.with_client_auth_pem(parts[2], bytes.eq(parts[3], "require".bytes()))
+}
+
+/// `how` is the four texts of `acceptor`, which may be empty, and after them the
 /// most bytes of a body, how many seconds an idle connection is kept, and 1 for HTTP/2.
 ///
 /// Serves what `listen` answered, in a task; `pass` hands a request to the event loop.
@@ -150,14 +170,14 @@ pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: socke
     cfg.limits.max_body = MAX_BODY
     let parts = bytes.split(how, 0)
     let mut both = false
-    if parts.len() > 4 {
-        cfg.limits.max_body = bytes.parse_u64(parts[2]).unwrap_or(MAX_BODY as u64) as usize
-        cfg.idle_timeout = time.seconds(bytes.parse_u64(parts[3]).unwrap_or(5) as i64)
-        both = parts[4].len() > 0
+    if parts.len() > 6 {
+        cfg.limits.max_body = bytes.parse_u64(parts[4]).unwrap_or(MAX_BODY as u64) as usize
+        cfg.idle_timeout = time.seconds(bytes.parse_u64(parts[5]).unwrap_or(5) as i64)
+        both = parts[6].len() > 0
     }
     if both { cfg.h2 = Some(h2.options()) }
     if parts[0].len() > 0 {
-        let s = secure.server_from_pem(parts[0], parts[1])?
+        let s = secured(parts)?
         cfg.secure = Some(if both { s.with_h2().acceptor() } else { s.acceptor() })
     }
     // eider-http cannot take a socket that is already open, so it opens one of its own, which
@@ -168,7 +188,7 @@ pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: socke
     srv.addr = net.local_addr(srv.ls)?
     let inner = |q: http.Request| -> http.Response {
         let reply: chan.Channel[Answer] = chan.bounded(1)
-        pass(Call(id, q.method, q.target, host_first(q.headers, q.peer), q.body, reply))
+        pass(Call(id, q.method, q.target, host_first(q.headers, who(q)), q.body, reply))
         match reply.recv(time.never()) {
             chan.Value(a) => response(q, a, tell, settle)
             _ => http.text(500, "no response")

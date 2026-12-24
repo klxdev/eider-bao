@@ -238,7 +238,7 @@ inherit(ServerResponse, OutgoingMessage, {
 
 // What `request.socket` is for the server: who is at the other end.
 class RequestSocket extends EventEmitter {
-  constructor(peer, server, secure) {
+  constructor(peer, server, secure, certificate) {
     super();
     if (peer) ({ address: this.remoteAddress, port: this.remotePort, family: this.remoteFamily } = peer);
     const local = server.address();
@@ -247,7 +247,7 @@ class RequestSocket extends EventEmitter {
     this.server = server;
     this.readable = this.writable = true;
     this.destroyed = false;
-    if (secure) { this.encrypted = true; this.authorized = false; this.getPeerCertificate = () => ({}); }
+    if (secure) { this.encrypted = true; require('tls')._describe(this, certificate ? [Buffer.from(certificate, 'hex')] : []); }
   }
   setTimeout() { return this; }
   setNoDelay() { return this; }
@@ -296,12 +296,12 @@ class Server extends EventEmitter {
     return this;
   }
   #receive(secure, id, method, target, headers, body) {
-    const raw = headers.split('\0'), peer = splitAddress(raw.pop());
-    const socket = new RequestSocket(peer, this, secure);
+    const raw = headers.split('\0'), [from, certificate] = raw.pop().split('\x01'), peer = splitAddress(from);
+    const socket = new RequestSocket(peer, this, secure, certificate);
     const request = new (this.#options.IncomingMessage ?? IncomingMessage)(socket);
     Object.assign(request, { method, url: target, rawHeaders: raw, _id: id });
     if (raw.length > 1 && raw[0] === 'host') raw[0] = 'Host';
-    if (request.headers.upgrade !== undefined && /\bupgrade\b/i.test(request.headers.connection ?? '') && this.listenerCount('upgrade')) return this.#upgrade(id, request, peer);
+    if (request.headers.upgrade !== undefined && /\bupgrade\b/i.test(request.headers.connection ?? '') && this.listenerCount('upgrade')) return this.#upgrade(id, request, peer, secure, certificate);
     const response = new (this.#options.ServerResponse ?? ServerResponse)(request);
     socket._response = response;
     request.complete = true;
@@ -315,7 +315,7 @@ class Server extends EventEmitter {
     if (request.headers.expect !== undefined && !/^100-continue$/i.test(request.headers.expect) && this.listenerCount('checkExpectation')) return this.emit('checkExpectation', request, response);
     if (!this.emit('request', request, response)) response.end();
   }
-  #upgrade(id, request, peer) {
+  #upgrade(id, request, peer, secure, certificate) {
     const respond = (head, rest) => {
       const [first, ...lines] = head.split('\r\n'), status = Number(first.split(' ')[1]);
       const headers = lines.map((line) => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 1).trim()]);
@@ -326,6 +326,7 @@ class Server extends EventEmitter {
       return false;
     };
     const socket = new net.Socket({ id: -id, peer, head: respond, allowHalfOpen: true });
+    if (secure) require('tls')._describe(socket, certificate ? [Buffer.from(certificate, 'hex')] : []);
     request.socket = request.connection = socket;
     request.complete = true;
     request.push(null);

@@ -21,6 +21,12 @@ git = "https://github.com/klxdev/eider-http.git"
 rev = "0c5ae3bbdaa36f4402ae6f7a3996e9569860bd7b" # 0.10.2 and: streamed answers notice a client that has gone, and keep their length; HEAD answers have a length
 uses = ["clock", "fs", "io", "net", "threads"]
 
+# a certificate of the program's own, for servers that ask; the version is eider-http's
+[deps.tls]
+git = "https://github.com/klxdev/eider-tls.git"
+version = "0.10.0"
+uses = ["net", "io", "clock", "fs"]
+
 # the limits on what `fetch` decompresses, and packages' archives
 [deps.compression]
 git = "https://github.com/klxdev/eider-compression.git"

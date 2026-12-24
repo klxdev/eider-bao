@@ -15,6 +15,7 @@ import http.client
 import http.secure
 import http.transport
 import http.ws
+import tls.config
 
 /// Something to send. `op` is the operation to settle when it is written.
 pub type Piece = { op: i64, kind: i32, data: List[u8] }
@@ -413,12 +414,21 @@ pub fn accepted(id: i64, s: i32, tls: Option[transport.Acceptor], l: Line, tell:
 }
 
 pub fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {
-    // The first: "insecure", or certificates in PEM to trust instead of the system's.
-    if options.len() > 0 && options[0].len() > 0 {
-        if bytes.eq(options[0], "insecure".bytes()) { return Ok(secure.client_insecure_skip_verify_for_tests()) }
-        return secure.client_roots_pem(options[0])
+    // The first, unless it is empty, has four parts with a byte 1 between them: "insecure" or
+    // nothing, certificates in PEM to trust instead of the system's, and the program's own
+    // certificate and key.
+    if options.len() == 0 || options[0].len() == 0 { return secure.client_system() }
+    let parts = bytes.split(options[0], 1)
+    if parts.len() != 4 { return Err(String.from("tls: the options are not valid")) }
+    let mut made = if parts[0].len() > 0 {
+        secure.client_insecure_skip_verify_for_tests()
+    } else if parts[1].len() > 0 {
+        secure.client_roots_pem(parts[1])?
+    } else {
+        secure.client_system()?
     }
-    secure.client_system()
+    if parts[2].len() > 0 { made = made.with_identity(config.identity_from_pem(parts[2], parts[3])?) }
+    Ok(made)
 }
 
 /// Connects a socket. `to` has the host (or a path, for a Unix socket), whether to speak TLS

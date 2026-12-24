@@ -1,7 +1,6 @@
 // node:tls. TLS 1.3 from eider-tls, which checks certificates as `fetch` does.
 const net = require('net');
 const { http: host, check, readDER } = globalThis.__bao_internal;
-const pem = (value) => [value].flat().map((v) => (typeof v === 'string' ? v : Buffer.from(v).toString())).join('\n');
 
 // ---- Certificates
 const NAMES = { __proto__: null, 550403: 'CN', 550404: 'SN', 550405: 'serialNumber', 550406: 'C', 550407: 'L', 550408: 'ST', 550409: 'street', '55040a': 'O', '55040b': 'OU', '55040c': 'title', '55042a': 'GN', '2a864886f70d010901': 'emailAddress', '0992268993f22c640119': 'DC', '0992268993f22c640101': 'UID' };
@@ -88,6 +87,25 @@ const checkServerIdentity = (name, certificate) => {
   return Object.assign(check.make(Error, 'ERR_TLS_CERT_ALTNAME_INVALID', `Hostname/IP does not match certificate's altnames: ${reason}`), { reason, host: name, cert: certificate });
 };
 
+const peerCertificate = (certificates, detailed) => {
+  if (!certificates.length) return {};
+  const all = certificates.map(parseCertificate);
+  if (detailed) all.forEach((one, i) => { one.issuerCertificate = all[i + 1] ?? one; });
+  return all[0];
+};
+// What a server's socket says of the client. A certificate that is not from an authority of `ca`
+// ends the handshake, so the ones that get here are good.
+const describe = (socket, certificates) => Object.assign(socket, {
+  encrypted: true, authorized: certificates.length > 0, authorizationError: certificates.length ? null : 'UNABLE_TO_GET_ISSUER_CERT',
+  getPeerCertificate: (detailed) => peerCertificate(certificates, detailed), getProtocol: () => 'TLSv1.3',
+});
+// The options, with those of `secureContext` for what they do not say themselves.
+const merged = (options) => {
+  const { secureContext } = options, own = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
+  return secureContext ? { ...secureContext.context, ...own } : own;
+};
+const notYet = (what) => { throw Object.assign(new Error(`tls: bao does not support ${what}`), { code: 'ERR_METHOD_NOT_IMPLEMENTED' }); };
+
 class TLSSocket extends net.Socket {
   #certificates = [];
   constructor(socket, options = {}) {
@@ -102,7 +120,7 @@ class TLSSocket extends net.Socket {
     if (options.checkServerIdentity !== undefined) check.function(options.checkServerIdentity, 'options.checkServerIdentity');
     this._own = options.checkServerIdentity;
     this._checks = options.rejectUnauthorized !== false && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0';
-    return ['1', this.servername, !this._checks ? 'insecure' : options.ca ? pem(options.ca) : ''];
+    return ['1', this.servername, host.trustText({ ...merged(options), rejectUnauthorized: this._checks })];
   }
   // The chain and the name have been verified by now, unless the program does not want that. Its
   // own check comes on top.
@@ -123,12 +141,7 @@ class TLSSocket extends net.Socket {
   }
   getProtocol() { return 'TLSv1.3'; }
   getCipher() { return { name: 'TLS_AES_128_GCM_SHA256', standardName: 'TLS_AES_128_GCM_SHA256', version: 'TLSv1.3' }; }
-  getPeerCertificate(detailed) {
-    if (!this.#certificates.length) return {};
-    const all = this.#certificates.map(parseCertificate);
-    if (detailed) all.forEach((one, i) => { one.issuerCertificate = all[i + 1] ?? one; });
-    return all[0];
-  }
+  getPeerCertificate(detailed) { return peerCertificate(this.#certificates, detailed); }
   isSessionReused() { return false; }
   getSession() {}
   setServername(name) { this.servername = name; }
@@ -151,19 +164,20 @@ class Server extends net.Server {
     if (typeof options === 'function') listener = options;
     if (listener) this.on('secureConnection', listener);
   }
-  _tls(options) { return host.tlsText(options); }
+  _tls(options) { return host.tlsText(merged(options)); }
   // The connection is announced before the handshake is over; what is written waits for it.
   _announce(socket) {
     socket.encrypted = true;
     socket.authorized = false;
-    socket.on('bao:open', () => this.emit('secureConnection', socket));
+    socket.on('bao:open', (bytes) => { describe(socket, certificatesOf(bytes)); this.emit('secureConnection', socket); });
     socket.on('error', (error) => this.emit('tlsClientError', error, socket));
   }
-  setSecureContext() {}
-  addContext() {}
+  // They would leave the old certificate in use.
+  setSecureContext() { notYet('setSecureContext'); }
+  addContext() { notYet('addContext'); }
 }
 module.exports = {
   Server, createServer: (options, listener) => new Server(options, listener),
-  TLSSocket, connect, createSecureContext: (options) => ({ context: options }), checkServerIdentity, rootCertificates: [],
+  TLSSocket, connect, createSecureContext: (options = {}) => { host.refuseTls(options); return { context: { ...options } }; }, _describe: describe, _merged: merged, checkServerIdentity, rootCertificates: [],
   DEFAULT_MIN_VERSION: 'TLSv1.3', DEFAULT_MAX_VERSION: 'TLSv1.3', getCiphers: () => ['tls_aes_128_gcm_sha256', 'tls_aes_256_gcm_sha384', 'tls_chacha20_poly1305_sha256'],
 };

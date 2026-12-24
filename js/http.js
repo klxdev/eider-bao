@@ -454,6 +454,7 @@ class Request extends Body {
   get [Symbol.toStringTag]() { return 'Request'; }
 }
 const parsePeer = (text) => {
+  text = text.split('\x01', 1)[0]; // what follows is the client's certificate
   const at = text.lastIndexOf(':');
   if (at < 0) return null;
   let address = text.slice(0, at).replace(/^\[|\]$/g, '');
@@ -470,6 +471,24 @@ const parsePeer = (text) => {
 internal.splitAddress = (text) => parsePeer(text) ?? { address: text, port: undefined, family: undefined };
 const makeRequest = Request.make, requestId = Request.id, headerOf = Request.header, peerOf = Request.peer;
 for (const name of ['make', 'id', 'peer', 'header']) delete Request[name];
+
+// Certificates and keys as one PEM text. What separates the parts of an option cannot be in it.
+const pemText = (value) => {
+  const text = [value ?? []].flat().map((v) => (typeof v === 'string' ? v : __bao_decode(v instanceof Blob ? blobBytes(v) : viewOf(v), false))).join('\n');
+  if (/[\0\x01]/.test(text)) throw new TypeError('tls: certificates and keys must be PEM text');
+  return text;
+};
+const refuseTls = (options) => {
+  for (const name of ['pfx', 'crl']) if (options[name] !== undefined && options[name] !== null) throw Object.assign(new TypeError(`tls: bao does not support the option \`${name}\``), { code: 'ERR_METHOD_NOT_IMPLEMENTED' });
+};
+// Whom a client trusts, and who it says it is: see `tls_for` in core/sockets.ei. Empty for the
+// system's authorities.
+const trustText = (options) => {
+  refuseTls(options);
+  const { rejectUnauthorized = true } = options, ca = pemText(options.ca), cert = pemText(options.cert), key = pemText(options.key);
+  if (!cert !== !key) throw new TypeError('tls: `cert` and `key` are needed together');
+  return rejectUnauthorized !== false && !ca && !cert ? '' : [rejectUnauthorized !== false ? '' : 'insecure', ca, cert, key].join('\x01');
+};
 
 const NO_BODY = [101, 103, 204, 205, 304];
 class Response extends Body {
@@ -620,7 +639,8 @@ const fetch = async (input, init) => {
   signal.throwIfAborted();
   const joined = joinHeaders(headers);
   // Whom to trust instead of the system's authorities, as in Bun.
-  const { ca, rejectUnauthorized = true } = init?.tls ?? {}, trust = rejectUnauthorized ? [ca ?? ''].flat().map(String).join('\n') : 'insecure';
+  if (init?.tls?.checkServerIdentity !== undefined) throw new TypeError('fetch: bao cannot ask a checkServerIdentity of yours; node:https can');
+  const trust = trustText(init?.tls ?? {});
   const start = `${request.method}\0${url.href}\0${redirect === 'follow' ? 20 : 0}\0${trust}\0`;
   const head = typeof joined === 'string' ? start + joined : concat([__bao_encode(start), joined]);
 

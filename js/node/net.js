@@ -76,7 +76,7 @@ class Socket extends Duplex {
         this._connected();
         this.emit('ready');
       }
-      this.emit('bao:open');
+      this.emit('bao:open', bytes);
       if (this.#asked) __bao_queue(this.#id, MORE);
     } else if (kind === TOLD.binary) {
       this.#asked = false;

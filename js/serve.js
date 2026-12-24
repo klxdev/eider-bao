@@ -158,10 +158,13 @@ const receive = (id, server, method, target, headers, body) => {
 };
 
 // Certificates and key for the host, each PEM text or bytes.
-const tlsText = ({ cert, key }) => {
+const tlsText = (options) => {
+  refuseTls(options);
+  const cert = pemText(options.cert), key = pemText(options.key), { requestCert = false, rejectUnauthorized = true } = options;
   if (!cert || !key) throw new TypeError('tls: both `cert` and `key` are needed, as PEM');
-  const text = (value) => [value].flat().map((v) => (typeof v === 'string' ? v : v instanceof Blob ? __bao_decode(blobBytes(v), false) : __bao_decode(viewOf(v), false))).join('\n');
-  return `${text(cert)}\0${text(key)}\0`;
+  const ca = requestCert ? pemText(options.ca) : '';
+  if (requestCert && !ca) throw new TypeError('tls: `requestCert` needs `ca`, the authorities whose certificates clients may show');
+  return `${cert}\0${key}\0${ca}\0${!requestCert ? '' : rejectUnauthorized !== false ? 'require' : 'request'}\0`;
 };
 
 // The file of a Unix socket stays when nobody listens any more.
@@ -169,7 +172,7 @@ const tlsText = ({ cert, key }) => {
 const serveText = ({ tls, maxRequestBodySize = 134217728, idleTimeout = 10, http2 = !!tls }) => {
   if (!Number.isInteger(maxRequestBodySize) || maxRequestBodySize < 0) throw new TypeError('Bao.serve: maxRequestBodySize must be a number of bytes');
   if (!Number.isInteger(idleTimeout) || idleTimeout < 0 || idleTimeout > 255) throw new TypeError('Bao.serve: idleTimeout must be from 0 to 255 seconds');
-  return `${tls ? tlsText(tls) : '\0\0'}${maxRequestBodySize}\0${idleTimeout || 1000000000}\0${http2 ? 1 : ''}\0`;
+  return `${tls ? tlsText(tls) : '\0\0\0\0'}${maxRequestBodySize}\0${idleTimeout || 1000000000}\0${http2 ? 1 : ''}\0`;
 };
 const optionsOf = (options) => {
   const { fetch, routes } = options;
@@ -275,4 +278,4 @@ expose({
     },
   },
 });
-internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, STREAMED, RAW, removeSocket, stop: (id) => operation(STOP, id, '') };
+internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, trustText, refuseTls, STREAMED, RAW, removeSocket, stop: (id) => operation(STOP, id, '') };
