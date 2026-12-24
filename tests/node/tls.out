@@ -1,0 +1,5 @@
+[ 200, 'GET /a  true' ] [ 200, 'POST /b body true' ]
+[ 200, 'GET /  true' ]
+refused: nobody vouches for the certificate
+echo hi true true
+closed

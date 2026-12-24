@@ -10,10 +10,13 @@ import http
 import http.pool
 import compression
 import compression.codec
+import bao_core.sockets
 
 const MAX_BODY: usize = 1073741824
 
-pub fn client() -> pool.Client uses fs {
+/// `trust` is as for `sockets.tls_for`. Each has connections of its own: one that was made without
+/// checking the server is never used where it has to be checked.
+pub fn client(trust: List[u8]) -> Result[pool.Client, String] uses fs {
     let mut limits = http.limits()
     limits.max_body = MAX_BODY
     limits.max_head = 262144
@@ -25,8 +28,12 @@ pub fn client() -> pool.Client uses fs {
         Ok(c) => c
         Err(_) => pool.new()
     }
-    c.with_limits(limits).with_decoding(Some(decoded)).with_timeout(time.seconds(300))
+    let mut ready = c.with_limits(limits).with_decoding(Some(decoded)).with_timeout(time.seconds(300))
+    if trust.len() > 0 { ready = ready.with_tls(sockets.tls_for(List[trust])?) }
+    Ok(ready)
 }
+
+pub fn trusted(head: List[u8]) -> List[u8] { bytes.split(head, 0)[3] }
 
 /// A request in progress, or a response whose body is not over.
 pub type Going = { stop: pool.Cancel, more: chan.Channel[i64], task: Task[()] }
@@ -42,7 +49,7 @@ impl Going {
 /// The most that is read before JavaScript has asked for it.
 const AHEAD: usize = 65536
 
-/// Sends a request. `head` is the method, the URL, the most redirects to follow, and the headers as
+/// Sends a request. `head` is the method, the URL, the most redirects to follow, whom to trust (as for `client`), and the headers as
 /// name, value, name, value, each ended by a NUL. `answer(id, ...)` gets the length of the
 /// answer's head in four bytes, the head (the status, the final URL, whether the body goes on
 /// after this, then headers in the same form) and what there is of the body. Then `more` gets the
@@ -62,7 +69,7 @@ fn run(c: pool.Client, stop: pool.Cancel, more: chan.Channel[i64], id: i64, head
     let mut call = pool.call("GET", parts[1])
     call.method = parts[0]
     call.body = body
-    call.headers = pairs(parts, 3)
+    call.headers = pairs(parts, 4)
     let r = match c.open_cancellable(call.with_max_redirects(bytes.parse_u64(parts[2]).unwrap_or(20) as usize), stop) {
         Ok(r) => r
         Err(e) => {

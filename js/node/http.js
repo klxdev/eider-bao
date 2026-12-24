@@ -338,6 +338,7 @@ class Server extends EventEmitter {
     if (callback) this.once('close', callback);
     const id = this.#id;
     this.#id = 0;
+    if (typeof this.#address === 'string') host.removeSocket(this.#address);
     host.stop(id).then(() => { host.servers.delete(id); this.emit('close'); });
     return this;
   }

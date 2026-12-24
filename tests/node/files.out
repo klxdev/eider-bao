@@ -1,0 +1,48 @@
+world 5 11
+true hello
+3 3 6 640
+2 2500 1970-01-01T00:00:01.000Z true true f 5n
+[
+  [ 'f', true, false ],
+  [ 'g', true, false ],
+  [ 'h', true, false ],
+  [ 's', false, true ]
+]
+[ 'ENOENT', 'open', "ENOENT: no such file or directory, open '/no/x'" ]
+[ 'EBADF', 'close', 'EBADF: bad file descriptor, close' ]
+[ 'ENOTDIR', 'rmdir', "ENOTDIR: not a directory, rmdir '/f'" ]
+[
+  'ENOENT',
+  'rename',
+  "ENOENT: no such file or directory, rename '/no' -> '/yes'"
+]
+[ 'EEXIST', 'mkdir', "EEXIST: file already exists, mkdir '/f'" ]
+[ 'EISDIR', 'read', 'EISDIR: illegal operation on a directory, read' ]
+[ 'EEXIST', 'open', "EEXIST: file already exists, open '/f'" ]
+[
+  'ENOENT',
+  'unlink',
+  "ENOENT: no such file or directory, unlink '/no'"
+]
+28 [ 'line 0', 'line 1', 'line 2', 'last' ]
+"[0\r\n][lin][e ]"
+ENOENT
+gzip true true true
+deflate true true true
+deflateRaw true true true
+gzip true true true
+zstdCompress true true true
+"line 0\r\nline 1\r\nline 2\r\nlast" Z_DATA_ERROR Z_BUF_ERROR 907060870
+a message
+[ 0, null ] through a pipe
+[ null, 'SIGTERM' ] true SIGTERM
+[ 'ENOENT', 'spawn /no/such', 'spawn /no/such ENOENT' ]
+[ 3, 'out\n', 'err\n' ]
+[ true, 'SIGTERM' ]
+env
+/
+ a b
+2 null in e
+ ENOENT SIGKILL
+3000000
+false

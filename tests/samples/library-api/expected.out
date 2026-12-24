@@ -1,0 +1,16 @@
+POST /books → 401 {"error":"sign in first"}
+POST /sign-in → 204
+POST /books → 201 {"id":3,"title":"Solaris","author":"Stanisław Lem","year":1961}
+POST /books → 422 {"error":"not valid","fields":["title","year"]}
+POST /books/import → 201 {"file":"volumes.csv","added":40}
+PUT /books/3/loan → 200 {"id":3,"title":"Solaris","author":"Stanisław Lem","year":1961,"lentTo":"mira"}
+PUT /books/3/loan → 409 {"error":"\"Solaris\" is lent to mira"}
+DELETE /books/3/loan → 204
+GET /books/3 → 200 {"id":3,"title":"Solaris","author":"Stanisław Lem","year":1961}
+GET /books?q=dark → 200 [{"id":1,"title":"The Left Hand of Darkness","author":"Ursula K. Le Guin","year":1969}]
+GET /books?author=Encyclopaedia → 200 2666 characters
+GET /books/99 → 404 {"error":"no such book"}
+GET /nowhere → 404 {"error":"no route for GET /nowhere"}
+compressed: gzip · protected: nosniff
+events: added Solaris, lent Solaris, returned Solaris and 40 volumes
+saved in less than 1000 bytes and read back: 43 books, next id 44

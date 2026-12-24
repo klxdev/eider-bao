@@ -88,6 +88,9 @@ const tlsText = ({ cert, key }) => {
   return `${text(cert)}\0${text(key)}\0`;
 };
 
+// The file of a Unix socket stays when nobody listens any more.
+const removeSocket = (path) => { if (path?.startsWith('/')) try { __bao_file(UNLINK, path); } catch {} };
+
 class Server {
   #id; #port; #hostname; #stopped; #secure; #topics = new Map();
   constructor(id, hostname, port, secure) { this.#secure = secure; this.#id = id; this.#hostname = hostname; this.#port = port; }
@@ -95,6 +98,7 @@ class Server {
   get port() { return this.#port; }
   get hostname() { return this.#hostname; }
   get url() {
+    if (this.#hostname.startsWith('/')) return new URL(`unix://${this.#hostname}`);
     const host = this.#hostname === '0.0.0.0' || this.#hostname === '::' ? 'localhost' : this.#hostname;
     return new URL(`${this.#secure ? 'https' : 'http'}://${host.includes(':') ? `[${host}]` : host}:${this.#port}/`);
   }
@@ -119,6 +123,7 @@ class Server {
   // Stops listening, and is done when the requests in progress are answered; with `true` it
   // does not wait for them.
   stop(now = false) {
+    if (!this.#stopped) removeSocket(this.#hostname);
     return (this.#stopped ??= operation(STOP, this.#id, now ? 'now' : '').then(() => { if (now) servers.delete(this.#id); }));
   }
   [Symbol.asyncDispose]() { return this.stop(); }
@@ -144,14 +149,14 @@ expose({
     version: VERSIONS.bao,
     argv: process.argv, env,
     serve(options) {
-      const { port = env.PORT || 3000, hostname = '127.0.0.1', fetch, tls } = options ?? {};
+      const { unix, hostname = unix ?? '127.0.0.1', port = unix ? 0 : env.PORT || 3000, fetch, tls } = options ?? {};
       if (typeof fetch !== 'function') throw new TypeError('Bao.serve: fetch must be a function');
       const number = Number(port);
       if (!Number.isInteger(number) || number < 0 || number > 65535) throw new TypeError('Bao.serve: port must be an integer from 0 to 65535');
       const id = ++lastServer, host = hostname === 'localhost' ? '127.0.0.1' : String(hostname);
       let real;
       try { real = __bao_serve(id, host, number, receive, tls ? tlsText(tls) : undefined); } catch (error) {
-        throw Object.assign(new Error(`cannot listen on port ${number}: ${error.message}`), { code: codeOf(error.message) });
+        throw Object.assign(new Error(`cannot listen on ${unix ?? `port ${number}`}: ${error.message}`), { code: codeOf(error.message) });
       }
       const object = new Server(id, String(hostname), real, !!tls);
       servers.set(id, { object, options });
@@ -159,4 +164,4 @@ expose({
     },
   },
 });
-internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, STREAMED, RAW, stop: (id) => operation(STOP, id, '') };
+internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, STREAMED, RAW, removeSocket, stop: (id) => operation(STOP, id, '') };

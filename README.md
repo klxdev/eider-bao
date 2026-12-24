@@ -11,9 +11,9 @@ $ bao add hono          # or `bao install`, for what package.json asks
 $ bao main.ts           # TypeScript and JSX, with no build step
 ```
 
-[`tests/samples`](tests/samples) has eight programs that work this way, among them a JSON API
-with Hono and Zod, a site generator, and a todo app whose Solid 2 components run on the server
-and in the browser.
+[`tests/samples`](tests/samples) has programs that work this way, among them an API on Express, a
+JSON API with Hono and Zod, chat rooms over WebSockets, and a todo app whose Solid 2 components
+run on the server and in the browser.
 
 ## What works
 
@@ -34,15 +34,17 @@ and in the browser.
 - **Web APIs.** `fetch`, `Request`, `Response`, `Headers`, `FormData`, `Blob`, `File`, `URL`,
   `URLSearchParams`, `ReadableStream`, `TextEncoder`, `TextDecoder`, `AbortController`, events,
   `structuredClone`, `performance`, timers, `console`, `URLPattern`, `MessageChannel`,
-  `BroadcastChannel`, `reportError` and `crypto`. The body of a `fetch` response is read as it
+  `BroadcastChannel`, `WebSocket`, `reportError` and `crypto`. The body of a `fetch` response is read as it
   comes; that of a request is sent whole. `crypto.subtle` lacks AES-CBC and AES-CTR, RSA
-  encryption, making RSA keys, and P-521. There is no `WritableStream` or `WebSocket`.
-- **`Bao.serve({ port, hostname, fetch, error })`**, on 127.0.0.1 unless told otherwise. The body
-  of an answer is collected before it is sent, also when it is a stream.
-- **`node:` modules:** `assert`, `async_hooks`, `buffer`, `crypto`, `events`, `fs`, `module`, `os`, `path`,
-  `perf_hooks`, `process`, `querystring`, `stream`, `string_decoder`, `timers`, `tty`, `url` and
-  `util`. The others, such as `http` and `child_process`, load, but fail with an error that
-  names them when they are used. The store of an `AsyncLocalStorage` is lost after an `await`.
+  encryption, making RSA keys, and P-521. There is no `WritableStream`.
+- **`Bao.serve({ port, hostname, unix, tls, fetch, error, websocket })`**, on 127.0.0.1 unless told
+  otherwise. Streams are sent as they come. WebSockets have topics (`subscribe`, `publish`), as in
+  Bun.
+- **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
+  `readline`, `dns` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
+  and undici give the same results as on Node. Missing: Brotli, `http2`, `worker_threads`, `dgram`,
+  `child_process.fork`, a TLS server on an open socket, and dictionaries in `zlib`. The store of an
+  `AsyncLocalStorage` is lost after an `await`.
 - **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
   the `uncaughtException` and `unhandledRejection` events.
 - **The end of a program.** It ends when no timer, operation or server is left, and with exit

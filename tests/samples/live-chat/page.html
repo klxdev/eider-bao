@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Chat</title>
+<style>
+  body { font: 16px/1.5 system-ui; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  ul { list-style: none; padding: 0; min-height: 16rem; } li b { margin-right: .5rem; } small { color: #666; }
+  form { display: flex; gap: .5rem; } input { flex: 1; padding: .5rem; font: inherit; }
+</style>
+<h1>Lobby</h1>
+<ul id="log"></ul>
+<p><small id="status">Not connected</small></p>
+<form><input id="text" autocomplete="off" aria-label="Message" required><button>Send</button></form>
+<script type="module">
+  const log = document.querySelector('#log'), status = document.querySelector('#status'), text = document.querySelector('#text');
+  const show = ({ name, text }) => { const li = document.createElement('li'), b = document.createElement('b'); b.textContent = name; li.append(b, text); log.append(li); };
+  const ws = new WebSocket(`${location.origin.replace('http', 'ws')}/chat?name=${encodeURIComponent(prompt('Your name?') || `guest ${Math.trunc(Math.random() * 1000)}`)}`);
+  ws.onmessage = ({ data }) => {
+    const m = JSON.parse(data);
+    if (m.type === 'welcome') { log.replaceChildren(); m.history.forEach(show); status.textContent = `Here: ${m.people.join(', ')}`; }
+    else if (m.type === 'message') show(m.message);
+    else if (m.type === 'error') status.textContent = m.text;
+    else status.textContent = `${m.name} ${m.type === 'typing' ? 'is typing' : m.type}`;
+  };
+  ws.onclose = () => { status.textContent = 'Not connected'; };
+  document.querySelector('form').onsubmit = (event) => { event.preventDefault(); ws.send(JSON.stringify({ type: 'say', text: text.value })); text.value = ''; };
+  text.oninput = () => ws.send(JSON.stringify({ type: 'typing' }));
+</script>

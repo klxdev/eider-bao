@@ -46,7 +46,10 @@ class Coder extends Transform {
       connections.set(this.#id, (told, bytes) => { if (told === TOLD.binary && !this.destroyed) this.push(Buffer.from(bytes.buffer)); });
       __bao_queue(this.#id, CODER, 0, this._how);
     }
-    writePiece(this.#id, piece, data).then(() => callback(), (error) => callback(translate(error)));
+    // Only work keeps the program going, not a stream that is never ended.
+    const over = () => { if (connections.has(this.#id)) __bao_hold(this.#id, false); };
+    __bao_hold(this.#id, true);
+    writePiece(this.#id, piece, data).then(() => { over(); callback(); }, (error) => { over(); callback(translate(error)); });
   }
   _transform(chunk, encoding, callback) { this.bytesWritten += chunk.length; this.#send(PIECE.binary, chunk, callback); }
   _flush(callback) { this.#send(PIECE.end, undefined, callback); }

@@ -1,0 +1,10 @@
+Ann sees Bob join
+Ann sees that Bob is typing
+both hear [ 'Bob: Grüße! 👋', 'Bob: Grüße! 👋' ]
+a second Bob: 409 that name is taken
+Bob hears not so fast
+Ann sees Bob leave; the garden has [ 'Bob' ]
+rooms { lobby: 1, garden: 1 }
+1600 messages delivered, in 1 order
+nonsense closes the connection: 1007 not JSON
+stopped

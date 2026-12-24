@@ -1,0 +1,16 @@
+[ 200, 'got 5', undefined, 'POST', true ]
+[ 200, 'got 300000', undefined, 'PUT', true ]
+/stream [ 200, 'part 0 part 1 part 2 end', [ 'a=1', 'b=2' ], undefined, true ]
+/drop [ 200, 'some', 'error ECONNRESET' ]
+/204 [ 204, '', undefined, undefined, true ]
+ERR_HTTP_HEADERS_SENT true
+/twice [ 200, 'x', undefined, undefined, true ]
+/none [ 404, 'nothing', undefined, undefined, true ]
+[ 200, '', undefined, 'HEAD', true ]
+[ 'error', 'ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:1' ]
+upgraded 101
+<hi>
+<quit>
+socket end
+refused 401
+closed

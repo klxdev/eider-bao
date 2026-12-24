@@ -1,6 +1,6 @@
 # Samples
 
-Eight TypeScript programs that define "phase 1 works" (issue #16). Each is a small version of
+TypeScript programs, simple ones first, that say how far bao is. Each is a small version of
 something people really write, and runs in two steps with no build step or configuration:
 
 ```console
@@ -18,6 +18,8 @@ $ bao main.ts
 | `webhooks` | A receiver for signed webhooks | Request bodies and headers, `crypto`, `TextEncoder`; @noble/hashes, nanoid |
 | `orders-api` | A JSON API with an HTML page | `Request` and `Response` in full, TSX; Hono, Zod |
 | `todo-solid` | A todo app: JSON API, and Solid 2 components on the server and in the browser | `Bao.Transpiler`, conditions in `imports`; solid-js |
+| `library-api` | An API on Express | `node:http`, streams, `zlib`, descriptors, `readline`; express, multer, helmet, compression, cookie-parser, Zod |
+| `live-chat` | Chat rooms, with a page | WebSockets, both ends; topics |
 
 `run.sh` runs them and compares the output with `expected.out`. `passing` lists those that work;
 CI fails when one of them breaks, and when another starts to work and is not on the list.
@@ -26,6 +28,7 @@ CI fails when one of them breaks, and when another starts to work and is not on 
 - `run.sh --node` runs them on Node, with a TypeScript loader and `on-node.mjs` in place of
   `Bao.serve`, to check the samples themselves. `expected.out` was made this way.
 
-A sample's `args` file has its command line, and `exit` its exit code if that is not 0.
+A sample's `args` file has its command line, `exit` its exit code if that is not 0, and
+`bao-only` says that Node cannot run it.
 
-`bao main.ts --serve` in `todo-solid` keeps the app running on port 3000, to try in a browser.
+`bao main.ts --serve` in `todo-solid`, `library-api` or `live-chat` keeps the app running on port 3000, to try in a browser.

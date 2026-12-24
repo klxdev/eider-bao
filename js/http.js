@@ -480,7 +480,9 @@ const fetch = async (input, init) => {
   const body = await takeBody(request);
   signal.throwIfAborted();
   const joined = joinHeaders(headers);
-  const start = `${request.method}\0${url.href}\0${redirect === 'follow' ? 20 : 0}\0`;
+  // Whom to trust instead of the system's authorities, as in Bun.
+  const { ca, rejectUnauthorized = true } = init?.tls ?? {}, trust = rejectUnauthorized ? [ca ?? ''].flat().map(String).join('\n') : 'insecure';
+  const start = `${request.method}\0${url.href}\0${redirect === 'follow' ? 20 : 0}\0${trust}\0`;
   const head = typeof joined === 'string' ? start + joined : concat([__bao_encode(start), joined]);
 
   const id = ++lastOperation, answer = __bao_op(id, FETCH, 0, head, body ?? undefined);

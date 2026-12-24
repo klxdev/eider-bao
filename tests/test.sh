@@ -90,6 +90,8 @@ check "still serving after errors" "GET /last [200]" "$(get /last)"
 check "a server from start to stop" "$(cat "$root/tests/serve/life.out")" "$(timeout 30 "$bao" "$root/tests/serve/life.mjs" 2>&1)"
 check "requests, answers and the transpiler" "$(cat "$root/tests/serve/request.out")" "$(timeout 30 "$bao" "$root/tests/serve/request.mjs" 2>&1)"
 
+check "WebSockets, streams, TLS and Unix sockets" "$(cat "$root/tests/serve/sockets.out")" "$(timeout 30 "$bao" "$root/tests/serve/sockets.mjs" 2>/dev/null)"
+
 out=$(timeout 10 "$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?
 check "port in use: exit code" 1 "$code"
 case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" "... cannot listen ..." "$out" ;; esac

@@ -1,7 +1,7 @@
 // node:net, over the connections of js/sockets.js.
 const EventEmitter = require('events');
 const { Duplex } = require('stream');
-const { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, codeOf, nextId, splitAddress } = globalThis.__bao_internal;
+const { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, codeOf, nextId, splitAddress, http: host } = globalThis.__bao_internal;
 
 const isIPv4 = (text) => /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?!$)|$)){4}$/.test(String(text));
 const isIPv6 = (text) => {
@@ -207,6 +207,7 @@ class Server extends EventEmitter {
     __bao_queue(this.#id, UNLISTEN);
     connections.delete(this.#id);
     this.#id = 0;
+    if (typeof this.#address === 'string') host.removeSocket(this.#address);
     this.#address = null;
     this.#closing = true;
     this.#over();

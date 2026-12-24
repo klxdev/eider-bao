@@ -17,7 +17,7 @@ symbols = [
 
 [deps.http]
 git = "https://github.com/klxdev/eider-http.git"
-version = "0.10.2"
+rev = "e37e1d6104e393cbfa5c934fe616bc95b073daf9" # 0.10.2 and: streamed answers notice a client that has gone, and keep their length
 uses = ["clock", "fs", "io", "net", "threads"]
 
 # the limits on what `fetch` decompresses, and packages' archives

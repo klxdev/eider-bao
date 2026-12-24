@@ -8,8 +8,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # Keys for this test only.
 export RSA_KEY=$(cat keys/rsa.pem) EC_KEY=$(cat keys/ec.pem) ED_KEY=$(cat keys/ed25519.pem)
 failed=0
-for file in *.mjs; do
-  name=${file%.mjs}
+for file in *.mjs *.cjs; do
+  name=${file%.*}
   if [ "${1:-}" = --node ]; then node "$file" > "$name.out" 2>/dev/null; continue; fi
   timeout 60 "$bao" "$file" > "$tmp/$name" 2>&1 || echo "exit code $?" >> "$tmp/$name"
   if diff "$name.out" "$tmp/$name"; then echo "ok   node: $name"; else echo "FAIL node: $name"; failed=1; fi

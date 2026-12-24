@@ -9,6 +9,11 @@ class Agent extends http.Agent {
     this.defaultPort = 443;
     this.protocol = 'https:';
   }
+  // A connection serves only requests that trust the same servers.
+  getName(options = {}) {
+    const trust = [options.rejectUnauthorized ?? '', options.ca ?? '', options.cert ?? '', options.key ?? ''].flat();
+    return `${super.getName(options)}:${options.servername ?? ''}:${trust.map((part) => JSON.stringify(String(part))).join(':')}`;
+  }
   createConnection(options, callback) { return tls.connect(options, callback); }
 }
 class Server extends http.Server {

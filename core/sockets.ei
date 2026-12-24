@@ -137,9 +137,11 @@ pub fn answer(id: i64, l: Line, tell: Tell, settle: Settle) -> fn(http.Duplex) -
     guarded(id, l, tell, settle, |d: http.Duplex| -> () {
         let mut gone = false
         let mut cut = false
+        let mut look: i64 = 50 // ms; for a client that leaves while there is nothing to send
         while true {
-            match l.pieces.recv(time.never()) {
+            match l.pieces.recv(time.after_ms(look)) {
                 chan.Value(p) => {
+                    look = 50
                     if p.kind == KILL || p.kind == END {
                         cut = p.kind == KILL
                         settle(p.op, Ok(List.new()))
@@ -153,6 +155,18 @@ pub fn answer(id: i64, l: Line, tell: Tell, settle: Settle) -> fn(http.Duplex) -
                             break
                         }
                     }
+                }
+                chan.Empty => {
+                    match d.read_by(1, time.after_ms(1)) {
+                        Err(e) => {
+                            if e.kind == stream.BrokenPipe {
+                                gone = true
+                                break
+                            }
+                        }
+                        Ok(_) => {}
+                    }
+                    if look < 1000 { look *= 2 }
                 }
                 _ => { break }
             }
@@ -385,8 +399,8 @@ pub fn accepted(id: i64, s: i32, tls: Option[transport.Acceptor], l: Line, tell:
     }
 }
 
-fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {
-    // Text after the name: "insecure", or certificates in PEM to trust instead of the system's.
+pub fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {
+    // The first: "insecure", or certificates in PEM to trust instead of the system's.
     if options.len() > 0 && options[0].len() > 0 {
         if bytes.eq(options[0], "insecure".bytes()) { return Ok(secure.client_insecure_skip_verify_for_tests()) }
         return secure.client_roots_pem(options[0])

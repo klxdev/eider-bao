@@ -4,8 +4,8 @@ import core.sys
 import std.bytes
 import std.chan
 import std.child
+import std.fd
 import std.net
-import std.proc
 import std.time
 import http.client
 import compression
@@ -19,7 +19,7 @@ const SPAWN: i32 = 102 // path: what to start (`child_for`); "pid stdin stdout s
 const WAIT: i32 = 103 // path: a process; "code signal"
 const RUN: i32 = 104 // path: what to start, after a time limit in ms, data: its input; the code, a NUL, how much it wrote, a NUL, its output, its errors
 
-pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock {
+pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock, threads {
     let parts = bytes.split(path, 0)
     if op == CODEC {
         let mut c = coder_for(parts)?
@@ -48,44 +48,78 @@ pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] 
     }
     if op == RUN {
         let (argv, how) = child_for(parts, 1)
-        let mut out_too = false
-        let mut errors_too = false
-        match how.stdout {
-            child.Pipe => { out_too = true }
-            _ => {}
-        }
-        match how.stderr {
-            child.Pipe => { errors_too = true }
-            _ => {}
-        }
-        let mut spec = proc.spec()
-        spec.spawn = how
-        match how.stdin {
-            child.Pipe => {
-                spec.spawn = how.with_stdin(child.Inherit)
-                spec = spec.with_stdin(data)
-            }
-            _ => {}
-        }
-        // The library makes the pipes for what it captures itself.
-        spec.spawn = spec.spawn.with_stdout(plain(how.stdout)).with_stderr(plain(how.stderr))
-        let o = proc.run_spec(argv, proc.Options(out_too, errors_too, int(parts[0]) as i64), spec)?
-        let mut out = bytes.from_i64(if o.timed_out { -1 } else { o.code as i64 })
-        out.push(0)
-        bytes.append(inout out, bytes.from_i64(o.out.len() as i64))
-        out.push(0)
-        bytes.append(inout out, o.out)
-        bytes.append(inout out, o.err)
-        return Ok(out)
+        return captured(argv, how, data, int(parts[0]) as i64)
     }
     Err(String.from("no such operation"))
 }
 
-fn plain(s: child.Stdio) -> child.Stdio {
-    match s {
-        child.Pipe => child.Inherit
-        _ => s
+// Runs a program to its end, while tasks fill and empty its pipes.
+fn captured(argv: List[List[u8]], how: child.Spawn, input: List[u8], limit_ms: i64) -> Result[List[u8], String] uses io, fs, net, clock, threads {
+    let c = child.start_with(argv, how)?
+    let feed = spawn(|| -> () {
+        if c.stdin >= 0 {
+            // One that does not read its input is no error.
+            let mut at: usize = 0
+            while at < input.len() {
+                match fd.write(c.stdin, bytes.slice(input, at, if at + 65536 < input.len() { at + 65536 } else { input.len() })) {
+                    Ok(n) => { at += n as usize }
+                    Err(_) => { break }
+                }
+            }
+            shut(c.stdin)
+        }
+    })
+    let out = spawn(|| -> List[u8] { drained(c.stdout) })
+    let errors = spawn(|| -> List[u8] { drained(c.stderr) })
+    let end = if limit_ms > 0 { time.after(time.millis(limit_ms)) } else { time.never() }
+    let mut late = false
+    if limit_ms > 0 {
+        while true {
+            match child.try_wait(c.pid)? {
+                Some(e) => { return Ok(report(e, late, out.join(), errors.join())) }
+                None => {}
+            }
+            if end.expired() && !late {
+                late = true
+                child.kill(c.pid, 15)?
+            }
+            time.sleep_ms(2)
+        }
     }
+    let e = child.wait(c.pid)?
+    Ok(report(e, false, out.join(), errors.join()))
+}
+
+fn shut(f: i32) uses io {
+    match fd.close(f) {
+        _ => {}
+    }
+}
+
+fn drained(f: i32) -> List[u8] uses io, clock {
+    if f < 0 { return List.new() }
+    let mut out: List[u8] = List.new()
+    while true {
+        match fd.read(f, 65536) {
+            Ok(b) => {
+                if b.len() == 0 { break }
+                bytes.append(inout out, b)
+            }
+            Err(_) => { break }
+        }
+    }
+    shut(f)
+    out
+}
+
+fn report(e: child.Exit, late: bool, o: List[u8], errors: List[u8]) -> List[u8] {
+    let mut out = bytes.from_i64(if late { -1 } else if e.signal > 0 { 256 + e.signal as i64 } else { e.code as i64 })
+    out.push(0)
+    bytes.append(inout out, bytes.from_i64(o.len() as i64))
+    out.push(0)
+    bytes.append(inout out, o)
+    bytes.append(inout out, errors)
+    out
 }
 
 fn int(b: List[u8]) -> i32 {

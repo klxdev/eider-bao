@@ -102,7 +102,7 @@ type Loop = {
     signals: List[Task[()]], // the task that passes signals on
     // Tasks whose result nobody waits for. They are kept, as dropping one waits for its end.
     abandoned: Map[i64, Task[()]],
-    client: List[pool.Client], // for fetch, made when first needed
+    clients: Map[List[u8], pool.Client], // for fetch, by whom they trust; made when first needed
     replies: Map[i64, chan.Channel[serve.Answer]], // requests that wait for an answer
     requests: i64, // the last request's id
     servers: Map[i64, serve.Server],
@@ -125,7 +125,7 @@ pub fn text(which: i32) -> List[u8] uses ffi {
     out
 }
 
-pub fn work(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock, ffi {
+pub fn work(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock, threads, ffi {
     if op >= 100 { jobs.run(op, path, data) } else { files.run(op, path, data) }
 }
 
@@ -271,9 +271,25 @@ impl Loop {
                     let sent = events.send(Done(id, work(number as i32, path, data)), time.never())
                 }))
             } else if kind == FETCH {
-                if self.client.len() == 0 { self.client.push(fetch.client()) }
+                let trust = fetch.trusted(text(0))
                 let events = self.events
-                let client = self.client[0]
+                let known = self.clients.get(trust)
+                let client = match known {
+                    Some(c) => c
+                    None => {
+                        match fetch.client(trust) {
+                            Ok(c) => {
+                                self.clients.insert(trust, c)
+                                c
+                            }
+                            Err(e) => {
+                                self.asked.insert(id, true)
+                                let sent = self.events.send(Done(id, Err(e)), time.never())
+                                continue
+                            }
+                        }
+                    }
+                }
                 self.asked.insert(id, true)
                 self.fetches.insert(id, fetch.start(client, id, text(0), text(1), |to: i64, r: Result[List[u8], String]| {
                     let sent = events.send(Done(to, r), time.never())
@@ -473,7 +489,7 @@ impl Loop {
 /// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
 /// may still be waiting, and returning would wait for them.
 pub fn run() uses io, fs, net, clock, threads, ffi {
-    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new())
+    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new())
     while !failed() {
         l.collect()
         let now = time.mono_ns()

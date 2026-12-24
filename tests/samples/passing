@@ -1,7 +1,9 @@
 access-log
 docs-site
 job-queue
+library-api
 link-check
+live-chat
 orders-api
 rules
 todo-solid

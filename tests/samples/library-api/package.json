@@ -1,0 +1,6 @@
+{
+  "name": "sample-library-api",
+  "private": true,
+  "type": "module",
+  "dependencies": { "compression": "^1.8.1", "cookie-parser": "^1.4.7", "express": "^5.1.0", "helmet": "^8.1.0", "multer": "^2.0.2", "zod": "^4.0.0" }
+}

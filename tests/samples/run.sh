@@ -29,6 +29,7 @@ fi
 
 one() { # sample: writes its result to $tmp/<sample>.result
   local name=$1 dir=$tmp/$1 main=main.ts args=() want=0 code
+  if [ $runtime = node ] && [ -f "$here/$name/bao-only" ]; then echo "ok (not run on Node)" > "$dir.result"; return; fi
   cp -r "$here/$name" "$dir" && cd "$dir" || return
   [ -f main.tsx ] && main=main.tsx
   [ -f args ] && read -ra args < args
@@ -58,6 +59,7 @@ passed=0 failed=0
 for name in "${names[@]}"; do
   result=$(cat "$tmp/$name.result" 2>/dev/null || echo "no such sample")
   printf '%-12s %s\n' "$name" "$result"
+  [[ $result == ok* ]] && result=ok
   [ "$result" = ok ] && passed=$((passed + 1))
   if [ $runtime = node ] || grep -qx "$name" "$here/passing"; then
     [ "$result" = ok ] || failed=1
