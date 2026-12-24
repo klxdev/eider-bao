@@ -1,0 +1,14 @@
+client: one file, no imports under 100 kB compressed
+development code of React: false
+[
+  'Train to Ghent | travel | €43.50 | Approve',
+  'Team lunch | food | €86.20 | Approve'
+] €129.70 release
+empty form: What was it for?
+[
+  'Train to Ghent | travel | €43.50 | Approve',
+  'Team lunch | food | €86.20 | approved',
+  'Oscilloscope | tools | €129.99 | Approve'
+] €259.69 message: none
+[ 'travel €43.50 33%', 'food €86.20 66%', 'tools €129.99 100%' ]
+422 { error: 'The amount must be more than 0' }

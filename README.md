@@ -35,6 +35,11 @@ run on the server and in the browser.
 - **Scripts.** `bao run <name>` runs a script with its `pre` and `post` scripts, or a command from
   `node_modules/.bin`; `bao <name>` does too when there is no such file. Commands written for
   Node run on `bao` when there is no Node on the PATH. `-e` and `-p` take code, `-` reads it.
+- **Bundles.** `bao build main.ts --outfile app.js` puts a program and its packages in one file, for
+  `bao`, Node or browsers (`--target`), without the parts that are not used. `--minify`,
+  `--sourcemap`, `--external`, `--define` and `--format` (`esm`, `cjs`, `iife`) are as in Bun, and
+  `Bao.build` does the same for programs. A dynamic `import()` is in the same file and runs when it
+  is reached; there is no splitting into several files, and no CSS yet.
 - **Tests.** `bao test` runs each test file in a process of its own, several at a time. `bao:test`
   has Jest's `test`, `describe`, `expect`, mocks, fake timers and snapshots, which are globals too;
   `bao test --help` lists the options, among them `--coverage`, `-t`, `--bail` and JUnit reports.
@@ -75,7 +80,9 @@ run on the server and in the browser.
   sending sockets to a forked program, and dictionaries in `zlib`. TLS is version 1.3 only; it can start
   on a connection that is open (STARTTLS), and a `tls` server can have several certificates (SNI), an
   `https` one only one. `crypto` has no DSA, X448, Ed448 or post-quantum keys.
-  `AsyncLocalStorage` follows promises and `await`.
+  `AsyncLocalStorage` follows promises and `await`. `vm` contexts have a global object and classes of
+  their own, enough for happy-dom to run a page's scripts; `timeout` has no effect, and there are no
+  `vm` modules.
 - **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
   the `uncaughtException` and `unhandledRejection` events.
 - **The end of a program.** It ends when no timer, operation or server is left, and with exit

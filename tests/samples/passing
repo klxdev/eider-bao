@@ -2,6 +2,7 @@ access-log
 bookings
 build-server
 docs-site
+expenses
 help-desk
 job-queue
 library-api

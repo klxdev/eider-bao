@@ -56,6 +56,26 @@ declare module 'bao' {
     ref(): void;
     unref(): void;
   }
+  export interface BuildOptions {
+    entrypoints: string[];
+    /** Without it the files are only in memory. */
+    outdir?: string;
+    target?: 'browser' | 'bao' | 'node';
+    format?: 'esm' | 'cjs' | 'iife';
+    minify?: boolean | { whitespace?: boolean; identifiers?: boolean };
+    sourcemap?: boolean | 'none' | 'linked' | 'inline' | 'external';
+    external?: string[];
+    /** JavaScript in place of global names. */
+    define?: Record<string, string>;
+    root?: string;
+    /** Whether a failed build is an error; true unless given. */
+    throw?: boolean;
+  }
+  export interface BuildOutput {
+    success: boolean;
+    outputs: (Blob & { readonly path: string; readonly kind: 'entry-point' | 'sourcemap' })[];
+    logs: { level: 'error' | 'warning'; message: string }[];
+  }
   export type RouteRequest = Request & { readonly params: Record<string, string> };
   export type Handler<Data> = (request: RouteRequest, server: Server<Data>) => Response | undefined | Promise<Response | undefined>;
   export type Route<Data> = Response | Blob | false | Handler<Data> | { [method in 'GET' | 'HEAD' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'OPTIONS']?: Handler<Data> | Response | Blob };
@@ -103,6 +123,9 @@ declare const Bao: {
   write(to: string | URL | import('bao').BaoFile, data: import('bao').Content | (string | Blob)[], options?: { mode?: number; createPath?: boolean }): Promise<number>;
   spawn(command: string[], options?: import('bao').SpawnOptions): import('bao').Subprocess;
   spawnSync(command: string[], options?: import('bao').SpawnOptions): { exitCode: number | null; signalCode?: string; success: boolean; stdout: Buffer; stderr: Buffer };
+  /** Puts programs in one file each, as `bao build` does. */
+  build(options: import('bao').BuildOptions): Promise<import('bao').BuildOutput>;
+  gzipSync(data: string | ArrayBuffer | ArrayBufferView, options?: { level?: number }): Uint8Array<ArrayBuffer>;
   sleep(time: number | Date): Promise<void>;
   which(name: string, options?: { PATH?: string; cwd?: string }): string | null;
   escapeHTML(text: unknown): string;
