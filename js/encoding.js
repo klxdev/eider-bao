@@ -196,8 +196,26 @@ class BufferClass extends Uint8Array {
     target.set(part, at);
     return part.length;
   }
-  write(text, at = 0, encoding = 'utf8') { return Buffer.from(fromText(text, encoding)).copy(this, at); }
-  fill(value, start = 0, end = this.length, encoding = 'utf8') {
+  // write(text), (text, encoding), (text, at, encoding) or (text, at, most, encoding)
+  write(text, at, most, encoding) {
+    if (typeof at === 'string') [at, encoding] = [undefined, at];
+    else if (typeof most === 'string') [most, encoding] = [undefined, most];
+    at ??= 0;
+    const left = this.length - at;
+    if (!Number.isInteger(at) || left < 0) throw Object.assign(new RangeError(`The value of "offset" is out of range. It must be >= 0 && <= ${this.length}. Received ${at}`), { code: 'ERR_OUT_OF_RANGE' });
+    const bytes = viewOf(fromText(text, encoding ?? 'utf8'));
+    let n = Math.min(most ?? left, left, bytes.length);
+    if (n < bytes.length) { // only whole characters
+      if (/^utf-?8$/i.test(encoding ?? 'utf8')) while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;
+      else if (/^(utf-?16le|ucs-?2)$/i.test(encoding)) n -= n % 2;
+    }
+    this.set(bytes.subarray(0, n), at);
+    return n;
+  }
+  fill(value, start, end, encoding) {
+    if (typeof start === 'string') [start, encoding] = [undefined, start];
+    else if (typeof end === 'string') [end, encoding] = [undefined, end];
+    start ??= 0; end ??= this.length; encoding ??= 'utf8';
     if (typeof value === 'number') return super.fill(value, start, end);
     const bytes = typeof value === 'string' ? fromText(value, encoding) : value;
     for (let i = start; i < end; i++) this[i] = bytes.length ? bytes[(i - start) % bytes.length] : 0;

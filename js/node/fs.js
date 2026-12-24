@@ -156,7 +156,7 @@ const functions = {
   },
   *realpath(path) { return text(yield [REALPATH, 'realpath', pathOf(path)]); },
   *symlink(target, path) { yield [SYMLINK, 'symlink', pathOf(path), pathOf(target)]; },
-  *chmod(path, mode) { yield [CHMOD, 'chmod', pathOf(path), String(typeof mode === 'string' ? parseInt(mode, 8) : mode)]; },
+  *chmod(path, mode) { yield [CHMOD, 'chmod', pathOf(path), String((typeof mode === 'string' ? parseInt(mode, 8) : mode) & 0o7777)]; },
   *mkdtemp(prefix) { return text(yield [MKDTEMP, 'mkdtemp', pathOf(prefix)]); },
   *readlink(path) { return text(yield [READLINK, 'readlink', pathOf(path)]); },
   *link(from, to) { yield [LINK, 'link', pathOf(from), pathOf(to)]; },

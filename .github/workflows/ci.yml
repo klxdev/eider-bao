@@ -36,6 +36,8 @@ jobs:
         run: tests/test.sh
       - name: Sample programs
         run: tests/samples/run.sh
+      - name: Packages from npm
+        run: tests/npm/run.sh
       - name: Web platform tests
         run: tests/wpt/run.sh
       - name: Pack the engine

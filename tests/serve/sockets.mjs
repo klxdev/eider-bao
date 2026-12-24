@@ -42,6 +42,7 @@ stop.abort();
 await over;
 console.log('the stream was cancelled', await fetch(`${base}/broken`).then((r) => r.bytes()).then(() => 'whole', () => 'cut short'));
 
+const until = async (ready) => { for (let i = 0; i < 1000 && !ready(); i++) await wait(5); };
 const ann = ws('ann');
 await next(ann, 'open');
 await wait(20);
@@ -49,9 +50,10 @@ const bob = ws('bob');
 await next(bob, 'open');
 await wait(20);
 ann.send('hello');
+await until(() => bob.log.includes('ann: hello')); // the two connections have no order between them
 bob.send(new Uint8Array(70000));
 bob.send('x'.repeat(100000));
-await wait(100);
+await until(() => ann.log.length >= 3 && bob.log.length >= 3);
 console.log(ann.log.map((m) => String(m).slice(0, 20)), bob.log);
 const gone = next(ann, 'close');
 ann.send('close');

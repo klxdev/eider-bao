@@ -1,5 +1,5 @@
 // node:util
-const { inspect: show, format } = globalThis.__bao_internal;
+const { inspect: show, format, check } = globalThis.__bao_internal;
 const custom = Symbol.for('nodejs.util.inspect.custom');
 const inspect = (value, options, ...old) => {
   if (typeof options === 'boolean') options = { depth: old[0] }; // showHidden, depth, colors
@@ -114,8 +114,22 @@ const isDeepEqual = (a, b, loose = false, seen = new Map()) => {
   return mine.length === keys(b).length && mine.every((key) => Object.prototype.propertyIsEnumerable.call(b, key) && same(a[key], b[key]));
 };
 
+// Where the callers are, the nearest first.
+const getCallSites = (count = 8, options) => {
+  if (count !== null && typeof count === 'object') { options = count; count = 8; }
+  check.integer(count, 'frameCount', 1, 200);
+  if (options !== undefined) { check.object(options, 'options'); if (options.sourceMap !== undefined) check.boolean(options.sourceMap, 'options.sourceMap'); }
+  const limit = Error.stackTraceLimit;
+  let stack;
+  try { Error.stackTraceLimit = count + 1; stack = new Error().stack; } finally { Error.stackTraceLimit = limit; }
+  return stack.split('\n').slice(1).map((line) => {
+    const [, name = '', file = line, row = 0, column = 0] = /^(?:(.*?)@)?(.*?)(?::(\d+):(\d+))?$/.exec(line) ?? [];
+    return { functionName: / code$/.test(name) ? '' : name, scriptId: '0', scriptName: file, lineNumber: +row, columnNumber: +column, column: +column };
+  });
+};
+
 module.exports = {
-  inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, deprecate, debuglog, debug: debuglog, types, styleText,
+  getCallSites, inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, deprecate, debuglog, debug: debuglog, types, styleText,
   isDeepStrictEqual: (a, b) => isDeepEqual(a, b), stripVTControlCharacters: (text) => String(text).replace(/[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g, ''),
   toUSVString: (text) => String(text).toWellFormed(), aborted: (signal) => new Promise((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true }))),
   TextEncoder, TextDecoder, isArray: Array.isArray,

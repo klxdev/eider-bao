@@ -51,6 +51,32 @@ pub fn resolve(specifier: List[u8], referrer: List[u8], require: bool) -> i32 us
     }
 }
 
+// Whether JavaScript may have a `using` declaration, which the engine does not know yet. Some more
+// files than those that have one are compiled, which changes nothing in them.
+fn may_use(text: List[u8]) -> bool {
+    let word = sys.lit("using ")
+    let mut at: usize = 0
+    while true {
+        let i = match bytes.find(text, word, at) {
+            Some(i) => i
+            None => { return false }
+        }
+        at = i + word.len()
+        if at >= text.len() { return false }
+        let before: u8 = if i == 0 { 10 } else { text[i - 1] }
+        let starts = before <= 32 || before == 59 || before == 123 || before == 40 // ; { (
+        let next = text[at]
+        if starts && (bytes.is_ident(next) || next == 36 || next >= 128) {
+            // In prose, another word follows; in a declaration = or `of`.
+            let mut end = at
+            while end < text.len() && (bytes.is_ident(text[end]) || text[end] == 36 || text[end] >= 128) { end += 1 }
+            while end < text.len() && bytes.is_space(text[end]) { end += 1 }
+            if end < text.len() && (text[end] == 61 || text[end] == 111 || text[end] == 58) { return true }
+        }
+    }
+    false
+}
+
 /// A module's JavaScript: 0 if it is an ES module, 3 if it is CommonJS, 4 if it could be both (it
 /// is what `import` or `require` makes of it). Answers 1 if it cannot
 /// be read, 2 if it is not valid. `mocks` is for a test file, whose mocks come before its imports.
@@ -66,7 +92,7 @@ pub fn load(file: List[u8], mocks: bool) -> i32 uses fs, ffi {
                 Err(e) => { return done(2, place(file, text, e)) }
             }
         }
-        Ok(None) => text
+        Ok(None) => if may_use(text) { typescript.compile(text, typescript.options()).unwrap_or(text) } else { text }
         Err(e) => { return done(1, e) }
     }
     match kind(file, js) {

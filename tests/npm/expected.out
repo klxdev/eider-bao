@@ -1,0 +1,205 @@
+== lodash
+lodash = [
+  [ [ 1, 2 ], [ 3 ] ],
+  { '1': [ 'a' ], '2': [ 'bb', 'cc' ] },
+  { a: { b: 1, c: 2 } },
+  'hi Ada'
+]
+== ramda
+ramda = 10
+== rxjs
+rxjs = [ 10, 20, 30 ]
+== immer
+immer = [ { list: [ 1 ], same: {} }, { list: [ 1, 2 ], same: {} }, true, true ]
+== immutable
+immutable = { a: [ 1, 2 ] }
+== decimal.js
+decimal.js = [ '0.3', '1.414213562373095048800000000000' ]
+== mathjs
+mathjs = [ '5 inch', [ -2, 1, 1.5, -0.5 ] ]
+== uuid
+uuid = [ 'd12b4c09-44bf-57e1-95d4-44c4e060c821', true, true ]
+== nanoid
+nanoid = [ 21, true ]
+== semver
+semver = [ true, [ '1.0.0-rc.1', '1.0.0', '2.0.0' ], '1.3.0' ]
+== date-fns
+date-fns = [ '2026-02-28 Saturday', '1 day' ]
+== dayjs
+dayjs = Saturday, 28 February 2026
+== luxon
+luxon = 1 juillet 2026 à 19:00 UTC+9
+== zod
+zod = [
+  { a: 4 },
+  [ [ [Array], 'invalid_type' ], [ [Array], 'invalid_format' ] ]
+]
+== ajv
+ajv = [ true, false, [ 'must be integer', 'must be >= 2' ] ]
+== joi
+joi = "a" must be greater than or equal to 3. "b" is required
+== valibot
+valibot = [ 'Invalid length: Expected >=3 but received 1' ]
+== effect
+effect = 6
+== js-yaml
+js-yaml = [
+  { a: [ 1, 2 ], b: { c: 'd' }, e: { c: 'd' } },
+  "a:\n  - x\n  - 'y': 1\n"
+]
+== csv-parse
+csv-parse = [ { a: '1', b: 'x, "y"' } ]
+== fast-xml-parser
+fast-xml-parser = { a: { b: [ 2, 3 ], '@_x': '1' } }
+== marked
+marked = <h1>Hi <em>there</em></h1>
+<ul>
+<li>a</li>
+<li>b</li>
+</ul>
+<pre><code class="language-js">x&lt;1
+</code></pre>
+
+== markdown-it
+markdown-it = <p>see <a href="http://x.org">http://x.org</a></p>
+<table>
+<thead>
+<tr>
+<th>a</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>b</td>
+</tr>
+</tbody>
+</table>
+
+== handlebars
+handlebars = 0:1 1:2 <b>&lt;b&gt;
+== ejs
+ejs = <i>a</i><i>&lt;</i>
+== cheerio
+cheerio = [ 'two', '<ul><li class="a">1</li><li class="b">two</li></ul>' ]
+== iconv-lite
+iconv-lite = [ 'こ', <Buffer e9 80> ]
+== acorn
+acorn = ??
+== typescript
+typescript = [
+  "Type 'string' is not assignable to type 'number'.",
+  "Property 'foo' does not exist on type 'number'."
+]
+== esbuild
+esbuild = const f=b=>React.createElement("b",null,b!=null?b:1);
+
+== @babel/core
+@babel/core = const f = function (y) {
+  return y ** 2;
+};
+== prettier
+prettier = [
+  'const a = { b: 1, c: [1, 2] };\nif (a) f();\n',
+  'a {\n  color: red;\n  b: c;\n}\n',
+  'type A = "a" | "b";\n'
+]
+== eslint
+eslint = [ [ 'no-var', 1, 1 ], [ 'eqeqeq', 1, 18 ], [ 'no-debugger', 1, 24 ] ]
+== rollup
+rollup = const used = 1;
+
+console.log(used);
+
+== postcss
+postcss = a { width: 1px; b { c: d } }
+== sass
+sass = a b {
+  color: darken(red, 10%);
+}
+== react
+react = [ '<b class="n">3</b>', '<div><!--$--><i>late</i><!--/$--></div>' ]
+== vue
+vue = <p class="on">4<!--[--><i>1</i><i>2</i><!--]--></p>
+== preact
+preact = <p style="color:red;">a&lt;b</p>
+== svelte
+svelte = true
+== @reduxjs/toolkit
+@reduxjs/toolkit = { n: 4 }
+== mobx
+mobx = [ 2, 4 ]
+== three
+three = [ [ 0, 1, 0 ], 4.5 ]
+== d3
+d3 = [ 40, 'M0,1L2,3', '12,345.68' ]
+== express
+express = [ 201, { id: '4', got: { a: 1 } }, 'Express' ]
+== fastify
+fastify = [ 200, '{"a":1}' ]
+== koa
+koa = [ { path: '/p' }, 'y' ]
+== hono
+hono = [ { y: 'z' }, '*' ]
+== ws
+ws = echo hi
+== socket.io
+socket.io = 5
+== axios
+axios = [ { m: 'POST', b: '{"a":1}' }, 404 ]
+== got
+got = { n: 3 }
+== undici
+undici = [ '/a', [ '/1', '/2', '/3' ] ]
+== graphql
+graphql = { data: [Object: null prototype] { add: 3, x: 6 } }
+== @trpc/server
+@trpc/server = hi Ada
+== nodemailer
+nodemailer = é
+== jsonwebtoken
+jsonwebtoken = [
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhIjoxLCJpYXQiOjF9.uBTZVrJtgR8KSacrfyPCyAQ7k0CxtwtL4t10_vm9ALU',
+  { a: 1, iat: 1 },
+  'invalid signature'
+]
+== jose
+jose = { a: 1 }
+== bcryptjs
+bcryptjs = [ 60, true, false ]
+== @noble/curves
+@noble/curves = [ '058030d4a08971a38d20eb455bad733e', true ]
+== commander
+commander = [ 'x', { port: 80 } ]
+== yargs
+yargs = { _: [ 'go' ], n: 3, color: false, '$0': 'x' }
+== chalk
+chalk = "\u001b[1m\u001b[38;2;255;136;0mx\u001b[39m\u001b[22m"
+== execa
+execa = [ 'out', 'err', 3 ]
+== fast-glob
+fast-glob = [ [ 'a.ts' ], [ '.c.ts', 'a.ts', 'b.js' ] ]
+== chokidar
+chokidar = new.txt
+== fs-extra
+fs-extra = [ { x: 1 }, false ]
+== jszip
+jszip = [ true, 300 ]
+== tar
+tar = in a tar
+== pino
+pino = [ '{"level":30,"c":1,"pw":"[Redacted]","err":"e","msg":"hi 3"}\n' ]
+== winston
+winston = [ 'warn: careful {"a":1}\n' ]
+== dotenv
+dotenv = { A: '1', B: 'x\ny' }
+== debug
+debug = undefined
+== drizzle-orm
+drizzle-orm = {
+  sql: 'select "id", "name" from "t" where ("t"."name" = $1 and "t"."id" > $2)',
+  params: [ 'x', 2 ]
+}
+== kysely
+kysely = select "a"."id" from "a" inner join "b" on "a"."id" = "b"."a" where "b"."n" > $1
+== sql.js
+sql.js = [ { columns: [ 'n', 'b' ], values: [ [Array] ] } ]

@@ -1,7 +1,7 @@
 // node:net, over the connections of js/sockets.js.
 const EventEmitter = require('events');
 const { Duplex } = require('stream');
-const { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, codeOf, nextId, splitAddress, http: host } = globalThis.__bao_internal;
+const { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, codeOf, nextId, splitAddress, http: host, check } = globalThis.__bao_internal;
 
 const isIPv4 = (text) => /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?!$)|$)){4}$/.test(String(text));
 const isIPv6 = (text) => {
@@ -244,8 +244,18 @@ const connect = (...args) => {
   if (options.timeout) socket.setTimeout(options.timeout);
   return socket.connect(options, callback);
 };
+let selects = true, attempt = 500;
+const familySettings = {
+  getDefaultAutoSelectFamily: () => selects,
+  setDefaultAutoSelectFamily(on) { if (typeof on !== 'boolean') throw check.invalidType('value', 'boolean', on); selects = on; },
+  getDefaultAutoSelectFamilyAttemptTimeout: () => attempt,
+  setDefaultAutoSelectFamilyAttemptTimeout(ms) {
+    check.int32(ms, 'value', 1);
+    attempt = Math.max(ms, 10);
+  },
+};
 module.exports = {
   Socket, Stream: Socket, Server, createServer: (options, listener) => new Server(options, listener), connect, createConnection: connect,
-  isIP, isIPv4, isIPv6, getDefaultAutoSelectFamily: () => true, setDefaultAutoSelectFamily() {},
+  isIP, isIPv4, isIPv6, ...familySettings,
 };
 Object.assign(globalThis.__bao_internal, { netBind: bind, netNormalize: normalize });

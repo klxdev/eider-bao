@@ -1,5 +1,5 @@
 // console, with values written the way Node writes them.
-const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+const IDENTIFIER = /^[A-Za-z_]\w*$/;
 const quoteText = (text) => {
   const mark = !text.includes("'") ? "'" : !text.includes('"') ? '"' : !text.includes('`') && !text.includes('${') ? '`' : "'";
   const escapes = { '\n': '\\n', '\t': '\\t', '\r': '\\r', '\b': '\\b', '\f': '\\f', '\v': '\\v', '\\': '\\\\', [mark]: `\\${mark}` };
@@ -55,7 +55,7 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
       return inspectError(v, inner);
     } else if (v instanceof RegExp) prefix = String(v);
     else if (v instanceof Date) prefix = Number.isNaN(+v) ? 'Invalid Date' : v.toISOString();
-    else if (v instanceof Number || v instanceof String || v instanceof Boolean) {
+    else if (v instanceof Number || v instanceof String || v instanceof Boolean || v instanceof BigInt || v instanceof Symbol) {
       prefix = `[${name}: ${show(v.valueOf(), level)}]`;
       if (v instanceof String) skip = (key) => /^\d+$/.test(key);
     } else if (v instanceof URL) prefix = `URL { href: ${quote(v.href)} }`;
@@ -221,3 +221,4 @@ const consoleObject = Object.assign(Object.create({}), {
 Object.defineProperty(consoleObject, Symbol.toStringTag, { value: 'console', configurable: true });
 expose({ console: consoleObject });
 Object.assign(internal, { inspect, format });
+internal.inspect = inspect;

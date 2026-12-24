@@ -18,7 +18,7 @@ mkdir -p "$out/obj"
 # what programs import as node:...
 {
   echo 'static const char kPrelude[] = R"BAOJS((() => { "use strict";'
-  for part in base decorators url events encodings encoding crypto pattern streams http sockets console process files workers serve modules; do cat "$root/js/$part.js"; done
+  for part in base check decorators url events encodings encoding crypto pattern streams http sockets console process files workers serve modules; do cat "$root/js/$part.js"; done
   echo '})())BAOJS";'
   echo '[[maybe_unused]] static const struct { const char* name; const char* source; } kModules[] = {'
   (cd "$root/js/node" && find . -name '*.js' | sort | while read -r file; do

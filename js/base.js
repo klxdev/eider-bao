@@ -57,14 +57,14 @@ expose({ __bao_internal: internal });
 for (const name of ['dispose', 'asyncDispose']) {
   if (!Symbol[name]) Object.defineProperty(Symbol, name, { value: Symbol(`Symbol.${name}`) });
 }
-globalThis.SuppressedError ??= class SuppressedError extends Error {
+if (!globalThis.SuppressedError) Object.defineProperty(globalThis, 'SuppressedError', { writable: true, configurable: true, value: class SuppressedError extends Error {
   constructor(error, suppressed, message) {
     super(message);
     Object.defineProperties(this, Object.fromEntries(Object.entries({ error, suppressed })
       .map(([key, value]) => [key, { value, writable: true, configurable: true }])));
   }
   static { Object.defineProperty(this.prototype, 'name', { value: 'SuppressedError', writable: true, configurable: true }); }
-};
+} });
 class Resources {
   #stack = []; #failed = false; #error;
   add(value, wait) {

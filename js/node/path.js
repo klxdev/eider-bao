@@ -62,4 +62,5 @@ const format = ({ dir, root = '', base, name = '', ext = '' }) => {
 const toNamespacedPath = (path) => path;
 const posix = { sep, delimiter, isAbsolute, normalize, join, resolve, dirname, basename, extname, relative, parse, format, toNamespacedPath };
 posix.posix = posix;
+Object.defineProperty(posix, 'win32', { get: () => require('path/win32'), enumerable: true, configurable: true });
 module.exports = posix;
