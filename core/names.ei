@@ -1,0 +1,398 @@
+// Which variable each name in a syntax tree stands for. Afterwards `a` of every IDENT is the
+// number of a symbol.
+import std.bytes
+import bao_core.syntax
+
+pub type Symbol = {
+    name: List[u8],
+    scope: i32, // -1 for a name that the file does not declare
+    count: i32, // how often it stands somewhere, its declarations too
+    fixed: bool, // cannot get another name
+    written: bool, // assigned to after its declaration
+    how: u8,
+}
+
+// How a symbol was declared
+pub const FREE: u8 = 0
+pub const BY_VAR: u8 = 1
+pub const BY_LET: u8 = 2
+pub const BY_CONST: u8 = 3
+pub const BY_FUNCTION: u8 = 4
+pub const BY_CLASS: u8 = 5
+pub const BY_PARAMETER: u8 = 6
+pub const BY_CATCH: u8 = 7
+pub const BY_IMPORT: u8 = 8
+
+pub type Scope = { parent: i32, function: bool, strict: bool, open: bool, names: Map[List[u8], i32], symbols: List[i32] }
+
+pub type Names = {
+    symbols: List[Symbol],
+    scopes: List[Scope],
+    free: Map[List[u8], i32],
+    evals: bool, // calls `eval` directly, or has `with`: no name in reach can change
+}
+
+type Ref = { node: i32, scope: i32, writes: bool }
+
+type Binder = { t: syntax.Tree, n: Names, refs: List[Ref], scope: i32 }
+
+/// Scope 0 is the file's own. `outside` are names that the file finds there without declaring
+/// them: `exports`, `require` and `module` of a CommonJS module.
+pub fn bind(tree: syntax.Tree, outside: List[List[u8]]) -> (syntax.Tree, Names) {
+    let mut b = Binder(tree, Names(List.new(), List.new(), Map.new(), false), List.new(), -1)
+    b.open(true, b.t.esm)
+    for o in outside { let s = b.declare_name(0, o, BY_PARAMETER) }
+    let root = b.t.nodes[b.t.root as usize].a
+    b.strictness(root)
+    b.all(root)
+    b.resolve()
+    (b.t, b.n)
+}
+
+/// The name that the text of an identifier means: `\u0061` is `a`.
+pub fn plain(text: List[u8]) -> List[u8] {
+    if bytes.find_byte(text, 92, 0).is_none() { return text }
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < text.len() {
+        if text[i] != 92 {
+            out.push(text[i])
+            i += 1
+            continue
+        }
+        i += 2
+        let braces = i < text.len() && text[i] == 123
+        if braces { i += 1 }
+        let mut c: u32 = 0
+        let mut k = 0
+        while i < text.len() && text[i] != 125 && (braces || k < 4) {
+            let h = text[i]
+            let d = if h >= 97 { h - 87 } else if h >= 65 { h - 55 } else { h - 48 }
+            c = c * 16 + (d as u32)
+            i += 1
+            k += 1
+        }
+        if braces { i += 1 }
+        if c < 128 {
+            out.push(c as u8)
+        } else if c < 2048 {
+            out.push((192 + c / 64) as u8)
+            out.push((128 + c % 64) as u8)
+        } else if c < 65536 {
+            out.push((224 + c / 4096) as u8)
+            out.push((128 + c / 64 % 64) as u8)
+            out.push((128 + c % 64) as u8)
+        } else {
+            out.push((240 + c / 262144) as u8)
+            out.push((128 + c / 4096 % 64) as u8)
+            out.push((128 + c / 64 % 64) as u8)
+            out.push((128 + c % 64) as u8)
+        }
+    }
+    out
+}
+
+fn is(a: List[u8], s: str) -> bool { bytes.eq(a, s.bytes()) }
+
+impl Binder {
+    fn node(self, i: i32) -> syntax.Node { self.t.nodes[i as usize] }
+
+    fn open(inout self, function: bool, strict: bool) -> i32 {
+        let outer = self.scope
+        self.n.scopes.push(Scope(outer, function, strict, false, Map.new(), List.new()))
+        self.scope = self.n.scopes.len() as i32 - 1
+        outer
+    }
+
+    fn strict(self) -> bool { self.n.scopes[self.scope as usize].strict }
+
+    // "use strict" at the start of a function or file
+    fn strictness(inout self, list: i32) {
+        for i in 0..self.t.count(list) {
+            let k = self.t.kid(list, i)
+            if self.node(k).k != syntax.DIRECTIVE { return }
+            let text = self.t.text(k)
+            if text.len() == 12 && is(bytes.slice(text, 1, 11), "use strict") { self.n.scopes[self.scope as usize].strict = true }
+        }
+    }
+
+    fn symbol(inout self, name: List[u8], scope: i32, how: u8) -> i32 {
+        self.n.symbols.push(Symbol(name, scope, 0, false, false, how))
+        self.n.symbols.len() as i32 - 1
+    }
+
+    fn declare_name(inout self, scope: i32, name: List[u8], how: u8) -> i32 {
+        if let Some(s) = self.n.scopes[scope as usize].names.get(name) {
+            // A function wins over a `var` or parameter of the same name.
+            if how == BY_FUNCTION || self.n.symbols[s as usize].how == FREE { self.n.symbols[s as usize].how = how }
+            self.n.symbols[s as usize].written = true
+            return s
+        }
+        let s = self.symbol(name, scope, how)
+        self.n.scopes[scope as usize].names.insert(name, s)
+        self.n.scopes[scope as usize].symbols.push(s)
+        s
+    }
+
+    fn declare(inout self, node: i32, how: u8) {
+        let name = plain(self.t.text(node))
+        let mut scope = self.scope
+        if how == BY_VAR {
+            // Up to the function. A `catch (e)` on the way has a variable of its own by that name;
+            // the text of both stays the same.
+            while !self.n.scopes[scope as usize].function {
+                if let Some(s) = self.n.scopes[scope as usize].names.get(name) { self.n.symbols[s as usize].fixed = true }
+                scope = self.n.scopes[scope as usize].parent
+            }
+        }
+        let s = self.declare_name(scope, name, how)
+        if how == BY_VAR && scope != self.scope {
+            // What the name in the declaration itself means is found like any other's.
+            let mut at = self.scope
+            while at != scope {
+                if self.n.scopes[at as usize].names.get(name).is_some() { self.n.symbols[s as usize].fixed = true }
+                at = self.n.scopes[at as usize].parent
+            }
+        }
+        self.n.symbols[s as usize].count += 1
+        self.t.nodes[node as usize].a = s
+    }
+
+    fn refer(inout self, node: i32, writes: bool) { self.refs.push(Ref(node, self.scope, writes)) }
+
+    fn resolve(inout self) {
+        for r in self.refs {
+            let name = plain(self.t.text(r.node))
+            let mut at = r.scope
+            let mut found = -1
+            while at >= 0 {
+                if let Some(s) = self.n.scopes[at as usize].names.get(name) {
+                    found = s
+                    break
+                }
+                at = self.n.scopes[at as usize].parent
+            }
+            if found < 0 {
+                found = match self.n.free.get(name) {
+                    Some(s) => s
+                    None => {
+                        let s = self.symbol(name, -1, FREE)
+                        self.n.symbols[s as usize].fixed = true
+                        self.n.free.insert(name, s)
+                        s
+                    }
+                }
+            }
+            self.n.symbols[found as usize].count += 1
+            if r.writes { self.n.symbols[found as usize].written = true }
+            self.t.nodes[r.node as usize].a = found
+        }
+        for i in 0..self.n.scopes.len() {
+            if !self.n.scopes[i].open { continue }
+            let mut at = i as i32
+            while at >= 0 {
+                for s in self.n.scopes[at as usize].symbols { self.n.symbols[s as usize].fixed = true }
+                at = self.n.scopes[at as usize].parent
+            }
+        }
+    }
+
+    // ---- The walk
+
+    fn all(inout self, list: i32) {
+        for i in 0..self.t.count(list) { self.visit(self.t.kid(list, i)) }
+    }
+
+    // A pattern. `how` is FREE if it assigns to what exists.
+    fn pattern(inout self, i: i32, how: u8) {
+        if i < 0 { return }
+        let n = self.node(i)
+        match n.k {
+            syntax.IDENT => { if how == FREE { self.refer(i, true) } else { self.declare(i, how) } }
+            syntax.ARRAY => { for k in 0..self.t.count(n.a) { self.pattern(self.t.kid(n.a, k), how) } }
+            syntax.OBJECT => {
+                for k in 0..self.t.count(n.a) {
+                    let p = self.t.kid(n.a, k)
+                    let q = self.node(p)
+                    if q.k == syntax.SPREAD {
+                        self.pattern(q.a, how)
+                    } else {
+                        if (q.f & syntax.COMPUTED) != 0 { self.visit(q.a) }
+                        self.pattern(q.b, how)
+                    }
+                }
+            }
+            syntax.SPREAD => { self.pattern(n.a, how) }
+            syntax.ASSIGN => {
+                self.pattern(n.a, how)
+                self.visit(n.b)
+            }
+            syntax.HOLE => {}
+            _ => { self.visit(i) }
+        }
+    }
+
+    fn function(inout self, i: i32, statement: bool) {
+        let n = self.node(i)
+        let outer = self.scope
+        if n.k == syntax.FUNCTION && n.a >= 0 {
+            if statement {
+                // In a block of old code the name reaches the whole function.
+                while !self.strict() && !self.n.scopes[self.scope as usize].function { self.scope = self.n.scopes[self.scope as usize].parent }
+                self.declare(n.a, BY_FUNCTION)
+                self.scope = outer
+            } else {
+                let o = self.open(false, self.strict())
+                self.declare(n.a, BY_FUNCTION)
+            }
+        }
+        let o = self.open(true, self.strict())
+        self.t.nodes[i as usize].d = self.scope
+        let braces = n.k == syntax.FUNCTION || (n.f & syntax.BRACES) != 0
+        if braces { self.strictness(self.node(n.c).a) }
+        for k in 0..self.t.count(n.b) { self.pattern(self.t.kid(n.b, k), BY_PARAMETER) }
+        if braces { self.all(self.node(n.c).a) } else { self.visit(n.c) }
+        self.scope = outer
+    }
+
+    fn class(inout self, i: i32, statement: bool) {
+        let n = self.node(i)
+        let outer = self.scope
+        if n.a >= 0 {
+            if !statement { let o = self.open(false, true) }
+            self.declare(n.a, BY_CLASS)
+        }
+        self.visit(n.b)
+        self.all(n.c)
+        self.scope = outer
+    }
+
+    fn visit(inout self, i: i32) {
+        if i < 0 { return }
+        let n = self.node(i)
+        match n.k {
+            syntax.IDENT => { self.refer(i, false) }
+            syntax.FUNCTION | syntax.ARROW => { self.function(i, false) }
+            syntax.FUNCTION_STATEMENT => { self.function(n.a, true) }
+            syntax.CLASS => { self.class(i, false) }
+            syntax.CLASS_STATEMENT => { self.class(n.a, true) }
+            syntax.TEMPLATE | syntax.ARRAY | syntax.OBJECT | syntax.SEQUENCE | syntax.IMPORT_CALL => { self.all(n.a) }
+            syntax.PROPERTY | syntax.METHOD_OF | syntax.FIELD => {
+                if (n.f & syntax.COMPUTED) != 0 { self.visit(n.a) }
+                if n.k == syntax.FIELD && n.b >= 0 {
+                    // A function of its own: `arguments` and `var` do not reach out.
+                    let outer = self.open(true, true)
+                    self.visit(n.b)
+                    self.scope = outer
+                } else { self.visit(n.b) }
+            }
+            syntax.STATIC_BLOCK => {
+                let outer = self.open(true, true)
+                self.all(self.node(n.a).a)
+                self.scope = outer
+            }
+            syntax.CALL => {
+                if self.node(n.a).k == syntax.IDENT && is(self.t.text(n.a), "eval") {
+                    self.n.scopes[self.scope as usize].open = true
+                    self.n.evals = true
+                }
+                self.visit(n.a)
+                self.all(n.b)
+            }
+            syntax.NEW => {
+                self.visit(n.a)
+                self.all(n.b)
+            }
+            syntax.MEMBER | syntax.SPREAD | syntax.UNARY | syntax.YIELD | syntax.AWAIT | syntax.EXPRESSION | syntax.RETURN | syntax.THROW => { self.visit(n.a) }
+            syntax.UPDATE => { self.pattern(n.a, FREE) }
+            syntax.INDEX | syntax.TAGGED | syntax.BINARY | syntax.WHILE | syntax.DO => {
+                self.visit(n.a)
+                self.visit(n.b)
+            }
+            syntax.ASSIGN => {
+                self.pattern(n.a, FREE)
+                self.visit(n.b)
+            }
+            syntax.CONDITIONAL | syntax.IF => {
+                self.visit(n.a)
+                self.visit(n.b)
+                self.visit(n.c)
+            }
+            syntax.BLOCK => {
+                let outer = self.open(false, self.strict())
+                self.t.nodes[i as usize].d = self.scope
+                self.all(n.a)
+                self.scope = outer
+            }
+            syntax.DECLARE => {
+                let how = if n.f == syntax.VAR { BY_VAR } else if n.f == syntax.LET { BY_LET } else { BY_CONST }
+                for k in 0..self.t.count(n.a) {
+                    let d = self.node(self.t.kid(n.a, k))
+                    self.pattern(d.a, how)
+                    self.visit(d.b)
+                }
+            }
+            syntax.FOR => {
+                let outer = self.open(false, self.strict())
+                self.visit(n.a)
+                self.visit(n.b)
+                self.visit(n.c)
+                self.visit(n.d)
+                self.scope = outer
+            }
+            syntax.FOR_IN | syntax.FOR_OF => {
+                let outer = self.open(false, self.strict())
+                if self.node(n.a).k == syntax.DECLARE { self.visit(n.a) } else { self.pattern(n.a, FREE) }
+                self.visit(n.b)
+                self.visit(n.c)
+                self.scope = outer
+            }
+            syntax.LABEL => { self.visit(n.b) }
+            syntax.SWITCH => {
+                self.visit(n.a)
+                let outer = self.open(false, self.strict())
+                for k in 0..self.t.count(n.b) {
+                    let c = self.node(self.t.kid(n.b, k))
+                    self.visit(c.a)
+                    self.all(c.b)
+                }
+                self.scope = outer
+            }
+            syntax.TRY => {
+                self.visit(n.a)
+                if n.c >= 0 {
+                    let outer = self.open(false, self.strict())
+                    self.pattern(n.b, BY_CATCH)
+                    self.all(self.node(n.c).a)
+                    self.scope = outer
+                }
+                self.visit(n.d)
+            }
+            syntax.WITH => {
+                self.visit(n.a)
+                let outer = self.open(false, self.strict())
+                self.n.scopes[self.scope as usize].open = true
+                self.n.evals = true
+                self.visit(n.b)
+                self.scope = outer
+            }
+            syntax.IMPORT => {
+                for k in 0..self.t.count(n.a) { self.declare(self.node(self.t.kid(n.a, k)).b, BY_IMPORT) }
+            }
+            syntax.EXPORT => {
+                if n.b < 0 {
+                    for k in 0..self.t.count(n.a) {
+                        // The name was read as a word, and stands for a variable.
+                        let s = self.node(self.t.kid(n.a, k))
+                        self.t.nodes.push(syntax.Node(syntax.IDENT, 0, self.node(s.b).s, self.node(s.b).e, -1, -1, -1, -1))
+                        let id = self.t.nodes.len() as i32 - 1
+                        self.t.nodes[self.t.kid(n.a, k) as usize].b = id
+                        self.refer(id, false)
+                    }
+                }
+            }
+            syntax.EXPORT_DEFAULT | syntax.EXPORT_DECLARATION => { self.visit(n.a) }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,1564 @@
+// JavaScript to a tree, for `bao build`. The text is what core/typescript.ei makes of a file, so
+// there are no types and no JSX here. Programs that only run use no tree.
+//
+// The nodes are in one list and refer to each other by number; -1 is none. A list of nodes is a
+// place in `kids`: how many, then their numbers. What `a` to `d` hold is said at each kind.
+import std.bytes
+
+pub type Node = { k: u8, f: i32, s: i32, e: i32, a: i32, b: i32, c: i32, d: i32 }
+
+pub type Tree = { src: List[u8], nodes: List[Node], kids: List[i32], root: i32, esm: bool }
+
+pub type Fail = { at: usize, msg: str }
+
+// ---- Kinds of node
+pub const IDENT: u8 = 1 // a: number of the name, set by core/names.ei
+pub const WORD: u8 = 2 // a name that is no variable
+pub const NUM: u8 = 3
+pub const STR: u8 = 4
+pub const LITERAL: u8 = 5 // null, true, false
+pub const REGEX: u8 = 6
+pub const THIS: u8 = 7
+pub const SUPER: u8 = 8
+pub const TEMPLATE: u8 = 9 // a: list of pieces and expressions by turns
+pub const PIECE: u8 = 10
+pub const ARRAY: u8 = 11 // a: list
+pub const HOLE: u8 = 12
+pub const OBJECT: u8 = 13 // a: list
+pub const PROPERTY: u8 = 14 // a: name, b: value
+pub const SPREAD: u8 = 15 // a
+pub const FUNCTION: u8 = 16 // a: name, b: list of parameters, c: body, d: scope
+pub const ARROW: u8 = 17 // b: list of parameters, c: body, d: scope
+pub const CLASS: u8 = 18 // a: name, b: what it extends, c: list of members, d: scope
+pub const METHOD_OF: u8 = 19 // a: name, b: function
+pub const FIELD: u8 = 20 // a: name, b: value
+pub const STATIC_BLOCK: u8 = 21 // a: block
+pub const PRIVATE_NAME: u8 = 22
+pub const UNARY: u8 = 23 // a, and c and d: place and length of the operator
+pub const UPDATE: u8 = 24 // the same
+pub const BINARY: u8 = 25 // a, b, c and d as above, f: precedence
+pub const ASSIGN: u8 = 26 // a, b, c and d as above
+pub const CONDITIONAL: u8 = 27 // a, b, c
+pub const SEQUENCE: u8 = 28 // a: list
+pub const CALL: u8 = 29 // a, b: list
+pub const NEW: u8 = 30 // a, b: list
+pub const MEMBER: u8 = 31 // a, b: WORD or PRIVATE_NAME
+pub const INDEX: u8 = 32 // a, b
+pub const TAGGED: u8 = 33 // a, b: template
+pub const YIELD: u8 = 34 // a
+pub const AWAIT: u8 = 35 // a
+pub const IMPORT_CALL: u8 = 36 // a: list
+pub const IMPORT_META: u8 = 37
+pub const NEW_TARGET: u8 = 38
+pub const BLOCK: u8 = 39 // a: list, d: scope
+pub const EMPTY: u8 = 40
+pub const EXPRESSION: u8 = 41 // a
+pub const DIRECTIVE: u8 = 42
+pub const DECLARE: u8 = 43 // f: VAR, LET or CONST, a: list
+pub const DECLARATOR: u8 = 44 // a: pattern, b: value
+pub const FUNCTION_STATEMENT: u8 = 45 // a
+pub const CLASS_STATEMENT: u8 = 46 // a
+pub const RETURN: u8 = 47 // a
+pub const THROW: u8 = 48 // a
+pub const IF: u8 = 49 // a, b, c
+pub const FOR: u8 = 50 // a, b, c, d: body
+pub const FOR_IN: u8 = 51 // a, b, c: body
+pub const FOR_OF: u8 = 52 // the same; f: ASYNC for `for await`
+pub const WHILE: u8 = 53 // a, b
+pub const DO: u8 = 54 // a: condition, b
+pub const BREAK: u8 = 55 // a: label
+pub const CONTINUE: u8 = 56 // a: label
+pub const LABEL: u8 = 57 // a, b
+pub const SWITCH: u8 = 58 // a, b: list
+pub const CASE: u8 = 59 // a: -1 for default, b: list
+pub const TRY: u8 = 60 // a, b: pattern, c, d: finally
+pub const DEBUGGER: u8 = 61
+pub const WITH: u8 = 62 // a, b
+pub const IMPORT: u8 = 63 // a: list of specifiers, b: module, c: attributes
+pub const SPECIFIER: u8 = 64 // a: name in the module, b: name here
+pub const EXPORT: u8 = 65 // a: list, b: module or -1, c: attributes
+pub const EXPORT_ALL: u8 = 66 // a: name or -1, b: module, c
+pub const EXPORT_DEFAULT: u8 = 67 // a: statement or expression
+pub const EXPORT_DECLARATION: u8 = 68 // a
+
+// Flags of functions, classes' members and others
+pub const ASYNC: i32 = 1
+pub const GENERATOR: i32 = 2
+pub const STATIC: i32 = 4
+pub const COMPUTED: i32 = 8
+pub const GET: i32 = 16
+pub const SET: i32 = 32
+pub const METHOD: i32 = 64
+pub const SHORTHAND: i32 = 128
+pub const OPTIONAL: i32 = 256 // `?.` stands here
+pub const BRACES: i32 = 512 // an arrow function's body is a block
+pub const PAREN: i32 = 1024 // was in parentheses, which matters after `?.` and for `(a, b) => c`
+pub const PREFIX: i32 = 2048
+pub const DEFAULT: i32 = 1 // of a specifier: `import a from`
+pub const VAR: i32 = 1
+pub const LET: i32 = 2
+pub const CONST: i32 = 3
+
+// ---- Tokens
+const END: u8 = 0
+const NAME: u8 = 1
+const PUNCT: u8 = 2
+const NUMBER: u8 = 3
+const STRING: u8 = 4
+const TICK: u8 = 5 // the first backtick of a template
+const PRIVATE: u8 = 6
+// A name of up to eight letters or an operator, as the number that its bytes make
+const P_AMP: i64 = 0x26 // &
+const P_AMP_SET: i64 = 0x263d // &=
+const P_AND: i64 = 0x2626 // &&
+const P_AND_SET: i64 = 0x26263d // &&=
+const P_AT_LEAST: i64 = 0x3e3d // >=
+const P_AT_MOST: i64 = 0x3c3d // <=
+const P_BANG: i64 = 0x21 // !
+const P_BAR: i64 = 0x7c // |
+const P_BAR_SET: i64 = 0x7c3d // |=
+const P_BEGIN: i64 = 0x7b // {
+const P_CARET: i64 = 0x5e // ^
+const P_CARET_SET: i64 = 0x5e3d // ^=
+const P_COLON: i64 = 0x3a // :
+const P_COMMA: i64 = 0x2c // ,
+const P_DEC: i64 = 0x2d2d // --
+const P_DIFFERS: i64 = 0x213d // !=
+const P_DIFFERS3: i64 = 0x213d3d // !==
+const P_DOT: i64 = 0x2e // .
+const P_DOTS: i64 = 0x2e2e2e // ...
+const P_ELSE_NULL: i64 = 0x3f3f // ??
+const P_ELSE_NULL_SET: i64 = 0x3f3f3d // ??=
+const P_EQ: i64 = 0x3d // =
+const P_FAT: i64 = 0x3d3e // =>
+const P_FINISH: i64 = 0x7d // }
+const P_INC: i64 = 0x2b2b // ++
+const P_LEFT: i64 = 0x28 // (
+const P_LESS: i64 = 0x3c // <
+const P_MINUS: i64 = 0x2d // -
+const P_MINUS_SET: i64 = 0x2d3d // -=
+const P_MORE: i64 = 0x3e // >
+const P_OPEN: i64 = 0x5b // [
+const P_OR: i64 = 0x7c7c // ||
+const P_OR_SET: i64 = 0x7c7c3d // ||=
+const P_PERCENT: i64 = 0x25 // %
+const P_PERCENT_SET: i64 = 0x253d // %=
+const P_PLUS: i64 = 0x2b // +
+const P_PLUS_SET: i64 = 0x2b3d // +=
+const P_POWER: i64 = 0x2a2a // **
+const P_POWER_SET: i64 = 0x2a2a3d // **=
+const P_QUESTION: i64 = 0x3f // ?
+const P_QUESTION_DOT: i64 = 0x3f2e // ?.
+const P_RIGHT: i64 = 0x29 // )
+const P_SAME: i64 = 0x3d3d // ==
+const P_SAME3: i64 = 0x3d3d3d // ===
+const P_SEMI: i64 = 0x3b // ;
+const P_SHL: i64 = 0x3c3c // <<
+const P_SHL_SET: i64 = 0x3c3c3d // <<=
+const P_SHR: i64 = 0x3e3e // >>
+const P_SHR3: i64 = 0x3e3e3e // >>>
+const P_SHR3_SET: i64 = 0x3e3e3e3d // >>>=
+const P_SHR_SET: i64 = 0x3e3e3d // >>=
+const P_SHUT: i64 = 0x5d // ]
+const P_SLASH: i64 = 0x2f // /
+const P_SLASH_SET: i64 = 0x2f3d // /=
+const P_STAR: i64 = 0x2a // *
+const P_STAR_SET: i64 = 0x2a3d // *=
+const P_TILDE: i64 = 0x7e // ~
+const W_AS: i64 = 0x6173 // as
+const W_ASSERT: i64 = 0x617373657274 // assert
+const W_ASYNC: i64 = 0x6173796e63 // async
+const W_AWAIT: i64 = 0x6177616974 // await
+const W_BREAK: i64 = 0x627265616b // break
+const W_CASE: i64 = 0x63617365 // case
+const W_CATCH: i64 = 0x6361746368 // catch
+const W_CLASS: i64 = 0x636c617373 // class
+const W_CONST: i64 = 0x636f6e7374 // const
+const W_CONTINUE: i64 = 0x636f6e74696e7565 // continue
+const W_DEBUGGER: i64 = 0x6465627567676572 // debugger
+const W_DEFAULT: i64 = 0x64656661756c74 // default
+const W_DELETE: i64 = 0x64656c657465 // delete
+const W_DO: i64 = 0x646f // do
+const W_ELSE: i64 = 0x656c7365 // else
+const W_EXPORT: i64 = 0x6578706f7274 // export
+const W_EXTENDS: i64 = 0x657874656e6473 // extends
+const W_FALSE: i64 = 0x66616c7365 // false
+const W_FINALLY: i64 = 0x66696e616c6c79 // finally
+const W_FOR: i64 = 0x666f72 // for
+const W_FROM: i64 = 0x66726f6d // from
+const W_FUNCTION: i64 = 0x66756e6374696f6e // function
+const W_GET: i64 = 0x676574 // get
+const W_IF: i64 = 0x6966 // if
+const W_IMPORT: i64 = 0x696d706f7274 // import
+const W_IN: i64 = 0x696e // in
+const W_INSTANCEOF: i64 = 0x1 // instanceof
+const W_LET: i64 = 0x6c6574 // let
+const W_NEW: i64 = 0x6e6577 // new
+const W_NULL: i64 = 0x6e756c6c // null
+const W_OF: i64 = 0x6f66 // of
+const W_RETURN: i64 = 0x72657475726e // return
+const W_SET: i64 = 0x736574 // set
+const W_STATIC: i64 = 0x737461746963 // static
+const W_SUPER: i64 = 0x7375706572 // super
+const W_SWITCH: i64 = 0x737769746368 // switch
+const W_THIS: i64 = 0x74686973 // this
+const W_THROW: i64 = 0x7468726f77 // throw
+const W_TRUE: i64 = 0x74727565 // true
+const W_TRY: i64 = 0x747279 // try
+const W_TYPEOF: i64 = 0x747970656f66 // typeof
+const W_VAR: i64 = 0x766172 // var
+const W_VOID: i64 = 0x766f6964 // void
+const W_WHILE: i64 = 0x7768696c65 // while
+const W_WITH: i64 = 0x77697468 // with
+const W_YIELD: i64 = 0x7969656c64 // yield
+
+type Parser = {
+    src: List[u8],
+    n: usize,
+    nodes: List[Node],
+    kids: List[i32],
+    // The current token: its kind, its number, its start and end, the end of the one before, and
+    // whether a line ended between them
+    t: u8,
+    v: i64,
+    s: usize,
+    e: usize,
+    pe: usize,
+    nl: bool,
+    no_in: bool,
+    awaits: bool, // `await` is an operator here
+    yields: bool,
+    esm: bool,
+}
+
+/// `esm` says that the file is an ES module, where `await` works outside functions.
+pub fn parse(src: List[u8], esm: bool) -> Result[Tree, Fail] {
+    let mut p = Parser(src, src.len(), List.new(), List.new(), END, 0, 0, 0, 0, false, false, esm, false, esm)
+    if p.n > 1 && src[0] == 35 && src[1] == 33 {
+        while p.e < p.n && src[p.e] != 10 { p.e += 1 }
+    }
+    p.next()?
+    let mut body: List[i32] = List.new()
+    p.directives(inout body)?
+    while p.t != END { body.push(p.statement()?) }
+    let list = p.list(body)
+    let root = p.add(BLOCK, 0, 0, list, -1, -1, -1)
+    Ok(Tree(p.src, p.nodes, p.kids, root, p.esm))
+}
+
+pub fn is_name_start(c: u8) -> bool { (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || c == 36 || c == 92 || c >= 128 }
+pub fn is_name_byte(c: u8) -> bool { is_name_start(c) || (c >= 48 && c <= 57) }
+
+impl Tree {
+    fn count(self, list: i32) -> i32 { if list < 0 { 0 } else { self.kids[list as usize] } }
+    fn kid(self, list: i32, i: i32) -> i32 { self.kids[(list + 1 + i) as usize] }
+    fn text(self, n: i32) -> List[u8] {
+        let node = self.nodes[n as usize]
+        bytes.slice(self.src, node.s as usize, node.e as usize)
+    }
+}
+
+impl Parser {
+    fn fail[T](self, msg: str) -> Result[T, Fail] { Err(Fail(self.s, msg)) }
+
+    fn unexpected[T](self) -> Result[T, Fail] {
+        if self.t == END { return self.fail("The file ends too early") }
+        self.fail("Unexpected token")
+    }
+
+    fn at(self, i: usize) -> u8 { if i < self.n { self.src[i] } else { 0 } }
+
+    // ---- The tree
+
+    // A node from `s` to the end of the token before.
+    fn add(inout self, k: u8, f: i32, s: usize, a: i32, b: i32, c: i32, d: i32) -> i32 {
+        self.nodes.push(Node(k, f, s as i32, self.pe as i32, a, b, c, d))
+        self.nodes.len() as i32 - 1
+    }
+
+    fn list(inout self, items: List[i32]) -> i32 {
+        let at = self.kids.len() as i32
+        self.kids.push(items.len() as i32)
+        for i in items { self.kids.push(i) }
+        at
+    }
+
+    fn start(self, n: i32) -> usize { self.nodes[n as usize].s as usize }
+
+    // ---- Tokens
+
+    fn next(inout self) -> Result[(), Fail] {
+        self.pe = self.e
+        self.nl = false
+        let mut i = self.e
+        while i < self.n {
+            let c = self.src[i]
+            if c == 32 || c == 9 || c == 13 || c == 11 || c == 12 {
+                i += 1
+            } else if c == 10 {
+                self.nl = true
+                i += 1
+            } else if c == 47 && self.at(i + 1) == 47 {
+                while i < self.n && self.src[i] != 10 { i += 1 }
+            } else if c == 47 && self.at(i + 1) == 42 {
+                let start = i
+                i += 2
+                while i < self.n && !(self.src[i] == 42 && self.at(i + 1) == 47) {
+                    if self.src[i] == 10 { self.nl = true }
+                    i += 1
+                }
+                if i >= self.n { return Err(Fail(start, "This comment never ends")) }
+                i += 2
+            } else if c == 0xC2 && self.at(i + 1) == 0xA0 {
+                i += 2
+            } else if c == 0xE2 && self.at(i + 1) == 0x80 && (self.at(i + 2) == 0xA8 || self.at(i + 2) == 0xA9) {
+                self.nl = true
+                i += 3
+            } else if c == 0xE2 && self.at(i + 1) == 0x80 && ((self.at(i + 2) >= 0x80 && self.at(i + 2) <= 0x8A) || self.at(i + 2) == 0xAF) {
+                i += 3
+            } else if (c == 0xEF && self.at(i + 1) == 0xBB && self.at(i + 2) == 0xBF) || (c == 0xE3 && self.at(i + 1) == 0x80 && self.at(i + 2) == 0x80) {
+                i += 3
+            } else {
+                break
+            }
+        }
+        self.token(i)
+    }
+
+    fn token(inout self, start: usize) -> Result[(), Fail] {
+        let mut i = start
+        self.s = i
+        self.v = 0
+        if i >= self.n {
+            self.t = END
+            self.e = i
+            return Ok(())
+        }
+        let c = self.src[i]
+        if is_name_start(c) || c == 35 {
+            self.t = if c == 35 { PRIVATE } else { NAME }
+            if c == 35 { i += 1 }
+            let mut v: i64 = 0
+            while i < self.n && is_name_byte(self.src[i]) {
+                if self.src[i] == 92 && self.at(i + 1) == 117 && self.at(i + 2) == 123 {
+                    while i < self.n && self.src[i] != 125 { i += 1 }
+                }
+                if i - start < 8 { v = v * 256 + (self.src[i] as i64) }
+                i += 1
+            }
+            if i - start <= 8 {
+                self.v = v
+            } else if i - start == 10 && v == 0x696e7374616e6365 && self.src[i - 2] == 111 && self.src[i - 1] == 102 {
+                self.v = W_INSTANCEOF
+            }
+            self.e = i
+            return Ok(())
+        }
+        if (c >= 48 && c <= 57) || (c == 46 && self.at(i + 1) >= 48 && self.at(i + 1) <= 57) {
+            self.t = NUMBER
+            let based = c == 48 && is_name_start(self.at(i + 1)) && self.at(i + 1) != 101 && self.at(i + 1) != 69
+            while i < self.n {
+                let d = self.src[i]
+                if !based && (d == 101 || d == 69) && (self.at(i + 1) == 43 || self.at(i + 1) == 45) {
+                    i += 2
+                } else if is_name_byte(d) || (d == 46 && !based) {
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            self.e = i
+            return Ok(())
+        }
+        if c == 34 || c == 39 {
+            self.t = STRING
+            i += 1
+            while i < self.n && self.src[i] != c {
+                if self.src[i] == 10 { return Err(Fail(start, "This string never ends")) }
+                i = if self.src[i] == 92 { i + 2 } else { i + 1 }
+            }
+            if i >= self.n { return Err(Fail(start, "This string never ends")) }
+            self.e = i + 1
+            return Ok(())
+        }
+        if c == 96 {
+            self.t = TICK
+            self.e = i + 1
+            return Ok(())
+        }
+        self.t = PUNCT
+        let w = self.width(i)
+        for k in 0..w { self.v = self.v * 256 + (self.src[i + k] as i64) }
+        self.e = i + w
+        Ok(())
+    }
+
+    // The length of the operator at `i`.
+    fn width(self, i: usize) -> usize {
+        let c = self.src[i]
+        let d = self.at(i + 1)
+        let e = self.at(i + 2)
+        match c {
+            40 | 41 | 91 | 93 | 123 | 125 | 59 | 44 | 58 | 126 | 64 => 1
+            46 => if d == 46 && e == 46 { 3 } else { 1 }
+            61 => if d == 61 { if e == 61 { 3 } else { 2 } } else if d == 62 { 2 } else { 1 }
+            33 => if d == 61 { if e == 61 { 3 } else { 2 } } else { 1 }
+            43 | 45 => if d == c || d == 61 { 2 } else { 1 }
+            47 | 37 | 94 => if d == 61 { 2 } else { 1 }
+            42 | 38 | 124 => if d == c { if e == 61 { 3 } else { 2 } } else if d == 61 { 2 } else { 1 }
+            60 => if d == 60 { if e == 61 { 3 } else { 2 } } else if d == 61 { 2 } else { 1 }
+            62 => if d == 62 {
+                if e == 62 { if self.at(i + 3) == 61 { 4 } else { 3 } } else if e == 61 { 3 } else { 2 }
+            } else if d == 61 { 2 } else { 1 }
+            63 => if d == 63 { if e == 61 { 3 } else { 2 } } else if d == 46 && !(e >= 48 && e <= 57) { 2 } else { 1 }
+            _ => 1
+        }
+    }
+
+    fn is(self, v: i64) -> bool { self.v == v && self.t == PUNCT }
+    fn word(self, v: i64) -> bool { self.v == v && self.t == NAME }
+
+    fn eat(inout self, v: i64) -> Result[bool, Fail] {
+        if !self.is(v) { return Ok(false) }
+        self.next()?
+        Ok(true)
+    }
+
+    fn expect(inout self, v: i64, msg: str) -> Result[(), Fail] {
+        if !self.is(v) { return self.fail(msg) }
+        self.next()
+    }
+
+    // Goes back to a token that was read before.
+    fn back(inout self, at: (u8, i64, usize, usize, usize, bool)) {
+        self.t = at.0
+        self.v = at.1
+        self.s = at.2
+        self.e = at.3
+        self.pe = at.4
+        self.nl = at.5
+    }
+
+    fn here(self) -> (u8, i64, usize, usize, usize, bool) { (self.t, self.v, self.s, self.e, self.pe, self.nl) }
+
+    fn semicolon(inout self) -> Result[(), Fail] {
+        if self.is(P_SEMI) { return self.next() }
+        if self.nl || self.t == END || self.is(P_FINISH) { return Ok(()) }
+        self.fail("Expected ;")
+    }
+
+    // ---- Expressions
+
+    fn expression(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        let first = self.assignment()?
+        if !self.is(P_COMMA) { return Ok(first) }
+        let mut all = List[first]
+        while self.eat(P_COMMA)? { all.push(self.assignment()?) }
+        let list = self.list(all)
+        Ok(self.add(SEQUENCE, 0, s, list, -1, -1, -1))
+    }
+
+    // An expression inside brackets, where `in` is an operator again.
+    fn inside(inout self) -> Result[i32, Fail] {
+        let saved = self.no_in
+        self.no_in = false
+        let r = self.expression()?
+        self.no_in = saved
+        Ok(r)
+    }
+
+    fn inside_one(inout self) -> Result[i32, Fail] {
+        let saved = self.no_in
+        self.no_in = false
+        let r = self.assignment()?
+        self.no_in = saved
+        Ok(r)
+    }
+
+    // One item of an array, a call or parentheses: `...x` or `x`.
+    fn item(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        if !self.eat(P_DOTS)? { return self.inside_one() }
+        let x = self.inside_one()?
+        Ok(self.add(SPREAD, 0, s, x, -1, -1, -1))
+    }
+
+    fn assignment(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        if self.t == NAME {
+            if self.yields && self.v == W_YIELD { return self.yield_() }
+            if self.v == W_ASYNC {
+                let at = self.here()
+                self.next()?
+                if self.t == NAME && !self.nl && self.v != W_FUNCTION {
+                    // async x => ...; `async` alone can be a name, and `of` can follow it
+                    let name = self.binding_name()?
+                    if self.is(P_FAT) && !self.nl { return self.arrow(s, List[name], ASYNC) }
+                }
+                self.back(at)
+            }
+        }
+        let left = self.conditional()?
+        if self.t != PUNCT { return Ok(left) }
+        if self.v == P_FAT && !self.nl {
+            let k = self.nodes[left as usize].k
+            let f = self.nodes[left as usize].f
+            if k == IDENT && (f & PAREN) == 0 { return self.arrow(s, List[left], 0) }
+            return self.unexpected()
+        }
+        if !assigns(self.v) { return Ok(left) }
+        let op = self.s
+        let width = self.e - self.s
+        self.next()?
+        let right = self.assignment()?
+        Ok(self.add(ASSIGN, 0, s, left, right, op as i32, width as i32))
+    }
+
+    fn yield_(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        if self.is(P_STAR) && !self.nl {
+            self.next()?
+            let x = self.assignment()?
+            return Ok(self.add(YIELD, GENERATOR, s, x, -1, -1, -1))
+        }
+        let ends = self.t == END || (self.t == PUNCT && (self.v == P_RIGHT || self.v == P_SHUT || self.v == P_FINISH || self.v == P_COMMA || self.v == P_SEMI || self.v == P_COLON))
+        let x = if self.nl || ends || self.word(W_IN) || self.word(W_OF) { -1 } else { self.assignment()? }
+        Ok(self.add(YIELD, 0, s, x, -1, -1, -1))
+    }
+
+    fn conditional(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        let check = self.binary(0)?
+        if !self.is(P_QUESTION) { return Ok(check) }
+        self.next()?
+        let yes = self.inside_one()?
+        self.expect(P_COLON, "Expected : in a conditional expression")?
+        let no = self.assignment()?
+        Ok(self.add(CONDITIONAL, 0, s, check, yes, no, -1))
+    }
+
+    fn precedence(self) -> i32 {
+        if self.t == NAME {
+            return if self.v == W_INSTANCEOF || (self.v == W_IN && !self.no_in) { 7 } else { 0 }
+        }
+        if self.t != PUNCT { return 0 }
+        match self.v {
+            P_ELSE_NULL | P_OR => 1
+            P_AND => 2
+            P_BAR => 3
+            P_CARET => 4
+            P_AMP => 5
+            P_SAME | P_DIFFERS | P_SAME3 | P_DIFFERS3 => 6
+            P_LESS | P_MORE | P_AT_MOST | P_AT_LEAST => 7
+            P_SHL | P_SHR | P_SHR3 => 8
+            P_PLUS | P_MINUS => 9
+            P_STAR | P_SLASH | P_PERCENT => 10
+            P_POWER => 11
+            _ => 0
+        }
+    }
+
+    // Operators that bind tighter than `above`.
+    fn binary(inout self, above: i32) -> Result[i32, Fail] {
+        let s = self.s
+        let mut left = if self.t == PRIVATE {
+            // #field in object
+            self.next()?
+            self.add(PRIVATE_NAME, 0, s, -1, -1, -1, -1)
+        } else { self.unary()? }
+        while true {
+            let p = self.precedence()
+            if p <= above { return Ok(left) }
+            let op = self.s
+            let width = self.e - self.s
+            self.next()?
+            // ** groups to the right
+            let right = self.binary(if p == 11 { 10 } else { p })?
+            left = self.add(BINARY, p, s, left, right, op as i32, width as i32)
+        }
+        Ok(left)
+    }
+
+    fn unary(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        let v = self.v
+        if self.t == PUNCT {
+            if v == P_BANG || v == P_MINUS || v == P_PLUS || v == P_TILDE {
+                self.next()?
+                let x = self.unary()?
+                return Ok(self.add(UNARY, 0, s, x, -1, s as i32, 1))
+            }
+            if v == P_INC || v == P_DEC {
+                self.next()?
+                let x = self.unary()?
+                return Ok(self.add(UPDATE, PREFIX, s, x, -1, s as i32, 2))
+            }
+        } else if self.t == NAME {
+            if v == W_TYPEOF || v == W_VOID || v == W_DELETE {
+                let width = self.e - self.s
+                self.next()?
+                let x = self.unary()?
+                return Ok(self.add(UNARY, 0, s, x, -1, s as i32, width as i32))
+            }
+            if v == W_AWAIT && self.awaits {
+                self.next()?
+                let x = self.unary()?
+                return Ok(self.add(AWAIT, 0, s, x, -1, -1, -1))
+            }
+        }
+        let x = self.postfix()?
+        if self.t == PUNCT && !self.nl && (self.v == P_INC || self.v == P_DEC) {
+            let op = self.s
+            self.next()?
+            return Ok(self.add(UPDATE, 0, s, x, -1, op as i32, 2))
+        }
+        Ok(x)
+    }
+
+    fn postfix(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        let first = self.primary()?
+        // An arrow function ends the operand.
+        if self.nodes[first as usize].k == ARROW && (self.nodes[first as usize].f & PAREN) == 0 { return Ok(first) }
+        self.chain(s, first, true)
+    }
+
+    // Accesses and calls after an operand. Without `calls`, for `new a.b(...)`, it ends at `(`.
+    fn chain(inout self, s: usize, first: i32, calls: bool) -> Result[i32, Fail] {
+        let mut x = first
+        while true {
+            if self.t == TICK {
+                let text = self.template()?
+                x = self.add(TAGGED, 0, s, x, text, -1, -1)
+                continue
+            }
+            if self.t != PUNCT { return Ok(x) }
+            match self.v {
+                P_DOT => {
+                    self.next()?
+                    let name = self.property_name()?
+                    x = self.add(MEMBER, 0, s, x, name, -1, -1)
+                }
+                P_OPEN => {
+                    self.next()?
+                    let i = self.inside()?
+                    self.expect(P_SHUT, "Expected ]")?
+                    x = self.add(INDEX, 0, s, x, i, -1, -1)
+                }
+                P_LEFT => {
+                    if !calls { return Ok(x) }
+                    let args = self.arguments()?
+                    x = self.add(CALL, 0, s, x, args, -1, -1)
+                }
+                P_QUESTION_DOT => {
+                    if !calls { return self.unexpected() }
+                    self.next()?
+                    if self.is(P_LEFT) {
+                        let args = self.arguments()?
+                        x = self.add(CALL, OPTIONAL, s, x, args, -1, -1)
+                    } else if self.is(P_OPEN) {
+                        self.next()?
+                        let i = self.inside()?
+                        self.expect(P_SHUT, "Expected ]")?
+                        x = self.add(INDEX, OPTIONAL, s, x, i, -1, -1)
+                    } else {
+                        let name = self.property_name()?
+                        x = self.add(MEMBER, OPTIONAL, s, x, name, -1, -1)
+                    }
+                }
+                _ => { return Ok(x) }
+            }
+        }
+        Ok(x)
+    }
+
+    // After a dot: any name, or a private one.
+    fn property_name(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        if self.t != NAME && self.t != PRIVATE { return self.fail("Expected a property name") }
+        let k = if self.t == NAME { WORD } else { PRIVATE_NAME }
+        self.next()?
+        Ok(self.add(k, 0, s, -1, -1, -1, -1))
+    }
+
+    fn arguments(inout self) -> Result[i32, Fail] {
+        self.next()?
+        let mut all: List[i32] = List.new()
+        while !self.is(P_RIGHT) {
+            all.push(self.item()?)
+            if !self.is(P_RIGHT) { self.expect(P_COMMA, "Expected ) or ,")? }
+        }
+        self.next()?
+        Ok(self.list(all))
+    }
+
+    // The kids are the pieces of text and, between them, the expressions.
+    fn template(inout self) -> Result[i32, Fail] {
+        let start = self.s
+        let mut all: List[i32] = List.new()
+        let mut from = self.s + 1
+        let mut i = from
+        while true {
+            if i >= self.n { return Err(Fail(start, "This template never ends")) }
+            let c = self.src[i]
+            if c == 96 || (c == 36 && self.at(i + 1) == 123) {
+                self.pe = i
+                all.push(self.add(PIECE, 0, from, -1, -1, -1, -1))
+                self.e = if c == 96 { i + 1 } else { i + 2 }
+                self.next()?
+                if c == 96 {
+                    let list = self.list(all)
+                    return Ok(self.add(TEMPLATE, 0, start, list, -1, -1, -1))
+                }
+                all.push(self.inside()?)
+                if !self.is(P_FINISH) { return self.fail(r"Expected }") }
+                i = self.e
+                from = i
+            } else {
+                i = if c == 92 { i + 2 } else { i + 1 }
+            }
+        }
+        self.unexpected()
+    }
+
+    fn regex(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        let mut i = s + 1
+        let mut class = false
+        while true {
+            let c = self.at(i)
+            if i >= self.n || c == 10 { return self.fail("This regular expression never ends") }
+            if c == 92 {
+                i += 1
+            } else if c == 91 {
+                class = true
+            } else if c == 93 {
+                class = false
+            } else if c == 47 && !class {
+                break
+            }
+            i += 1
+        }
+        i += 1
+        while i < self.n && is_name_byte(self.src[i]) { i += 1 }
+        self.e = i
+        self.next()?
+        Ok(self.add(REGEX, 0, s, -1, -1, -1, -1))
+    }
+
+    fn simple(inout self, k: u8) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        Ok(self.add(k, 0, s, -1, -1, -1, -1))
+    }
+
+    fn primary(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        match self.t {
+            NAME => {
+                match self.v {
+                    W_FUNCTION => { return self.function(s, 0) }
+                    W_CLASS => { return self.class() }
+                    W_THIS => { return self.simple(THIS) }
+                    W_NULL | W_TRUE | W_FALSE => { return self.simple(LITERAL) }
+                    W_SUPER => { return self.simple(SUPER) }
+                    W_NEW => { return self.new_() }
+                    W_IMPORT => {
+                        self.next()?
+                        if self.eat(P_DOT)? {
+                            self.next()?
+                            return Ok(self.add(IMPORT_META, 0, s, -1, -1, -1, -1))
+                        }
+                        if !self.is(P_LEFT) { return self.unexpected() }
+                        let args = self.arguments()?
+                        return Ok(self.add(IMPORT_CALL, 0, s, args, -1, -1, -1))
+                    }
+                    W_ASYNC => {
+                        let at = self.here()
+                        self.next()?
+                        if !self.nl && self.word(W_FUNCTION) { return self.function(s, ASYNC) }
+                        if !self.nl && self.is(P_LEFT) {
+                            let args = self.arguments()?
+                            if self.is(P_FAT) && !self.nl {
+                                let mut all: List[i32] = List.new()
+                                let n = self.kids[args as usize]
+                                for i in 0..n { all.push(self.kids[(args + 1 + i) as usize]) }
+                                return self.arrow(s, all, ASYNC)
+                            }
+                        }
+                        self.back(at)
+                    }
+                    W_IF | W_FOR | W_WHILE | W_DO | W_RETURN | W_VAR | W_CONST | W_ELSE | W_SWITCH | W_CASE | W_DEFAULT | W_BREAK | W_CONTINUE | W_THROW | W_TRY | W_CATCH | W_FINALLY | W_IN | W_WITH | W_EXPORT | W_EXTENDS | W_INSTANCEOF => { return self.unexpected() }
+                    _ => {}
+                }
+                self.simple(IDENT)
+            }
+            NUMBER => self.simple(NUM)
+            STRING => self.simple(STR)
+            TICK => self.template()
+            PUNCT => {
+                match self.v {
+                    P_LEFT => self.parentheses()
+                    P_OPEN => self.array()
+                    P_BEGIN => self.object()
+                    P_SLASH | P_SLASH_SET => self.regex()
+                    _ => self.unexpected()
+                }
+            }
+            _ => self.unexpected()
+        }
+    }
+
+    fn new_(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        if self.eat(P_DOT)? {
+            self.next()?
+            return Ok(self.add(NEW_TARGET, 0, s, -1, -1, -1, -1))
+        }
+        let from = self.s
+        let first = if self.word(W_NEW) { self.new_()? } else { self.primary()? }
+        let what = self.chain(from, first, false)?
+        let args = if self.is(P_LEFT) { self.arguments()? } else { self.list(List.new()) }
+        Ok(self.add(NEW, 0, s, what, args, -1, -1))
+    }
+
+    fn parentheses(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        let from = self.s
+        let mut all: List[i32] = List.new()
+        let mut only_arrow = self.is(P_RIGHT)
+        while !self.is(P_RIGHT) {
+            if self.is(P_DOTS) { only_arrow = true }
+            all.push(self.item()?)
+            if !self.is(P_RIGHT) {
+                self.expect(P_COMMA, "Expected ) or ,")?
+                if self.is(P_RIGHT) { only_arrow = true }
+            }
+        }
+        let end = self.pe
+        self.next()?
+        if self.is(P_FAT) && !self.nl { return self.arrow(s, all, 0) }
+        if only_arrow { return self.unexpected() }
+        let x = if all.len() == 1 { all[0] } else {
+            let list = self.list(all)
+            let q = self.add(SEQUENCE, 0, from, list, -1, -1, -1)
+            self.nodes[q as usize].e = end as i32
+            q
+        }
+        self.nodes[x as usize].f = self.nodes[x as usize].f | PAREN
+        Ok(x)
+    }
+
+    // The parameters were read as expressions. core/names.ei knows that they are not.
+    fn arrow(inout self, s: usize, parameters: List[i32], f: i32) -> Result[i32, Fail] {
+        self.next()?
+        let saved = (self.awaits, self.yields, self.no_in)
+        self.awaits = (f & ASYNC) != 0 || (self.awaits && !self.is(P_BEGIN)) || (self.awaits && self.esm)
+        self.yields = false
+        let mut flags = f
+        let body = if self.is(P_BEGIN) {
+            self.no_in = false
+            flags = flags | BRACES
+            self.body()?
+        } else { self.assignment()? }
+        self.awaits = saved.0
+        self.yields = saved.1
+        self.no_in = saved.2
+        let list = self.list(parameters)
+        Ok(self.add(ARROW, flags, s, -1, list, body, -1))
+    }
+
+    fn array(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        let mut all: List[i32] = List.new()
+        while !self.is(P_SHUT) {
+            if self.is(P_COMMA) {
+                let at = self.s
+                self.next()?
+                all.push(self.add(HOLE, 0, at, -1, -1, -1, -1))
+                continue
+            }
+            all.push(self.item()?)
+            if !self.is(P_SHUT) { self.expect(P_COMMA, "Expected ] or ,")? }
+        }
+        self.next()?
+        let list = self.list(all)
+        Ok(self.add(ARRAY, 0, s, list, -1, -1, -1))
+    }
+
+    // A name of a property, and whether it is computed.
+    fn key(inout self) -> Result[(i32, bool), Fail] {
+        let s = self.s
+        match self.t {
+            NAME => { return Ok((self.simple(WORD)?, false)) }
+            STRING => { return Ok((self.simple(STR)?, false)) }
+            NUMBER => { return Ok((self.simple(NUM)?, false)) }
+            PRIVATE => { return Ok((self.simple(PRIVATE_NAME)?, false)) }
+            _ => {}
+        }
+        if !self.is(P_OPEN) { return self.fail("Expected a property name") }
+        self.next()?
+        let x = self.inside_one()?
+        self.expect(P_SHUT, "Expected ]")?
+        Ok((x, true))
+    }
+
+    // Whether what stands before this token was a name after all: `get: 1`, `static;`
+    fn name_ends(self) -> bool {
+        self.t == END || (self.t == PUNCT && (self.v == P_LEFT || self.v == P_COLON || self.v == P_COMMA || self.v == P_FINISH || self.v == P_EQ || self.v == P_SEMI))
+    }
+
+    // `async`, `*`, `get` and `set` before a name
+    fn modifiers(inout self, class: bool) -> Result[i32, Fail] {
+        let mut f: i32 = 0
+        if self.word(W_ASYNC) {
+            let at = self.here()
+            self.next()?
+            if self.name_ends() || self.nl { self.back(at) } else { f = ASYNC }
+        }
+        if self.eat(P_STAR)? { return Ok(f | GENERATOR) }
+        if f == 0 && (self.word(W_GET) || self.word(W_SET)) {
+            let kind = if self.v == W_GET { GET } else { SET }
+            let at = self.here()
+            self.next()?
+            if self.name_ends() || (class && self.nl && self.is(P_STAR)) { self.back(at) } else { f = kind }
+        }
+        Ok(f)
+    }
+
+    fn object(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        let mut all: List[i32] = List.new()
+        while !self.is(P_FINISH) {
+            all.push(self.property()?)
+            if !self.is(P_FINISH) { self.expect(P_COMMA, r"Expected } or ,")? }
+        }
+        self.next()?
+        let list = self.list(all)
+        Ok(self.add(OBJECT, 0, s, list, -1, -1, -1))
+    }
+
+    fn property(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        if self.is(P_DOTS) { return self.item() }
+        let mut f = self.modifiers(false)?
+        let named = self.t == NAME
+        let from = self.s
+        let (name, computed) = self.key()?
+        if computed { f = f | COMPUTED }
+        if self.is(P_LEFT) {
+            let fun = self.method(f)?
+            return Ok(self.add(PROPERTY, f | METHOD, s, name, fun, -1, -1))
+        }
+        if self.eat(P_COLON)? {
+            let x = self.inside_one()?
+            return Ok(self.add(PROPERTY, f, s, name, x, -1, -1))
+        }
+        if !named || f != 0 { return self.unexpected() }
+        let mut x = self.add(IDENT, 0, from, -1, -1, -1, -1)
+        if self.is(P_EQ) {
+            // Only in a pattern: ({ a = 1 } = b)
+            let op = self.s
+            self.next()?
+            let value = self.inside_one()?
+            x = self.add(ASSIGN, 0, from, x, value, op as i32, 1)
+        }
+        Ok(self.add(PROPERTY, f | SHORTHAND, s, name, x, -1, -1))
+    }
+
+    // ---- Functions and classes
+
+    // `function` is here; `s` is where the `async` before it is.
+    fn function(inout self, s: usize, f: i32) -> Result[i32, Fail] {
+        self.next()?
+        let flags = if self.eat(P_STAR)? { f | GENERATOR } else { f }
+        let name = if self.t == NAME { self.simple(IDENT)? } else { -1 }
+        self.function_rest(FUNCTION, s, flags, name)
+    }
+
+    fn method(inout self, f: i32) -> Result[i32, Fail] { self.function_rest(FUNCTION, self.s, (f & (ASYNC | GENERATOR)) | METHOD, -1) }
+
+    fn function_rest(inout self, k: u8, s: usize, f: i32, name: i32) -> Result[i32, Fail] {
+        let saved = (self.awaits, self.yields, self.no_in)
+        self.awaits = (f & ASYNC) != 0
+        self.yields = (f & GENERATOR) != 0
+        self.no_in = false
+        let parameters = self.parameters()?
+        let body = self.body()?
+        self.awaits = saved.0
+        self.yields = saved.1
+        self.no_in = saved.2
+        Ok(self.add(k, f, s, name, parameters, body, -1))
+    }
+
+    fn parameters(inout self) -> Result[i32, Fail] {
+        self.expect(P_LEFT, "Expected (")?
+        let mut all: List[i32] = List.new()
+        while !self.is(P_RIGHT) {
+            all.push(self.element()?)
+            if !self.is(P_RIGHT) { self.expect(P_COMMA, "Expected ) or ,")? }
+        }
+        self.next()?
+        Ok(self.list(all))
+    }
+
+    // `{ ... }` of a function
+    fn body(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.expect(P_BEGIN, r"Expected {")?
+        let mut all: List[i32] = List.new()
+        self.directives(inout all)?
+        while !self.is(P_FINISH) {
+            if self.t == END { return self.unexpected() }
+            all.push(self.statement()?)
+        }
+        self.next()?
+        let list = self.list(all)
+        Ok(self.add(BLOCK, 0, s, list, -1, -1, -1))
+    }
+
+    // Strings before the first statement
+    fn directives(inout self, inout all: List[i32]) -> Result[(), Fail] {
+        while self.t == STRING {
+            let at = self.here()
+            let s = self.s
+            self.next()?
+            if !(self.is(P_SEMI) || self.is(P_FINISH) || self.t == END || (self.nl && (self.t != PUNCT || self.is(P_BEGIN)) && self.t != TICK && !self.word(W_IN) && !self.word(W_INSTANCEOF))) {
+                self.back(at)
+                return Ok(())
+            }
+            self.semicolon()?
+            let d = self.add(DIRECTIVE, 0, s, -1, -1, -1, -1)
+            self.nodes[d as usize].e = at.3 as i32
+            all.push(d)
+        }
+        Ok(())
+    }
+
+    fn class(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        let name = if self.t == NAME && self.v != W_EXTENDS { self.simple(IDENT)? } else { -1 }
+        let base = if self.word(W_EXTENDS) {
+            self.next()?
+            self.postfix()?
+        } else { -1 }
+        self.expect(P_BEGIN, r"Expected {")?
+        let mut all: List[i32] = List.new()
+        while !self.is(P_FINISH) {
+            if self.eat(P_SEMI)? { continue }
+            all.push(self.member()?)
+        }
+        self.next()?
+        let list = self.list(all)
+        Ok(self.add(CLASS, 0, s, name, base, list, -1))
+    }
+
+    fn member(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        let mut f: i32 = 0
+        if self.word(W_STATIC) {
+            let at = self.here()
+            self.next()?
+            if self.is(P_BEGIN) {
+                let saved = (self.awaits, self.yields)
+                self.awaits = false
+                self.yields = false
+                let block = self.body()?
+                self.awaits = saved.0
+                self.yields = saved.1
+                return Ok(self.add(STATIC_BLOCK, 0, s, block, -1, -1, -1))
+            }
+            if self.name_ends() { self.back(at) } else { f = STATIC }
+        }
+        f = f | self.modifiers(true)?
+        let (name, computed) = self.key()?
+        if computed { f = f | COMPUTED }
+        if self.is(P_LEFT) {
+            let fun = self.method(f)?
+            return Ok(self.add(METHOD_OF, f | METHOD, s, name, fun, -1, -1))
+        }
+        let saved = (self.awaits, self.yields)
+        self.awaits = false
+        self.yields = false
+        let value = if self.eat(P_EQ)? { self.inside_one()? } else { -1 }
+        self.awaits = saved.0
+        self.yields = saved.1
+        self.semicolon()?
+        Ok(self.add(FIELD, f, s, name, value, -1, -1))
+    }
+
+    // ---- Patterns that declare names
+
+    fn binding_name(inout self) -> Result[i32, Fail] {
+        if self.t != NAME { return self.fail("Expected a name") }
+        self.simple(IDENT)
+    }
+
+    fn binding(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        if self.is(P_OPEN) {
+            self.next()?
+            let mut all: List[i32] = List.new()
+            while !self.is(P_SHUT) {
+                if self.is(P_COMMA) {
+                    let at = self.s
+                    self.next()?
+                    all.push(self.add(HOLE, 0, at, -1, -1, -1, -1))
+                    continue
+                }
+                all.push(self.element()?)
+                if !self.is(P_SHUT) { self.expect(P_COMMA, "Expected ] or ,")? }
+            }
+            self.next()?
+            let list = self.list(all)
+            return Ok(self.add(ARRAY, 0, s, list, -1, -1, -1))
+        }
+        if !self.is(P_BEGIN) { return self.binding_name() }
+        self.next()?
+        let mut all: List[i32] = List.new()
+        while !self.is(P_FINISH) {
+            let at = self.s
+            if self.eat(P_DOTS)? {
+                let x = self.binding()?
+                all.push(self.add(SPREAD, 0, at, x, -1, -1, -1))
+            } else {
+                let named = self.t == NAME
+                let (name, computed) = self.key()?
+                let f = if computed { COMPUTED } else { 0 }
+                if self.eat(P_COLON)? {
+                    let x = self.element()?
+                    all.push(self.add(PROPERTY, f, at, name, x, -1, -1))
+                } else {
+                    if !named { return self.unexpected() }
+                    let id = self.add(IDENT, 0, at, -1, -1, -1, -1)
+                    let x = self.with_default(at, id)?
+                    all.push(self.add(PROPERTY, SHORTHAND, at, name, x, -1, -1))
+                }
+            }
+            if !self.is(P_FINISH) { self.expect(P_COMMA, r"Expected } or ,")? }
+        }
+        self.next()?
+        let list = self.list(all)
+        Ok(self.add(OBJECT, 0, s, list, -1, -1, -1))
+    }
+
+    fn with_default(inout self, s: usize, x: i32) -> Result[i32, Fail] {
+        if !self.is(P_EQ) { return Ok(x) }
+        let op = self.s
+        self.next()?
+        let value = self.inside_one()?
+        Ok(self.add(ASSIGN, 0, s, x, value, op as i32, 1))
+    }
+
+    // A pattern with its default, or a rest
+    fn element(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        if self.eat(P_DOTS)? {
+            let x = self.binding()?
+            return Ok(self.add(SPREAD, 0, s, x, -1, -1, -1))
+        }
+        let x = self.binding()?
+        self.with_default(s, x)
+    }
+
+    // ---- Statements
+
+    fn block(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.expect(P_BEGIN, r"Expected {")?
+        let mut all: List[i32] = List.new()
+        while !self.is(P_FINISH) {
+            if self.t == END { return self.unexpected() }
+            all.push(self.statement()?)
+        }
+        self.next()?
+        let list = self.list(all)
+        Ok(self.add(BLOCK, 0, s, list, -1, -1, -1))
+    }
+
+    // `let` starts a declaration unless it is used as a name.
+    fn at_let(inout self) -> Result[bool, Fail] {
+        let at = self.here()
+        self.next()?
+        let yes = (self.t == NAME && self.v != W_IN && self.v != W_INSTANCEOF && self.v != W_OF) || self.is(P_OPEN) || self.is(P_BEGIN)
+        let of = self.word(W_OF)
+        if of {
+            self.next()?
+            let named = self.is(P_EQ) || self.is(P_SEMI) || self.is(P_COMMA) || self.word(W_OF) || self.word(W_IN)
+            self.back(at)
+            return Ok(named)
+        }
+        self.back(at)
+        Ok(yes)
+    }
+
+    fn declarations(inout self, kind: i32) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        let mut all: List[i32] = List.new()
+        while true {
+            let at = self.s
+            let target = self.binding()?
+            let value = if self.eat(P_EQ)? { self.assignment()? } else { -1 }
+            all.push(self.add(DECLARATOR, 0, at, target, value, -1, -1))
+            if !self.eat(P_COMMA)? { break }
+        }
+        let list = self.list(all)
+        Ok(self.add(DECLARE, kind, s, list, -1, -1, -1))
+    }
+
+    fn condition(inout self) -> Result[i32, Fail] {
+        self.expect(P_LEFT, "Expected (")?
+        let x = self.inside()?
+        self.expect(P_RIGHT, "Expected )")?
+        Ok(x)
+    }
+
+    fn statement(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        if self.t == PUNCT {
+            if self.v == P_BEGIN { return self.block() }
+            if self.v == P_SEMI {
+                self.next()?
+                return Ok(self.add(EMPTY, 0, s, -1, -1, -1, -1))
+            }
+        }
+        if self.t == NAME {
+            match self.v {
+                W_VAR => {
+                    let d = self.declarations(VAR)?
+                    self.semicolon()?
+                    return Ok(d)
+                }
+                W_CONST => {
+                    let d = self.declarations(CONST)?
+                    self.semicolon()?
+                    return Ok(d)
+                }
+                W_LET => {
+                    if self.at_let()? {
+                        let d = self.declarations(LET)?
+                        self.semicolon()?
+                        return Ok(d)
+                    }
+                }
+                W_FUNCTION => {
+                    let f = self.function(s, 0)?
+                    return Ok(self.add(FUNCTION_STATEMENT, 0, s, f, -1, -1, -1))
+                }
+                W_ASYNC => {
+                    let at = self.here()
+                    self.next()?
+                    if !self.nl && self.word(W_FUNCTION) {
+                        let f = self.function(s, ASYNC)?
+                        return Ok(self.add(FUNCTION_STATEMENT, 0, s, f, -1, -1, -1))
+                    }
+                    self.back(at)
+                }
+                W_CLASS => {
+                    let c = self.class()?
+                    return Ok(self.add(CLASS_STATEMENT, 0, s, c, -1, -1, -1))
+                }
+                W_IF => {
+                    self.next()?
+                    let check = self.condition()?
+                    let yes = self.statement()?
+                    let no = if self.word(W_ELSE) {
+                        self.next()?
+                        self.statement()?
+                    } else { -1 }
+                    return Ok(self.add(IF, 0, s, check, yes, no, -1))
+                }
+                W_FOR => { return self.for_() }
+                W_WHILE => {
+                    self.next()?
+                    let check = self.condition()?
+                    let body = self.statement()?
+                    return Ok(self.add(WHILE, 0, s, check, body, -1, -1))
+                }
+                W_DO => {
+                    self.next()?
+                    let body = self.statement()?
+                    if !self.word(W_WHILE) { return self.fail("Expected while") }
+                    self.next()?
+                    let check = self.condition()?
+                    if self.is(P_SEMI) { self.next()? }
+                    return Ok(self.add(DO, 0, s, check, body, -1, -1))
+                }
+                W_RETURN => {
+                    self.next()?
+                    let x = if self.nl || self.is(P_SEMI) || self.is(P_FINISH) || self.t == END { -1 } else { self.expression()? }
+                    self.semicolon()?
+                    return Ok(self.add(RETURN, 0, s, x, -1, -1, -1))
+                }
+                W_THROW => {
+                    self.next()?
+                    let x = self.expression()?
+                    self.semicolon()?
+                    return Ok(self.add(THROW, 0, s, x, -1, -1, -1))
+                }
+                W_BREAK | W_CONTINUE => {
+                    let k = if self.v == W_BREAK { BREAK } else { CONTINUE }
+                    self.next()?
+                    let label = if self.t == NAME && !self.nl { self.simple(WORD)? } else { -1 }
+                    self.semicolon()?
+                    return Ok(self.add(k, 0, s, label, -1, -1, -1))
+                }
+                W_SWITCH => { return self.switch() }
+                W_TRY => {
+                    self.next()?
+                    let body = self.block()?
+                    let mut binding = -1
+                    let mut handler = -1
+                    if self.word(W_CATCH) {
+                        self.next()?
+                        if self.eat(P_LEFT)? {
+                            binding = self.binding()?
+                            self.expect(P_RIGHT, "Expected )")?
+                        }
+                        handler = self.block()?
+                    }
+                    let last = if self.word(W_FINALLY) {
+                        self.next()?
+                        self.block()?
+                    } else { -1 }
+                    return Ok(self.add(TRY, 0, s, body, binding, handler, last))
+                }
+                W_DEBUGGER => {
+                    self.next()?
+                    self.semicolon()?
+                    return Ok(self.add(DEBUGGER, 0, s, -1, -1, -1, -1))
+                }
+                W_WITH => {
+                    self.next()?
+                    let x = self.condition()?
+                    let body = self.statement()?
+                    return Ok(self.add(WITH, 0, s, x, body, -1, -1))
+                }
+                W_IMPORT => {
+                    let at = self.here()
+                    self.next()?
+                    if !self.is(P_LEFT) && !self.is(P_DOT) { return self.import_(s) }
+                    self.back(at)
+                }
+                W_EXPORT => { return self.export_(s) }
+                _ => {}
+            }
+            let at = self.here()
+            self.next()?
+            if self.is(P_COLON) {
+                self.back(at)
+                let label = self.simple(WORD)?
+                self.next()?
+                let body = self.statement()?
+                return Ok(self.add(LABEL, 0, s, label, body, -1, -1))
+            }
+            self.back(at)
+        }
+        let x = self.expression()?
+        self.semicolon()?
+        Ok(self.add(EXPRESSION, 0, s, x, -1, -1, -1))
+    }
+
+    fn for_(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        let waits = self.word(W_AWAIT)
+        if waits { self.next()? }
+        self.expect(P_LEFT, "Expected (")?
+        let mut first = -1
+        self.no_in = true
+        if self.is(P_SEMI) {
+        } else if self.word(W_VAR) {
+            first = self.declarations(VAR)?
+        } else if self.word(W_CONST) {
+            first = self.declarations(CONST)?
+        } else if self.word(W_LET) && self.at_let()? {
+            first = self.declarations(LET)?
+        } else {
+            first = self.expression()?
+        }
+        self.no_in = false
+        if first >= 0 && (self.word(W_OF) || self.word(W_IN)) {
+            let k = if self.v == W_OF { FOR_OF } else { FOR_IN }
+            self.next()?
+            let what = if k == FOR_OF { self.assignment()? } else { self.expression()? }
+            self.expect(P_RIGHT, "Expected )")?
+            let body = self.statement()?
+            return Ok(self.add(k, if waits { ASYNC } else { 0 }, s, first, what, body, -1))
+        }
+        self.expect(P_SEMI, "Expected ;")?
+        let check = if self.is(P_SEMI) { -1 } else { self.expression()? }
+        self.expect(P_SEMI, "Expected ;")?
+        let step = if self.is(P_RIGHT) { -1 } else { self.expression()? }
+        self.expect(P_RIGHT, "Expected )")?
+        let body = self.statement()?
+        Ok(self.add(FOR, 0, s, first, check, step, body))
+    }
+
+    fn switch(inout self) -> Result[i32, Fail] {
+        let s = self.s
+        self.next()?
+        let what = self.condition()?
+        self.expect(P_BEGIN, r"Expected {")?
+        let mut cases: List[i32] = List.new()
+        while !self.is(P_FINISH) {
+            let at = self.s
+            let mut check = -1
+            if self.word(W_CASE) {
+                self.next()?
+                check = self.expression()?
+            } else if self.word(W_DEFAULT) {
+                self.next()?
+            } else {
+                return self.unexpected()
+            }
+            self.expect(P_COLON, "Expected :")?
+            let mut all: List[i32] = List.new()
+            while !self.is(P_FINISH) && !self.word(W_CASE) && !self.word(W_DEFAULT) {
+                if self.t == END { return self.unexpected() }
+                all.push(self.statement()?)
+            }
+            let list = self.list(all)
+            cases.push(self.add(CASE, 0, at, check, list, -1, -1))
+        }
+        self.next()?
+        let list = self.list(cases)
+        Ok(self.add(SWITCH, 0, s, what, list, -1, -1))
+    }
+
+    // ---- Modules
+
+    // The name of an import or export: a word or a string
+    fn module_name(inout self) -> Result[i32, Fail] {
+        if self.t == STRING { return self.simple(STR) }
+        if self.t != NAME { return self.fail("Expected a name") }
+        self.simple(WORD)
+    }
+
+    // `with { type: "json" }` after a specifier
+    fn attributes(inout self) -> Result[i32, Fail] {
+        if !(self.word(W_WITH) || (self.word(W_ASSERT) && !self.nl)) { return Ok(-1) }
+        self.next()?
+        self.object()
+    }
+
+    // `import` was read. The specifiers have the name in the other module (-1 for `*`) and here.
+    fn import_(inout self, s: usize) -> Result[i32, Fail] {
+        self.esm = true
+        self.awaits = true
+        let mut all: List[i32] = List.new()
+        if self.t != STRING {
+            while true {
+                let at = self.s
+                if self.eat(P_STAR)? {
+                    self.next()? // as
+                    let local = self.binding_name()?
+                    all.push(self.add(SPECIFIER, 0, at, -1, local, -1, -1))
+                } else if self.is(P_BEGIN) {
+                    self.next()?
+                    while !self.is(P_FINISH) {
+                        let from = self.s
+                        let name = self.module_name()?
+                        let local = if self.word(W_AS) {
+                            self.next()?
+                            self.binding_name()?
+                        } else { self.add(IDENT, 0, from, -1, -1, -1, -1) }
+                        all.push(self.add(SPECIFIER, 0, from, name, local, -1, -1))
+                        if !self.is(P_FINISH) { self.expect(P_COMMA, r"Expected } or ,")? }
+                    }
+                    self.next()?
+                } else {
+                    let local = self.binding_name()?
+                    all.push(self.add(SPECIFIER, DEFAULT, at, -1, local, -1, -1))
+                }
+                if !self.eat(P_COMMA)? { break }
+            }
+            if !self.word(W_FROM) { return self.fail("Expected from") }
+            self.next()?
+        }
+        if self.t != STRING { return self.fail("Expected the name of a module") }
+        let from = self.simple(STR)?
+        let with = self.attributes()?
+        self.semicolon()?
+        let list = self.list(all)
+        Ok(self.add(IMPORT, 0, s, list, from, with, -1))
+    }
+
+    fn export_(inout self, s: usize) -> Result[i32, Fail] {
+        self.esm = true
+        self.awaits = true
+        self.next()?
+        if self.is(P_STAR) {
+            self.next()?
+            let name = if self.word(W_AS) {
+                self.next()?
+                self.module_name()?
+            } else { -1 }
+            if !self.word(W_FROM) { return self.fail("Expected from") }
+            self.next()?
+            let from = self.simple(STR)?
+            let with = self.attributes()?
+            self.semicolon()?
+            return Ok(self.add(EXPORT_ALL, 0, s, name, from, with, -1))
+        }
+        if self.is(P_BEGIN) {
+            self.next()?
+            let mut all: List[i32] = List.new()
+            while !self.is(P_FINISH) {
+                let at = self.s
+                let mut local = self.module_name()?
+                let name = if self.word(W_AS) {
+                    self.next()?
+                    self.module_name()?
+                } else { local }
+                all.push(self.add(SPECIFIER, 0, at, name, local, -1, -1))
+                if !self.is(P_FINISH) { self.expect(P_COMMA, r"Expected } or ,")? }
+            }
+            self.next()?
+            let mut from = -1
+            let mut with = -1
+            if self.word(W_FROM) {
+                self.next()?
+                from = self.simple(STR)?
+                with = self.attributes()?
+            }
+            self.semicolon()?
+            let list = self.list(all)
+            return Ok(self.add(EXPORT, 0, s, list, from, with, -1))
+        }
+        if self.word(W_DEFAULT) {
+            self.next()?
+            let at = self.s
+            if self.word(W_FUNCTION) || self.word(W_CLASS) { return self.export_default(s, self.statement()?) }
+            if self.word(W_ASYNC) {
+                let here = self.here()
+                self.next()?
+                let fun = !self.nl && self.word(W_FUNCTION)
+                self.back(here)
+                if fun { return self.export_default(s, self.statement()?) }
+            }
+            let x = self.assignment()?
+            self.semicolon()?
+            return Ok(self.add(EXPORT_DEFAULT, 0, s, x, -1, -1, -1))
+        }
+        let d = self.statement()?
+        Ok(self.add(EXPORT_DECLARATION, 0, s, d, -1, -1, -1))
+    }
+
+    fn export_default(inout self, s: usize, d: i32) -> Result[i32, Fail] { Ok(self.add(EXPORT_DEFAULT, 0, s, d, -1, -1, -1)) }
+}
+
+fn assigns(v: i64) -> bool {
+    match v {
+        P_EQ | P_PLUS_SET | P_MINUS_SET | P_STAR_SET | P_SLASH_SET | P_PERCENT_SET | P_POWER_SET | P_SHL_SET | P_SHR_SET | P_SHR3_SET | P_AMP_SET | P_BAR_SET | P_CARET_SET | P_AND_SET | P_OR_SET | P_ELSE_NULL_SET => true
+        _ => false
+    }
+}

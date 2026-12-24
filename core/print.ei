@@ -1,0 +1,888 @@
+// A syntax tree back to JavaScript, readable or as short as it can be. Brackets come from
+// precedence, not from the source.
+import std.bytes
+import bao_core.syntax
+
+/// What to write for a symbol: a name, or an expression such as `lib.join` if `member`.
+pub type Text = { text: List[u8], member: bool }
+
+pub type Printer = {
+    t: syntax.Tree,
+    texts: List[Text], // by symbol
+    replaced: Map[i32, List[u8]], // nodes for which other text stands; brackets around it are the caller's
+    dropped: Map[i32, bool], // statements to leave out
+    short: bool,
+    out: List[u8],
+    marks: List[(i32, i32)], // places in `out` and where in the source they come from
+    depth: i32,
+    start: usize, // where a statement starts, if nothing of it is written yet
+    no_in: bool,
+}
+
+pub fn printer(t: syntax.Tree, texts: List[Text], short: bool) -> Printer {
+    Printer(t, texts, Map.new(), Map.new(), short, List.new(), List.new(), 0, 1000000000, false)
+}
+
+// How tightly an expression holds together. Binary operators are 2 more than in the parser.
+const COMMA: i32 = 0
+const ASSIGNMENT: i32 = 1
+const CHOICE: i32 = 2
+const UNARY: i32 = 14
+const POSTFIX: i32 = 15
+const CALL: i32 = 16
+const CREATE: i32 = 17 // what follows `new`: no call in it
+const PRIMARY: i32 = 18
+
+fn b(s: str) -> List[u8] { s.bytes() }
+
+impl Printer {
+    fn node(self, i: i32) -> syntax.Node { self.t.nodes[i as usize] }
+
+    // ---- Text
+
+    fn last(self) -> u8 { if self.out.len() == 0 { 0 } else { self.out[self.out.len() - 1] } }
+
+    // Writes a token, with a space before it if it would run into the one before.
+    fn put(inout self, s: List[u8]) {
+        if s.len() == 0 { return }
+        let l = self.last()
+        let c = s[0]
+        let n = self.out.len()
+        let joins = (syntax.is_name_byte(l) && (syntax.is_name_byte(c) || c == 35)) || ((c == 43 || c == 45) && l == c) || (c == 47 && l == 47) ||
+            (c == 33 && l == 60) || (c == 62 && l == 45 && n > 1 && self.out[n - 2] == 45)
+        if joins { self.space() }
+        bytes.append(inout self.out, s)
+    }
+
+    fn say(inout self, s: str) { self.put(s.bytes()) }
+
+    fn space(inout self) {
+        if self.start == self.out.len() { self.start += 1 }
+        self.out.push(32)
+    }
+
+    fn gap(inout self) { if !self.short { self.space() } }
+
+    fn line(inout self) {
+        if self.short { return }
+        self.out.push(10)
+        for i in 0..self.depth {
+            self.out.push(32)
+            self.out.push(32)
+        }
+    }
+
+    fn mark(inout self, i: i32) { self.marks.push((self.out.len() as i32, self.node(i).s)) }
+
+    fn source(inout self, i: i32) { self.put(self.t.text(i)) }
+
+    fn comma(inout self) {
+        self.out.push(44)
+        self.gap()
+    }
+
+    // ---- Expressions
+
+    fn list(inout self, l: i32) {
+        for i in 0..self.t.count(l) {
+            if i > 0 { self.comma() }
+            self.expression(self.t.kid(l, i), ASSIGNMENT)
+        }
+    }
+
+    // Whether `a?.b` is somewhere on the left of this one, in the same chain.
+    fn optional(self, i: i32) -> bool {
+        let mut at = i
+        while true {
+            let n = self.node(at)
+            if n.k != syntax.MEMBER && n.k != syntax.INDEX && n.k != syntax.CALL { return false }
+            if (n.f & syntax.OPTIONAL) != 0 { return true }
+            at = n.a
+            if (self.node(at).f & syntax.PAREN) != 0 { return false }
+        }
+        false
+    }
+
+    // What a member is taken from, or what is called.
+    fn target(inout self, i: i32, level: i32) {
+        let n = self.node(i)
+        let ends = (n.f & syntax.PAREN) != 0 && self.optional(i)
+        if ends || n.k == syntax.NUM {
+            self.out.push(40)
+            self.expression(i, COMMA)
+            self.out.push(41)
+        } else {
+            self.expression(i, if level >= CREATE { CREATE } else { CALL })
+        }
+    }
+
+    // A symbol where an expression stands. A function that is called must not get the module as
+    // its `this`.
+    fn symbol(inout self, i: i32, called: bool) {
+        let s = self.node(i).a
+        if s < 0 {
+                self.source(i)
+                return
+            }
+        let t = self.texts[s as usize].copy()
+        if called && t.member {
+            self.say("(0,")
+            self.gap()
+            self.put(t.text)
+            self.out.push(41)
+        } else { self.put(t.text) }
+    }
+
+    fn level_of(self, n: syntax.Node) -> i32 {
+        match n.k {
+            syntax.SEQUENCE => COMMA
+            syntax.ASSIGN | syntax.ARROW | syntax.YIELD => ASSIGNMENT
+            syntax.CONDITIONAL => CHOICE
+            syntax.BINARY => n.f % 1024 + 2
+            syntax.UNARY | syntax.AWAIT => UNARY
+            syntax.UPDATE => if (n.f & syntax.PREFIX) != 0 { UNARY } else { POSTFIX }
+            syntax.CALL | syntax.IMPORT_CALL => CALL
+            syntax.MEMBER | syntax.INDEX => if (n.f & syntax.OPTIONAL) != 0 { CALL } else { PRIMARY }
+            _ => PRIMARY
+        }
+    }
+
+    fn operator(self, n: syntax.Node) -> List[u8] { bytes.slice(self.t.src, n.c as usize, (n.c + n.d) as usize) }
+
+    fn expression(inout self, i: i32, level: i32) {
+        if self.replaced.len() > 0 {
+            if let Some(text) = self.replaced.get(i) {
+                self.put(text)
+                return
+            }
+        }
+        let n = self.node(i)
+        if n.k == syntax.IDENT {
+            self.mark(i)
+            self.symbol(i, false)
+            return
+        }
+        let mut wrap = self.level_of(n) < level || (level >= CREATE && self.optional(i))
+        if self.out.len() == self.start && (n.k == syntax.OBJECT || n.k == syntax.FUNCTION || n.k == syntax.CLASS) { wrap = true }
+        if self.no_in && n.k == syntax.BINARY && n.d == 2 && self.t.src[n.c as usize] == 105 { wrap = true }
+        let no_in = self.no_in
+        if wrap {
+            self.say("(")
+            self.no_in = false
+        }
+        self.bare(i, n, if wrap { COMMA } else { level })
+        if wrap { self.out.push(41) }
+        self.no_in = no_in
+    }
+
+    fn bare(inout self, i: i32, n: syntax.Node, level: i32) {
+        match n.k {
+            syntax.WORD | syntax.PRIVATE_NAME | syntax.NUM | syntax.STR | syntax.REGEX | syntax.THIS | syntax.SUPER => { self.source(i) }
+            syntax.LITERAL => {
+                let c = self.t.src[n.s as usize]
+                if self.short && c != 110 {
+                    // !0 needs brackets where `true` does not: true.x, true ** 2
+                    if level > UNARY { self.say("(") }
+                    self.say(if c == 116 { "!0" } else { "!1" })
+                    if level > UNARY { self.out.push(41) }
+                } else { self.source(i) }
+            }
+            syntax.TEMPLATE => { self.template(n) }
+            syntax.ARRAY => {
+                self.say("[")
+                let no_in = self.no_in
+                self.no_in = false
+                let count = self.t.count(n.a)
+                for k in 0..count {
+                    if k > 0 { self.gap() }
+                    let x = self.t.kid(n.a, k)
+                    if self.node(x).k != syntax.HOLE { self.expression(x, ASSIGNMENT) }
+                    if k + 1 < count || self.node(x).k == syntax.HOLE { self.out.push(44) }
+                }
+                self.no_in = no_in
+                self.out.push(93)
+            }
+            syntax.OBJECT => { self.object(n) }
+            syntax.SPREAD => {
+                self.say("...")
+                self.expression(n.a, ASSIGNMENT)
+            }
+            syntax.FUNCTION => { self.function(n) }
+            syntax.ARROW => { self.arrow(n) }
+            syntax.CLASS => { self.class(n) }
+            syntax.UNARY => {
+                self.put(self.operator(n))
+                self.expression(n.a, UNARY)
+            }
+            syntax.UPDATE => {
+                if (n.f & syntax.PREFIX) != 0 { self.put(self.operator(n)) }
+                self.expression(n.a, POSTFIX)
+                if (n.f & syntax.PREFIX) == 0 { bytes.append(inout self.out, self.operator(n)) }
+            }
+            syntax.BINARY => { self.binary(n) }
+            syntax.ASSIGN => {
+                self.expression(n.a, POSTFIX)
+                self.gap()
+                self.put(self.operator(n))
+                self.gap()
+                self.expression(n.b, ASSIGNMENT)
+            }
+            syntax.CONDITIONAL => {
+                self.expression(n.a, CHOICE + 1)
+                self.gap()
+                self.out.push(63)
+                self.gap()
+                let no_in = self.no_in
+                self.no_in = false
+                // `?.5` would be read as `?.`
+                self.expression(n.b, ASSIGNMENT)
+                self.no_in = no_in
+                self.gap()
+                self.out.push(58)
+                self.gap()
+                self.expression(n.c, ASSIGNMENT)
+            }
+            syntax.SEQUENCE => { self.list(n.a) }
+            syntax.CALL => {
+                self.mark(i)
+                if self.node(n.a).k == syntax.IDENT && !self.replaced.contains(n.a) {
+                    self.mark(n.a)
+                    self.symbol(n.a, true)
+                } else { self.target(n.a, level) }
+                self.say(if (n.f & syntax.OPTIONAL) != 0 { "?.(" } else { "(" })
+                self.arguments(n.b)
+            }
+            syntax.NEW => {
+                self.mark(i)
+                self.say("new")
+                let from = self.node(n.a)
+                self.space()
+                self.expression(n.a, CREATE)
+                if !self.short || level >= CALL || self.t.count(n.b) > 0 {
+                    self.say("(")
+                    self.arguments(n.b)
+                }
+            }
+            syntax.MEMBER => {
+                self.target(n.a, level)
+                self.mark(n.b)
+                self.say(if (n.f & syntax.OPTIONAL) != 0 { "?." } else { "." })
+                self.source(n.b)
+            }
+            syntax.INDEX => {
+                self.target(n.a, level)
+                self.say(if (n.f & syntax.OPTIONAL) != 0 { "?.[" } else { "[" })
+                let no_in = self.no_in
+                self.no_in = false
+                self.expression(n.b, COMMA)
+                self.no_in = no_in
+                self.out.push(93)
+            }
+            syntax.TAGGED => {
+                if self.node(n.a).k == syntax.IDENT { self.symbol(n.a, true) } else { self.target(n.a, level) }
+                self.template(self.node(n.b))
+            }
+            syntax.YIELD => {
+                self.say(if (n.f & syntax.GENERATOR) != 0 { "yield*" } else { "yield" })
+                if n.a >= 0 {
+                    self.gap()
+                    self.expression(n.a, ASSIGNMENT)
+                }
+            }
+            syntax.AWAIT => {
+                self.say("await")
+                self.gap()
+                self.expression(n.a, UNARY)
+            }
+            syntax.IMPORT_CALL => {
+                self.mark(i)
+                self.say("import(")
+                self.arguments(n.a)
+            }
+            syntax.IMPORT_META => { self.say("import.meta") }
+            syntax.NEW_TARGET => { self.say("new.target") }
+            _ => {}
+        }
+    }
+
+    fn arguments(inout self, l: i32) {
+        let no_in = self.no_in
+        self.no_in = false
+        self.list(l)
+        self.no_in = no_in
+        self.out.push(41)
+    }
+
+    fn binary(inout self, n: syntax.Node) {
+        let p = n.f % 1024 + 2
+        let op = self.operator(n)
+        if p == 13 {
+            // -a ** b is not allowed
+            self.expression(n.a, POSTFIX)
+        } else { self.operand(n.a, op, p) }
+        self.gap()
+        self.put(op)
+        self.gap()
+        if p == 13 { self.expression(n.b, 13) } else { self.operand(n.b, op, p + 1) }
+    }
+
+    // `??` does not stand beside `||` and `&&` without brackets.
+    fn operand(inout self, i: i32, op: List[u8], level: i32) {
+        let n = self.node(i)
+        let mut mixed = false
+        if n.k == syntax.BINARY && op.len() == 2 {
+            let c = self.t.src[n.c as usize]
+            let logical = n.d == 2 && (c == 124 || c == 38)
+            let nullish = n.d == 2 && c == 63
+            mixed = (op[0] == 63 && logical) || ((op[0] == 124 || op[0] == 38) && nullish)
+        }
+        self.expression(i, if mixed { PRIMARY } else { level })
+    }
+
+    fn template(inout self, n: syntax.Node) {
+        self.out.push(96)
+        let no_in = self.no_in
+        self.no_in = false
+        for k in 0..self.t.count(n.a) {
+            let x = self.t.kid(n.a, k)
+            if k % 2 == 0 {
+                bytes.append(inout self.out, self.t.text(x))
+            } else {
+                self.out.push(36)
+                self.out.push(123)
+                self.expression(x, COMMA)
+                self.out.push(125)
+            }
+        }
+        self.no_in = no_in
+        self.out.push(96)
+    }
+
+    fn key(inout self, i: i32, f: i32) {
+        if (f & syntax.COMPUTED) != 0 {
+            self.out.push(91)
+            self.expression(i, ASSIGNMENT)
+            self.out.push(93)
+        } else { self.source(i) }
+    }
+
+    fn object(inout self, n: syntax.Node) {
+        self.say("{{")
+        let no_in = self.no_in
+        self.no_in = false
+        let count = self.t.count(n.a)
+        // As in the source: on one line if it was on one
+        let long = !self.short && count > 0 && bytes.find_byte(bytes.slice(self.t.src, n.s as usize, n.e as usize), 10, 0).is_some()
+        if long { self.depth += 1 } else if count > 0 { self.gap() }
+        for k in 0..count {
+            if k > 0 {
+                self.out.push(44)
+                if !long { self.gap() }
+            }
+            if long { self.line() }
+            let i = self.t.kid(n.a, k)
+            let p = self.node(i)
+            if p.k == syntax.SPREAD { self.expression(i, ASSIGNMENT) } else { self.property(p) }
+        }
+        if long {
+            self.depth -= 1
+            self.line()
+        } else if count > 0 { self.gap() }
+        self.no_in = no_in
+        self.out.push(125)
+    }
+
+    fn property(inout self, p: syntax.Node) {
+        if (p.f & syntax.METHOD) != 0 {
+                self.method(p)
+                return
+            }
+        if (p.f & syntax.SHORTHAND) != 0 {
+            let v = self.node(p.b)
+            let id = if v.k == syntax.IDENT { p.b } else { v.a }
+            let s = self.node(id).a
+            let same = !self.replaced.contains(id) && (s < 0 || (!self.texts[s as usize].member && bytes.eq(self.texts[s as usize].text, self.t.text(p.a))))
+            if !same {
+                self.source(p.a)
+                self.out.push(58)
+                self.gap()
+            }
+            self.expression(p.b, ASSIGNMENT)
+            return
+        }
+        self.key(p.a, p.f)
+        self.out.push(58)
+        self.gap()
+        self.expression(p.b, ASSIGNMENT)
+    }
+
+    // A method, of an object or a class
+    fn method(inout self, p: syntax.Node) {
+        if (p.f & syntax.ASYNC) != 0 { self.say("async") }
+        if (p.f & syntax.GET) != 0 { self.say("get") }
+        if (p.f & syntax.SET) != 0 { self.say("set") }
+        if (p.f & syntax.GENERATOR) != 0 { self.say("*") } else if (p.f & (syntax.ASYNC | syntax.GET | syntax.SET)) != 0 && (!self.short || (p.f & syntax.COMPUTED) == 0) { self.space() }
+        self.key(p.a, p.f)
+        let f = self.node(p.b)
+        self.parameters(f)
+        self.gap()
+        self.body(f.c)
+    }
+
+    fn parameters(inout self, n: syntax.Node) {
+        self.out.push(40)
+        self.arguments(n.b)
+    }
+
+    fn function(inout self, n: syntax.Node) {
+        if (n.f & syntax.ASYNC) != 0 { self.say("async ") }
+        self.say("function")
+        if (n.f & syntax.GENERATOR) != 0 { self.say("*") }
+        if n.a >= 0 {
+            self.space()
+            if (n.f & syntax.GENERATOR) != 0 && self.short { let c = self.out.pop() }
+            self.mark(n.a)
+            self.symbol(n.a, false)
+        }
+        self.parameters(n)
+        self.gap()
+        self.body(n.c)
+    }
+
+    fn arrow(inout self, n: syntax.Node) {
+        if (n.f & syntax.ASYNC) != 0 { self.say("async") }
+        if self.short && self.t.count(n.b) == 1 && self.node(self.t.kid(n.b, 0)).k == syntax.IDENT {
+            self.symbol(self.t.kid(n.b, 0), false)
+        } else {
+            if (n.f & syntax.ASYNC) != 0 { self.gap() }
+            self.say("(")
+            self.arguments(n.b)
+        }
+        self.gap()
+        self.say("=>")
+        self.gap()
+        if (n.f & syntax.BRACES) != 0 {
+                self.body(n.c)
+                return
+            }
+        // `() => {}` has a body, not an object. Only an object: a function may stand here.
+        let start = self.start
+        if self.starts_with_brace(n.c) { self.start = self.out.len() } else { self.start = 1000000000 }
+        self.expression(n.c, ASSIGNMENT)
+        self.start = start
+    }
+
+    fn starts_with_brace(self, i: i32) -> bool {
+        let mut at = i
+        while true {
+            let n = self.node(at)
+            match n.k {
+                syntax.OBJECT => { return true }
+                syntax.MEMBER | syntax.INDEX | syntax.CALL | syntax.TAGGED | syntax.BINARY | syntax.ASSIGN | syntax.CONDITIONAL => { at = n.a }
+                syntax.UPDATE => {
+                    if (n.f & syntax.PREFIX) != 0 { return false }
+                    at = n.a
+                }
+                _ => { return false }
+            }
+        }
+        false
+    }
+
+    fn class(inout self, n: syntax.Node) {
+        self.say("class")
+        if n.a >= 0 {
+            self.space()
+            self.mark(n.a)
+            self.symbol(n.a, false)
+        }
+        if n.b >= 0 {
+            self.space()
+            self.say("extends")
+            self.space()
+            self.expression(n.b, CALL)
+        }
+        self.gap()
+        self.out.push(123)
+        self.depth += 1
+        let count = self.t.count(n.c)
+        for k in 0..count {
+            self.line()
+            let m = self.node(self.t.kid(n.c, k))
+            self.mark(self.t.kid(n.c, k))
+            if m.k == syntax.STATIC_BLOCK {
+                self.say("static")
+                self.gap()
+                self.body(m.a)
+                continue
+            }
+            if (m.f & syntax.STATIC) != 0 { self.say("static ") }
+            if m.k == syntax.METHOD_OF {
+                self.method(m)
+                continue
+            }
+            self.key(m.a, m.f)
+            if m.b >= 0 {
+                self.gap()
+                self.out.push(61)
+                self.gap()
+                self.expression(m.b, ASSIGNMENT)
+            }
+            self.out.push(59)
+        }
+        self.depth -= 1
+        if count > 0 { self.line() }
+        self.out.push(125)
+    }
+
+    // ---- Statements
+
+    // A block with its braces.
+    fn body(inout self, i: i32) {
+        let start = self.start
+        let no_in = self.no_in
+        self.no_in = false
+        self.out.push(123)
+        self.depth += 1
+        let l = self.node(i).a
+        self.statements(l)
+        self.depth -= 1
+        self.close(self.t.count(l) > 0)
+        self.no_in = no_in
+        self.start = start
+    }
+
+    fn close(inout self, full: bool) {
+        if full { self.line() }
+        if self.short && self.last() == 59 { let c = self.out.pop() }
+        self.out.push(125)
+    }
+
+    fn statements(inout self, l: i32) {
+        for k in 0..self.t.count(l) {
+            let i = self.t.kid(l, k)
+            if self.dropped.contains(i) || self.node(i).k == syntax.EMPTY { continue }
+            self.line()
+            self.statement(i)
+        }
+    }
+
+    // The statement after `if (...)`, `else` or `for (...)`.
+    fn after(inout self, i: i32) {
+        let n = self.node(i)
+        if n.k == syntax.BLOCK {
+            self.gap()
+            self.body(i)
+            return
+        }
+        if n.k == syntax.EMPTY {
+            self.keep_semicolon()
+            return
+        }
+        self.depth += 1
+        self.line()
+        self.depth -= 1
+        self.statement(i)
+    }
+
+    // An empty statement whose semicolon must not go before a brace.
+    fn keep_semicolon(inout self) {
+        self.out.push(123)
+        self.out.push(125)
+    }
+
+    // Whether an `else` after this statement would belong to an `if` inside it.
+    fn open_if(self, i: i32) -> bool {
+        let mut at = i
+        while true {
+            let n = self.node(at)
+            match n.k {
+                syntax.IF => {
+                    if n.c < 0 { return true }
+                    at = n.c
+                }
+                syntax.FOR => { at = n.d }
+                syntax.FOR_IN | syntax.FOR_OF => { at = n.c }
+                syntax.WHILE | syntax.LABEL | syntax.WITH => { at = n.b }
+                _ => { return false }
+            }
+        }
+        false
+    }
+
+    fn declaration(inout self, n: syntax.Node) {
+        self.say(if n.f == syntax.VAR { "var" } else if n.f == syntax.LET { "let" } else { "const" })
+        self.space()
+        for k in 0..self.t.count(n.a) {
+            if k > 0 { self.comma() }
+            let d = self.node(self.t.kid(n.a, k))
+            self.expression(d.a, ASSIGNMENT)
+            if d.b >= 0 {
+                self.gap()
+                self.out.push(61)
+                self.gap()
+                self.expression(d.b, ASSIGNMENT)
+            }
+        }
+    }
+
+    fn head(inout self, word: str) {
+        self.say(word)
+        self.gap()
+        self.out.push(40)
+    }
+
+    // An expression where a statement starts
+    fn first(inout self, i: i32) {
+        self.start = self.out.len()
+        self.expression(i, COMMA)
+        self.start = 1000000000
+    }
+
+    fn statement(inout self, i: i32) {
+        let n = self.node(i)
+        self.mark(i)
+        match n.k {
+            syntax.EXPRESSION => {
+                self.first(n.a)
+                self.out.push(59)
+            }
+            syntax.DIRECTIVE => {
+                self.source(i)
+                self.out.push(59)
+            }
+            syntax.DECLARE => {
+                self.declaration(n)
+                self.out.push(59)
+            }
+            syntax.BLOCK => { self.body(i) }
+            syntax.EMPTY => { self.out.push(59) }
+            syntax.FUNCTION_STATEMENT => { self.function(self.node(n.a)) }
+            syntax.CLASS_STATEMENT => { self.class(self.node(n.a)) }
+            syntax.RETURN | syntax.THROW => {
+                self.say(if n.k == syntax.RETURN { "return" } else { "throw" })
+                if n.a >= 0 {
+                    self.gap()
+                    self.expression(n.a, COMMA)
+                }
+                self.out.push(59)
+            }
+            syntax.IF => {
+                self.head("if")
+                self.expression(n.a, COMMA)
+                self.out.push(41)
+                if n.c >= 0 && self.node(n.b).k != syntax.BLOCK && self.open_if(n.b) {
+                    self.gap()
+                    self.out.push(123)
+                    self.statement(n.b)
+                    self.out.push(125)
+                } else { self.after(n.b) }
+                if n.c >= 0 {
+                    if self.node(n.b).k == syntax.BLOCK { self.gap() } else { self.line() }
+                    self.say("else")
+                    if self.node(n.c).k == syntax.IF {
+                        self.space()
+                        self.statement(n.c)
+                    } else { self.after(n.c) }
+                }
+            }
+            syntax.FOR => {
+                self.head("for")
+                self.no_in = true
+                if n.a >= 0 { if self.node(n.a).k == syntax.DECLARE { self.declaration(self.node(n.a)) } else { self.first(n.a) } }
+                self.no_in = false
+                self.out.push(59)
+                if n.b >= 0 {
+                    self.gap()
+                    self.expression(n.b, COMMA)
+                }
+                self.out.push(59)
+                if n.c >= 0 {
+                    self.gap()
+                    self.expression(n.c, COMMA)
+                }
+                self.out.push(41)
+                self.after(n.d)
+            }
+            syntax.FOR_IN | syntax.FOR_OF => {
+                self.head(if (n.f & syntax.ASYNC) != 0 { "for await" } else { "for" })
+                self.no_in = true
+                if self.node(n.a).k == syntax.DECLARE { self.declaration(self.node(n.a)) } else {
+                    // `for (async of` and `for (let of` read as something else
+                    let name = self.t.text(n.a)
+                    let odd = n.k == syntax.FOR_OF && self.node(n.a).k == syntax.IDENT && (bytes.eq(name, b("async")) || bytes.eq(name, b("let")))
+                    if odd { self.out.push(40) }
+                    self.expression(n.a, POSTFIX)
+                    if odd { self.out.push(41) }
+                }
+                self.no_in = false
+                self.space()
+                self.say(if n.k == syntax.FOR_OF { "of" } else { "in" })
+                self.space()
+                self.expression(n.b, if n.k == syntax.FOR_OF { ASSIGNMENT } else { COMMA })
+                self.out.push(41)
+                self.after(n.c)
+            }
+            syntax.WHILE | syntax.WITH => {
+                self.head(if n.k == syntax.WHILE { "while" } else { "with" })
+                self.expression(n.a, COMMA)
+                self.out.push(41)
+                self.after(n.b)
+            }
+            syntax.DO => {
+                self.say("do")
+                self.after(n.b)
+                if self.node(n.b).k == syntax.BLOCK { self.gap() } else { self.line() }
+                self.head("while")
+                self.expression(n.a, COMMA)
+                self.out.push(41)
+                self.out.push(59)
+            }
+            syntax.BREAK | syntax.CONTINUE => {
+                self.say(if n.k == syntax.BREAK { "break" } else { "continue" })
+                if n.a >= 0 {
+                    self.space()
+                    self.source(n.a)
+                }
+                self.out.push(59)
+            }
+            syntax.LABEL => {
+                self.source(n.a)
+                self.out.push(58)
+                self.gap()
+                self.statement(n.b)
+            }
+            syntax.SWITCH => {
+                self.head("switch")
+                self.expression(n.a, COMMA)
+                self.out.push(41)
+                self.gap()
+                self.out.push(123)
+                self.depth += 1
+                for k in 0..self.t.count(n.b) {
+                    let c = self.node(self.t.kid(n.b, k))
+                    self.line()
+                    if c.a >= 0 {
+                        self.say("case")
+                        self.gap()
+                        self.expression(c.a, COMMA)
+                    } else { self.say("default") }
+                    self.out.push(58)
+                    self.depth += 1
+                    self.statements(c.b)
+                    self.depth -= 1
+                }
+                self.depth -= 1
+                self.close(self.t.count(n.b) > 0)
+            }
+            syntax.TRY => {
+                self.say("try")
+                self.gap()
+                self.body(n.a)
+                if n.c >= 0 {
+                    self.gap()
+                    self.say("catch")
+                    if n.b >= 0 {
+                        self.gap()
+                        self.out.push(40)
+                        self.expression(n.b, ASSIGNMENT)
+                        self.out.push(41)
+                    }
+                    self.gap()
+                    self.body(n.c)
+                }
+                if n.d >= 0 {
+                    self.gap()
+                    self.say("finally")
+                    self.gap()
+                    self.body(n.d)
+                }
+            }
+            syntax.DEBUGGER => { self.say("debugger;") }
+            syntax.IMPORT | syntax.EXPORT | syntax.EXPORT_ALL => {
+                self.say(if n.k == syntax.IMPORT { "import" } else { "export" })
+                self.gap()
+                self.names_of(n)
+                self.out.push(59)
+            }
+            syntax.EXPORT_DEFAULT => {
+                self.say("export default")
+                self.space()
+                let k = self.node(n.a).k
+                if k == syntax.FUNCTION_STATEMENT || k == syntax.CLASS_STATEMENT {
+                self.statement(n.a)
+                return
+            }
+                self.start = self.out.len()
+                self.expression(n.a, ASSIGNMENT)
+                self.start = 1000000000
+                self.out.push(59)
+            }
+            syntax.EXPORT_DECLARATION => {
+                self.say("export")
+                self.space()
+                self.statement(n.a)
+            }
+            _ => {}
+        }
+    }
+
+    // The rest of an import or export statement
+    fn names_of(inout self, n: syntax.Node) {
+        let mut any = false
+        if n.k == syntax.EXPORT_ALL {
+            any = true
+            self.say("*")
+            if n.a >= 0 {
+                self.gap()
+                self.say("as")
+                self.space()
+                self.source(n.a)
+            }
+        } else {
+            let mut braces = false
+            for k in 0..self.t.count(n.a) {
+                let s = self.node(self.t.kid(n.a, k))
+                if any { self.comma() }
+                any = true
+                if n.k == syntax.IMPORT && s.a < 0 {
+                    if s.f != syntax.DEFAULT { self.say("* as ") }
+                    self.symbol(s.b, false)
+                    continue
+                }
+                if !braces { self.say("{{") }
+                braces = true
+                let is_name = self.node(s.b).k == syntax.IDENT && self.node(s.b).a >= 0
+                let here = if is_name { self.texts[self.node(s.b).a as usize].text } else { self.t.text(s.b) }
+                let there = self.t.text(s.a)
+                self.put(if n.k == syntax.IMPORT { there } else { here })
+                if !bytes.eq(here, there) {
+                    self.space()
+                    self.say("as")
+                    self.space()
+                    self.put(if n.k == syntax.IMPORT { here } else { there })
+                }
+            }
+            if n.k == syntax.EXPORT && !braces {
+                self.say("{{")
+                braces = true
+                any = true
+            }
+            if braces { self.out.push(125) }
+        }
+        if n.b >= 0 {
+            if any {
+                self.gap()
+                self.say("from")
+                self.gap()
+            }
+            self.source(n.b)
+            if n.c >= 0 {
+                self.gap()
+                self.say("with")
+                self.gap()
+                self.expression(n.c, ASSIGNMENT)
+            }
+        }
+    }
+}
