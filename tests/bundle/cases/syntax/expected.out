@@ -1,0 +1,29 @@
+if x z y z both,a,and,a,and,not a,empty,not a,empty
+else 2,3,1
+typeof none true false other other true false false 
+choice true false false true y x yes no 
+assign one two one,two
+optional true 
+variables [ 'second', 'first' ] [ 'first', 'second' ] true 1 first,second,first,second
+yield sent 
+await 5 
+loops 16 
+closures [ 0, 1, 2 ] 
+dead undefined 1 
+block 1 2 2,1,case,2,2,two,9
+constant TypeError 1 
+keys 1 2 3 true null 1.0 k 
+class 1 get named 3 
+numbers 0.5 1000 1200000 255 4294967295 1000 1000.0 100 16 0.5 -0.25 1000 
+values undefined Infinity -Infinity 1 true undefined void
+arrows 1 2 undefined undefined 1,2
+try caught finally
+comma undefined 1,2,0,3,4,5
+logic c 3 2 true true 
+joined 1 2 3 4 undefined 5 6 
+shadow 7 
+pattern undefined { y: 1 } 
+return in,out
+self function 
+throw thrown before,x
+braces 1 2 4 5 1,3

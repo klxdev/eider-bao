@@ -1,0 +1,742 @@
+// Shorter statements and expressions that do the same, for `bao build --minify`.
+//
+// The tree is built anew, each node after those inside it, as the parser leaves it; what is left out
+// is not in the new one. A variable's node keeps its symbol until core/names.ei goes over the tree
+// again. Files with `eval` or `with` stay as they are.
+import std.bytes
+import bao_core.names
+import bao_core.syntax
+
+type Shortener = {
+    old: syntax.Tree,
+    n: names.Names,
+    t: syntax.Tree,
+    base: i32, // where TEXTS is in the source
+}
+
+// Operators and values that the source may not have, at its end
+const TEXTS: str = " void 0 1/>\"u\"<&&||===!=="
+
+const EQUALITY: i32 = 6 // precedences of the parser
+const RELATION: i32 = 7
+
+fn b(s: str) -> List[u8] { s.bytes() }
+
+pub fn shorten(tree: syntax.Tree, n: names.Names) -> syntax.Tree {
+    if n.evals { return tree }
+    let mut src = tree.src.copy()
+    let base = src.len() as i32
+    bytes.append(inout src, TEXTS.bytes())
+    let mut s = Shortener(tree, n, syntax.Tree(src, List.new(), List.new(), 0, tree.esm), base)
+    let root = tree.nodes[tree.root as usize]
+    let list = if tree.esm { s.top(root.a) } else { s.statements(root.a, true) }
+    let mut made = root.copy()
+    made.a = list
+    s.t.root = s.t.push(made)
+    s.t
+}
+
+fn ends(k: u8) -> bool { k == syntax.RETURN || k == syntax.THROW || k == syntax.BREAK || k == syntax.CONTINUE }
+
+fn is_plain_word(text: List[u8]) -> bool {
+    for c in text { if c >= 128 { return false } }
+    syntax.is_word(text)
+}
+
+impl Shortener {
+    fn from(self, i: i32) -> syntax.Node { self.old.nodes[i as usize] }
+    fn node(self, i: i32) -> syntax.Node { self.t.nodes[i as usize] }
+
+    fn place(self, text: str) -> i32 { self.base + bytes.find(TEXTS.bytes(), text.bytes(), 0).unwrap() as i32 }
+
+    // A node that stands where `like` stood
+    fn make(inout self, k: u8, f: i32, like: syntax.Node, a: i32, b: i32, c: i32, d: i32) -> i32 { self.t.push(syntax.Node(k, f, like.s, like.e, a, b, c, d)) }
+
+    fn leaf(inout self, k: u8, text: str) -> i32 {
+        let s = self.place(text)
+        self.t.push(syntax.Node(k, 0, s, s + text.len() as i32, -1, -1, -1, -1))
+    }
+
+    fn joined(inout self, precedence: i32, op: str, like: syntax.Node, a: i32, b: i32) -> i32 { self.make(syntax.BINARY, precedence, like, a, b, self.place(op), op.len() as i32) }
+
+    fn text(self, i: i32) -> List[u8] { self.t.text(i) }
+
+    // ---- Copies
+
+    fn each(inout self, list: i32) -> i32 {
+        if list < 0 { return list }
+        let mut out: List[i32] = List.new()
+        for k in 0..self.old.count(list) { out.push(self.expression(self.old.kid(list, k))) }
+        self.t.list(out)
+    }
+
+    // A name that is declared, assigned to or no variable at all
+    fn same(inout self, i: i32) -> i32 { if i < 0 { i } else { self.t.push(self.from(i)) } }
+
+    fn target(inout self, i: i32) -> i32 { if self.from(i).k == syntax.IDENT { self.same(i) } else { self.expression(i) } }
+
+    // The name of a property or method: "a" needs no quotes.
+    fn key(inout self, i: i32, f: i32) -> i32 {
+        if (f & syntax.COMPUTED) != 0 { return self.expression(i) }
+        let mut n = self.from(i).copy()
+        if n.k == syntax.STR && is_plain_word(bytes.slice(self.old.src, n.s as usize + 1, n.e as usize - 1)) {
+            n.k = syntax.WORD
+            n.s += 1
+            n.e -= 1
+        }
+        self.t.push(n)
+    }
+
+    // ---- Expressions
+
+    fn is_op(self, n: syntax.Node, op: str) -> bool { n.d as usize == op.len() && bytes.eq(bytes.slice(self.t.src, n.c as usize, (n.c + n.d) as usize), op.bytes()) }
+
+    fn is_not(self, i: i32) -> bool { self.node(i).k == syntax.UNARY && self.is_op(self.node(i), "!") }
+    fn is_typeof(self, i: i32) -> bool { self.node(i).k == syntax.UNARY && self.is_op(self.node(i), "typeof") }
+    fn is_strength(self, i: i32, p: i32) -> bool { self.node(i).k == syntax.BINARY && self.node(i).f % 1024 == p }
+    fn is_literal(self, i: i32, text: str) -> bool { self.node(i).k == syntax.LITERAL && bytes.eq(self.text(i), text.bytes()) }
+
+    // The number of a variable that the file declares, or -1
+    fn variable(self, i: i32) -> i32 {
+        let n = self.node(i)
+        if n.k == syntax.IDENT && n.a >= 0 && self.n.symbols[n.a as usize].scope >= 0 { n.a } else { -1 }
+    }
+
+    // Whether it is `true` or `false` for sure
+    fn is_truth(self, i: i32) -> bool { self.is_not(i) || self.is_strength(i, EQUALITY) || self.is_strength(i, RELATION) || self.is_literal(i, "true") || self.is_literal(i, "false") }
+
+    // `!a`, for an expression that is in the new tree and stands nowhere yet
+    fn negated(inout self, i: i32, like: syntax.Node) -> i32 {
+        let n = self.node(i)
+        if self.is_strength(i, EQUALITY) {
+            let strict = n.d == 3
+            let to = if self.t.src[n.c as usize] == 33 { if strict { "===" } else { "==" } } else if strict { "!==" } else { "!=" }
+            self.t.nodes[i as usize].c = self.place(to)
+            return i
+        }
+        if self.is_strength(i, RELATION) && self.is_typeof(n.a) && self.node(n.b).k == syntax.STR && bytes.eq(self.text(n.b), b("\"u\"")) {
+            self.t.nodes[i as usize].c = self.place(if self.is_op(n, ">") { "<" } else { ">" })
+            return i
+        }
+        self.make(syntax.UNARY, 0, like, i, -1, self.place("!=="), 1)
+    }
+
+    // The expression where only its truth matters
+    fn truth(inout self, i: i32) -> i32 {
+        let n = self.node(i)
+        if self.is_not(i) {
+            if self.is_not(n.a) { return self.truth(self.node(n.a).a) }
+            let a = self.truth(n.a)
+            self.t.nodes[i as usize].a = a
+        } else if n.k == syntax.BINARY && (self.is_op(n, "&&") || self.is_op(n, "||")) {
+            let x = self.truth(n.a)
+            let y = self.truth(n.b)
+            self.t.nodes[i as usize].a = x
+            self.t.nodes[i as usize].b = y
+        }
+        i
+    }
+
+    fn choice(inout self, condition: i32, yes: i32, no: i32, like: syntax.Node) -> i32 {
+        let mut a = self.truth(condition)
+        let (mut x, mut y) = (yes, no)
+        let n = self.node(a)
+        let differs = self.is_strength(a, EQUALITY) && self.t.src[n.c as usize] == 33
+        if self.is_not(a) || differs {
+            a = if differs { self.negated(a, like) } else { n.a }
+            x = no
+            y = yes
+        }
+        if self.is_literal(x, "true") && self.is_literal(y, "false") {
+            if self.is_truth(a) { return a }
+            let inner = self.negated(a, like)
+            return self.make(syntax.UNARY, 0, like, inner, -1, self.place("!=="), 1)
+        }
+        if self.is_literal(x, "false") && self.is_literal(y, "true") { return self.negated(a, like) }
+        if self.variable(a) >= 0 && self.variable(a) == self.variable(x) { return self.joined(1, "||", like, a, y) }
+        let p = self.node(x)
+        let q = self.node(y)
+        if p.k == syntax.ASSIGN && q.k == syntax.ASSIGN && self.is_op(p, "=") && self.is_op(q, "=") && self.variable(p.a) >= 0 && self.variable(p.a) == self.variable(q.a) {
+            let value = self.choice(a, p.b, q.b, like)
+            return self.make(syntax.ASSIGN, p.f, like, p.a, value, p.c, p.d)
+        }
+        self.make(syntax.CONDITIONAL, 0, like, a, x, y, -1)
+    }
+
+    fn sequence(inout self, x: i32, y: i32) -> i32 {
+        let mut all: List[i32] = List.new()
+        for i in List[x, y] {
+            let n = self.node(i)
+            if n.k == syntax.SEQUENCE { for k in 0..self.t.count(n.a) { all.push(self.t.kid(n.a, k)) } } else { all.push(i) }
+        }
+        let list = self.t.list(all)
+        self.make(syntax.SEQUENCE, 0, self.node(x), list, -1, -1, -1)
+    }
+
+    fn expression(inout self, i: i32) -> i32 {
+        if i < 0 { return i }
+        let n = self.from(i)
+        let mut made = n.copy()
+        match n.k {
+            syntax.IDENT => {
+                if n.a >= 0 && self.n.symbols[n.a as usize].scope < 0 {
+                    let name = self.n.symbols[n.a as usize].name
+                    if bytes.eq(name, b("undefined")) {
+                        let zero = self.leaf(syntax.NUM, "0")
+                        return self.make(syntax.UNARY, 0, n, zero, -1, self.place("void"), 4)
+                    }
+                    if bytes.eq(name, b("Infinity")) {
+                        let one = self.leaf(syntax.NUM, "1")
+                        let zero = self.leaf(syntax.NUM, "0")
+                        return self.joined(10, "/", n, one, zero)
+                    }
+                }
+            }
+            syntax.INDEX => {
+                made.a = self.expression(n.a)
+                made.b = self.expression(n.b)
+                let key = self.node(made.b)
+                if key.k == syntax.STR && is_plain_word(bytes.slice(self.t.src, key.s as usize + 1, key.e as usize - 1)) {
+                    made.k = syntax.MEMBER
+                    self.t.nodes[made.b as usize].k = syntax.WORD
+                    self.t.nodes[made.b as usize].s += 1
+                    self.t.nodes[made.b as usize].e -= 1
+                }
+            }
+            syntax.UNARY => {
+                made.a = self.expression(n.a)
+                if self.is_op(n, "!") {
+                    let a = self.truth(made.a)
+                    return self.negated(a, n)
+                }
+            }
+            syntax.BINARY => {
+                made.a = self.expression(n.a)
+                made.b = self.expression(n.b)
+                let typed = n.f % 1024 == EQUALITY && self.is_typeof(made.a) && self.node(made.b).k == syntax.STR
+                if typed {
+                    let not = self.t.src[n.c as usize] == 33
+                    let name = self.text(made.b)
+                    if name.len() == 11 && bytes.eq(bytes.slice(name, 1, 10), b("undefined")) {
+                        // No other answer of `typeof` comes after "u".
+                        made.b = self.leaf(syntax.STR, "\"u\"")
+                        made.f = made.f - EQUALITY + RELATION
+                        made.c = self.place(if not { "<" } else { ">" })
+                        made.d = 1
+                    } else if n.d == 3 {
+                        made.c = self.place(if not { "!=" } else { "==" })
+                        made.d = 2
+                    }
+                }
+            }
+            syntax.ASSIGN => {
+                made.a = self.target(n.a)
+                made.b = self.expression(n.b)
+            }
+            syntax.UPDATE => { made.a = self.target(n.a) }
+            syntax.CONDITIONAL => {
+                let a = self.expression(n.a)
+                let x = self.expression(n.b)
+                let y = self.expression(n.c)
+                return self.choice(a, x, y, n)
+            }
+            syntax.MEMBER => {
+                made.a = self.expression(n.a)
+                made.b = self.same(n.b)
+            }
+            syntax.TAGGED => {
+                made.a = self.expression(n.a)
+                made.b = self.expression(n.b)
+            }
+            syntax.SPREAD | syntax.YIELD | syntax.AWAIT => { made.a = self.expression(n.a) }
+            syntax.TEMPLATE | syntax.ARRAY | syntax.OBJECT | syntax.SEQUENCE | syntax.IMPORT_CALL => { made.a = self.each(n.a) }
+            syntax.PROPERTY | syntax.METHOD_OF | syntax.FIELD => {
+                if (n.f & syntax.SHORTHAND) != 0 {
+                    made.a = self.same(n.a)
+                    made.b = self.target(n.b)
+                } else {
+                    made.a = self.key(n.a, n.f)
+                    made.b = self.expression(n.b)
+                }
+            }
+            syntax.CALL | syntax.NEW => {
+                made.a = self.expression(n.a)
+                made.b = self.each(n.b)
+            }
+            syntax.FUNCTION | syntax.ARROW => {
+                made.a = self.same(n.a)
+                made.b = self.each(n.b)
+                if n.k == syntax.ARROW && (n.f & syntax.BRACES) == 0 { made.c = self.expression(n.c) } else {
+                    made.c = self.block(n.c, true)
+                    let list = self.node(made.c).a
+                    if n.k == syntax.ARROW && self.t.count(list) == 1 {
+                        let only = self.node(self.t.kid(list, 0))
+                        if only.k == syntax.RETURN && only.a >= 0 {
+                            made.c = only.a
+                            made.f = made.f - syntax.BRACES
+                        }
+                    }
+                }
+            }
+            syntax.CLASS => {
+                made.a = self.same(n.a)
+                made.b = self.expression(n.b)
+                made.c = self.each(n.c)
+            }
+            syntax.STATIC_BLOCK => { made.a = self.block(n.a, false) }
+            _ => {}
+        }
+        self.t.push(made)
+    }
+
+    // ---- Statements
+
+    // Whether what it declares is only there in the block around it
+    fn is_lexical(self, n: syntax.Node) -> bool { (n.k == syntax.DECLARE && n.f != syntax.VAR) || n.k == syntax.FUNCTION_STATEMENT || n.k == syntax.CLASS_STATEMENT || n.k == syntax.LABEL }
+
+    fn has_lexical(self, list: i32) -> bool {
+        for k in 0..self.old.count(list) { if self.is_lexical(self.from(self.old.kid(list, k))) { return true } }
+        false
+    }
+
+    fn block(inout self, i: i32, function: bool) -> i32 {
+        if i < 0 { return i }
+        let mut made = self.from(i).copy()
+        made.a = self.statements(made.a, function)
+        self.t.push(made)
+    }
+
+    // What follows `if (...)` or a loop: one statement needs no braces.
+    fn body(inout self, i: i32) -> i32 {
+        if i < 0 { return i }
+        let n = self.from(i)
+        if n.k != syntax.BLOCK { return self.statement(i) }
+        let whole = self.block(i, false)
+        let list = self.node(whole).a
+        let count = self.t.count(list)
+        if count == 0 { return self.make(syntax.EMPTY, 0, n, -1, -1, -1, -1) }
+        if count == 1 && !self.is_lexical(self.node(self.t.kid(list, 0))) { return self.t.kid(list, 0) }
+        whole
+    }
+
+    fn branch(inout self, condition: i32, yes: i32, no: i32, like: syntax.Node) -> i32 {
+        let mut a = self.truth(condition)
+        let (mut x, mut y) = (yes, no)
+        if y >= 0 && self.node(y).k == syntax.EMPTY { y = -1 }
+        if self.node(x).k == syntax.EMPTY {
+            if y < 0 { return self.make(syntax.EXPRESSION, 0, like, a, -1, -1, -1) }
+            a = self.negated(a, like)
+            x = y
+            y = -1
+        }
+        let p = self.node(x)
+        if y < 0 {
+            if p.k == syntax.EXPRESSION {
+                let both = if self.is_not(a) { self.joined(1, "||", like, self.node(a).a, p.a) } else { self.joined(2, "&&", like, a, p.a) }
+                return self.make(syntax.EXPRESSION, 0, like, both, -1, -1, -1)
+            }
+            if p.k == syntax.IF && p.c < 0 {
+                let both = self.joined(2, "&&", like, a, p.a)
+                return self.make(syntax.IF, 0, like, both, p.b, -1, -1)
+            }
+            return self.make(syntax.IF, 0, like, a, x, -1, -1)
+        }
+        let q = self.node(y)
+        if (p.k == syntax.EXPRESSION && q.k == syntax.EXPRESSION) || (p.k == syntax.RETURN && q.k == syntax.RETURN && p.a >= 0 && q.a >= 0) {
+            let either = self.choice(a, p.a, q.a, like)
+            return self.make(p.k, 0, like, either, -1, -1, -1)
+        }
+        if self.is_not(a) { return self.make(syntax.IF, 0, like, self.node(a).a, y, x, -1) }
+        self.make(syntax.IF, 0, like, a, x, y, -1)
+    }
+
+    fn declaration(inout self, i: i32) -> i32 {
+        let n = self.from(i)
+        let mut made = n.copy()
+        let mut all: List[i32] = List.new()
+        let mut constant = false
+        for k in 0..self.old.count(n.a) {
+            let d = self.from(self.old.kid(n.a, k))
+            constant = constant || self.has_written(d.a)
+            all.push(self.declarator(self.old.kid(n.a, k), n.f))
+        }
+        // `let` is shorter, and an assignment to a constant has to stay an error.
+        if n.f == syntax.CONST && !constant { made.f = syntax.LET }
+        made.a = self.t.list(all)
+        self.t.push(made)
+    }
+
+    fn declarator(inout self, i: i32, f: i32) -> i32 {
+        let mut d = self.from(i).copy()
+        d.a = self.target(d.a)
+        d.b = self.expression(d.b)
+        if d.b >= 0 && f == syntax.LET && self.node(d.a).k == syntax.IDENT && self.is_nothing(d.b) { d.b = -1 }
+        self.t.push(d)
+    }
+
+    fn is_nothing(self, i: i32) -> bool { self.node(i).k == syntax.UNARY && self.is_op(self.node(i), "void") && self.node(self.node(i).a).k == syntax.NUM }
+
+    fn has_written(self, i: i32) -> bool {
+        if i < 0 { return false }
+        let n = self.from(i)
+        match n.k {
+            syntax.IDENT => n.a < 0 || self.n.symbols[n.a as usize].written
+            syntax.ARRAY | syntax.OBJECT => {
+                for k in 0..self.old.count(n.a) { if self.has_written(self.old.kid(n.a, k)) { return true } }
+                false
+            }
+            syntax.PROPERTY => self.has_written(n.b)
+            syntax.SPREAD | syntax.ASSIGN => self.has_written(n.a)
+            _ => false
+        }
+    }
+
+    fn statement(inout self, i: i32) -> i32 {
+        if i < 0 { return i }
+        let n = self.from(i)
+        let mut made = n.copy()
+        match n.k {
+            syntax.EXPRESSION | syntax.THROW => { made.a = self.expression(n.a) }
+            syntax.RETURN => {
+                made.a = self.expression(n.a)
+                if made.a >= 0 && self.is_nothing(made.a) { made.a = -1 }
+            }
+            syntax.DECLARE => { return self.declaration(i) }
+            syntax.BLOCK => { return self.block(i, false) }
+            syntax.FUNCTION_STATEMENT | syntax.CLASS_STATEMENT => { made.a = self.expression(n.a) }
+            syntax.IF => {
+                let a = self.expression(n.a)
+                let x = self.body(n.b)
+                let y = self.body(n.c)
+                return self.branch(a, x, y, n)
+            }
+            syntax.FOR => {
+                made.a = if n.a >= 0 && self.from(n.a).k == syntax.DECLARE { self.declaration(n.a) } else { self.expression(n.a) }
+                made.b = self.expression(n.b)
+                if made.b >= 0 { made.b = self.truth(made.b) }
+                made.c = self.expression(n.c)
+                made.d = self.body(n.d)
+            }
+            syntax.FOR_IN | syntax.FOR_OF => {
+                made.a = if self.from(n.a).k == syntax.DECLARE { self.declaration(n.a) } else { self.target(n.a) }
+                made.b = self.expression(n.b)
+                made.c = self.body(n.c)
+            }
+            syntax.WHILE | syntax.DO => {
+                made.a = self.expression(n.a)
+                made.a = self.truth(made.a)
+                made.b = self.body(n.b)
+            }
+            syntax.BREAK | syntax.CONTINUE => { made.a = self.same(n.a) }
+            syntax.LABEL => {
+                made.a = self.same(n.a)
+                made.b = self.statement(n.b)
+            }
+            syntax.SWITCH => {
+                made.a = self.expression(n.a)
+                let mut cases: List[i32] = List.new()
+                for k in 0..self.old.count(n.b) {
+                    let mut c = self.from(self.old.kid(n.b, k)).copy()
+                    c.a = self.expression(c.a)
+                    c.b = self.statements(c.b, false)
+                    cases.push(self.t.push(c))
+                }
+                made.b = self.t.list(cases)
+            }
+            syntax.TRY => {
+                made.a = self.block(n.a, false)
+                made.b = if n.b < 0 { n.b } else { self.target(n.b) }
+                if n.b >= 0 && self.from(n.b).k == syntax.IDENT {
+                    let symbol = self.n.symbols[self.from(n.b).a as usize]
+                    if symbol.count == 1 && !symbol.fixed { made.b = -1 }
+                }
+                made.c = self.block(n.c, false)
+                made.d = self.block(n.d, false)
+            }
+            syntax.IMPORT | syntax.EXPORT => {
+                let mut all: List[i32] = List.new()
+                for k in 0..self.old.count(n.a) {
+                    let mut s = self.from(self.old.kid(n.a, k)).copy()
+                    s.a = self.same(s.a)
+                    s.b = self.same(s.b)
+                    all.push(self.t.push(s))
+                }
+                made.a = self.t.list(all)
+                made.b = self.same(n.b)
+                made.c = self.expression(n.c)
+            }
+            syntax.EXPORT_ALL => {
+                made.a = self.same(n.a)
+                made.b = self.same(n.b)
+                made.c = self.expression(n.c)
+            }
+            syntax.EXPORT_DEFAULT => {
+                let k = self.from(n.a).k
+                made.a = if k == syntax.FUNCTION_STATEMENT || k == syntax.CLASS_STATEMENT { self.statement(n.a) } else { self.expression(n.a) }
+            }
+            syntax.EXPORT_DECLARATION => { made.a = self.statement(n.a) }
+            _ => {}
+        }
+        self.t.push(made)
+    }
+
+    // The statements of an ES module. Each stays on its own, and each variable gets one, so that
+    // those that nobody needs can be left out.
+    fn top(inout self, list: i32) -> i32 {
+        let mut out: List[i32] = List.new()
+        for k in 0..self.old.count(list) {
+            let i = self.old.kid(list, k)
+            let n = self.from(i)
+            let exported = n.k == syntax.EXPORT_DECLARATION
+            let d = if exported { self.from(n.a) } else { n }
+            if d.k == syntax.DECLARE && self.old.count(d.a) > 1 {
+                for j in 0..self.old.count(d.a) {
+                    let one = self.old.kid(d.a, j)
+                    let written = self.has_written(self.from(one).a)
+                    let only = self.declarator(one, d.f)
+                    let made = self.t.list(List[only])
+                    let mut s = self.make(syntax.DECLARE, if d.f == syntax.CONST && !written { syntax.LET } else { d.f }, d, made, -1, -1, -1)
+                    if exported { s = self.make(syntax.EXPORT_DECLARATION, n.f, n, s, -1, -1, -1) }
+                    out.push(s)
+                }
+                continue
+            }
+            let mut s = self.statement(i)
+            // A statement comes after all that is in it.
+            if s as usize + 1 != self.t.nodes.len() { s = self.t.push(self.node(s)) }
+            out.push(s)
+        }
+        self.t.list(out)
+    }
+
+    // Adds a statement to those before it; what is in a block without variables needs no block, and
+    // what comes after a jump never runs.
+    fn add(inout self, i: i32, inout out: List[i32]) {
+        let n = self.from(i)
+        if n.k == syntax.EMPTY { return }
+        if n.k == syntax.BLOCK && !self.has_lexical(n.a) {
+            for k in 0..self.old.count(n.a) { self.add(self.old.kid(n.a, k), inout out) }
+            return
+        }
+        if out.len() > 0 && ends(self.node(out[out.len() - 1]).k) && (n.k == syntax.EXPRESSION || ends(n.k)) { return }
+        self.put(self.statement(i), inout out)
+    }
+
+    // The same for one of the new tree
+    fn put(inout self, i: i32, inout out: List[i32]) {
+        let n = self.node(i)
+        if n.k == syntax.EMPTY { return }
+        if n.k == syntax.IF && n.c >= 0 && self.leaves(n.b) {
+            // No `else` after `return`
+            let other = self.node(n.c)
+            let mut lexical = self.is_lexical(other)
+            if other.k == syntax.BLOCK { for k in 0..self.t.count(other.a) { lexical = lexical || self.is_lexical(self.node(self.t.kid(other.a, k))) } }
+            if !lexical {
+                self.t.nodes[i as usize].c = -1
+                out.push(i)
+                if other.k == syntax.BLOCK { for k in 0..self.t.count(other.a) { self.put(self.t.kid(other.a, k), inout out) } } else { self.put(n.c, inout out) }
+                return
+            }
+        }
+        out.push(i)
+    }
+
+    // Whether what follows the statement is never reached
+    fn leaves(self, i: i32) -> bool {
+        let n = self.node(i)
+        if n.k == syntax.BLOCK {
+            let count = self.t.count(n.a)
+            return count > 0 && self.leaves(self.t.kid(n.a, count - 1))
+        }
+        ends(n.k)
+    }
+
+    fn statements(inout self, list: i32, function: bool) -> i32 {
+        let mut all: List[i32] = List.new()
+        for k in 0..self.old.count(list) { self.add(self.old.kid(list, k), inout all) }
+        if function && all.len() > 0 {
+            let last = self.node(all[all.len() - 1])
+            if last.k == syntax.RETURN && last.a < 0 { let gone = all.pop() }
+        }
+        // Expressions that follow each other become one.
+        let mut runs: List[i32] = List.new()
+        let mut k: usize = 0
+        while k < all.len() {
+            let mut end = k
+            while end < all.len() && self.node(all[end]).k == syntax.EXPRESSION { end += 1 }
+            if end < k + 2 {
+                runs.push(all[k])
+                k += 1
+                continue
+            }
+            let mut parts: List[i32] = List.new()
+            for j in k..end {
+                let e = self.node(all[j]).a
+                if self.node(e).k == syntax.SEQUENCE { for x in 0..self.t.count(self.node(e).a) { parts.push(self.t.kid(self.node(e).a, x)) } } else { parts.push(e) }
+            }
+            let l = self.t.list(parts)
+            let e = self.make(syntax.SEQUENCE, 0, self.node(all[k]), l, -1, -1, -1)
+            runs.push(self.make(syntax.EXPRESSION, 0, self.node(all[k]), e, -1, -1, -1))
+            k = end
+        }
+        // From the end, each with the one after it
+        let mut out: List[i32] = List.new()
+        while runs.len() > 0 {
+            let i = runs.pop().unwrap()
+            if out.len() == 0 {
+                out.push(i)
+                continue
+            }
+            let next = out[out.len() - 1]
+            let n = self.node(i)
+            let m = self.node(next)
+            let takes = ((m.k == syntax.RETURN || m.k == syntax.THROW || m.k == syntax.EXPRESSION) && m.a >= 0) || m.k == syntax.IF || m.k == syntax.SWITCH
+            if n.k == syntax.EXPRESSION && takes {
+                let both = self.sequence(n.a, m.a)
+                self.t.nodes[next as usize].a = both
+                continue
+            }
+            if n.k == syntax.EXPRESSION && m.k == syntax.FOR && m.a < 0 {
+                self.t.nodes[next as usize].a = n.a
+                continue
+            }
+            if n.k == syntax.IF && n.c < 0 && m.k == syntax.RETURN && m.a >= 0 && self.node(n.b).k == syntax.RETURN && self.node(n.b).a >= 0 {
+                let either = self.choice(n.a, self.node(n.b).a, m.a, n)
+                let made = self.make(syntax.RETURN, 0, n, either, -1, -1, -1)
+                out[out.len() - 1] = made
+                continue
+            }
+            if n.k == syntax.DECLARE && takes {
+                let left = self.moved(n, m.a, next)
+                if left >= 0 {
+                    // The variable is gone; what else was declared stays.
+                    if left > 0 { self.t.nodes[i as usize].a = self.shorter(n.a) } else { continue }
+                    // Another one may go the same way.
+                    runs.push(i)
+                    continue
+                }
+            }
+            out.push(i)
+        }
+        let mut turned: List[i32] = List.new()
+        while out.len() > 0 { turned.push(out.pop().unwrap()) }
+        self.t.list(turned)
+    }
+
+    // The list without its last
+    fn shorter(inout self, list: i32) -> i32 {
+        let mut out: List[i32] = List.new()
+        for k in 0..self.t.count(list) - 1 { out.push(self.t.kid(list, k)) }
+        self.t.list(out)
+    }
+
+    // ---- Variables that are read once, at once
+
+    // Puts the value of the last variable of a declaration where the next statement, whose
+    // expression is `e`, reads it first and nothing else ever does. Returns how many are left, or -1
+    // if it has to stay.
+    fn moved(inout self, declaration: syntax.Node, e: i32, next: i32) -> i32 {
+        let count = self.t.count(declaration.a)
+        let d = self.node(self.t.kid(declaration.a, count - 1))
+        let s = self.variable(d.a)
+        if s < 0 || d.b < 0 { return -1 }
+        let symbol = self.n.symbols[s as usize]
+        if symbol.count != 2 || symbol.fixed || (symbol.scope == 0 && self.t.esm) || symbol.written { return -1 }
+        // These take their name from the variable.
+        let k = self.node(d.b).k
+        if (k == syntax.FUNCTION || k == syntax.ARROW || k == syntax.CLASS) && self.node(d.b).a < 0 { return -1 }
+        let made = self.put_first(e, s, d.b)
+        if made < 0 { return -1 }
+        self.t.nodes[next as usize].a = made
+        count - 1
+    }
+
+    // Whether it is the same at any time and does nothing
+    fn is_still(self, i: i32) -> bool {
+        let n = self.node(i)
+        match n.k {
+            syntax.NUM | syntax.STR | syntax.LITERAL | syntax.THIS | syntax.FUNCTION | syntax.ARROW => true
+            syntax.IDENT => {
+                if self.variable(i) < 0 { return false }
+                let symbol = self.n.symbols[n.a as usize]
+                !symbol.written && (symbol.how == names.BY_CONST || symbol.how == names.BY_FUNCTION)
+            }
+            _ => false
+        }
+    }
+
+    // Puts `value` where `e` reads the variable `s`, if that is the first thing that `e` does.
+    // Returns the new expression, or -1.
+    fn put_first(inout self, e: i32, s: i32, value: i32) -> i32 {
+        if e < 0 { return -1 }
+        let n = self.node(e)
+        match n.k {
+            syntax.IDENT => {
+                if self.variable(e) != s { return -1 }
+                // `(a?.b).c` is not `a?.b.c`.
+                self.t.nodes[value as usize].f = self.node(value).f | syntax.PAREN
+                return value
+            }
+            syntax.MEMBER | syntax.INDEX | syntax.CONDITIONAL | syntax.AWAIT | syntax.UNARY => {
+                if n.k == syntax.UNARY && (self.is_op(n, "delete") || self.is_op(n, "typeof")) { return -1 }
+                let made = self.put_first(n.a, s, value)
+                if made >= 0 {
+                    self.t.nodes[e as usize].a = made
+                    return e
+                }
+                if n.k == syntax.INDEX && self.is_still(n.a) && self.variable(n.a) != s {
+                    let key = self.put_first(n.b, s, value)
+                    if key >= 0 {
+                        self.t.nodes[e as usize].b = key
+                        return e
+                    }
+                }
+                return -1
+            }
+            syntax.BINARY => {
+                let made = self.put_first(n.a, s, value)
+                if made >= 0 {
+                    self.t.nodes[e as usize].a = made
+                    return e
+                }
+                let logical = self.is_op(n, "&&") || self.is_op(n, "||") || self.is_op(n, "??")
+                if logical || !self.is_still(n.a) { return -1 }
+                let right = self.put_first(n.b, s, value)
+                if right < 0 { return -1 }
+                self.t.nodes[e as usize].b = right
+                return e
+            }
+            syntax.ASSIGN => {
+                if !self.is_op(n, "=") || self.variable(n.a) < 0 || self.variable(n.a) == s { return -1 }
+                let made = self.put_first(n.b, s, value)
+                if made < 0 { return -1 }
+                self.t.nodes[e as usize].b = made
+                return e
+            }
+            syntax.SEQUENCE | syntax.ARRAY => { return if self.put_in_list(n.a, s, value, n.k == syntax.SEQUENCE) { e } else { -1 } }
+            syntax.CALL | syntax.NEW => {
+                if self.is_still(n.a) && self.variable(n.a) != s { return if self.put_in_list(n.b, s, value, false) { e } else { -1 } }
+                // What is called decides `this`, and `new` reads calls differently.
+                if self.node(n.a).k == syntax.IDENT || n.k == syntax.NEW { return -1 }
+                let made = self.put_first(n.a, s, value)
+                if made < 0 { return -1 }
+                self.t.nodes[e as usize].a = made
+                return e
+            }
+            _ => { return -1 }
+        }
+    }
+
+    fn put_in_list(inout self, list: i32, s: i32, value: i32, only_first: bool) -> bool {
+        for k in 0..self.t.count(list) {
+            let i = self.t.kid(list, k)
+            let made = self.put_first(i, s, value)
+            if made >= 0 {
+                self.t.kids[(list + 1 + k) as usize] = made
+                return true
+            }
+            if only_first || !self.is_still(i) { return false }
+        }
+        false
+    }
+}

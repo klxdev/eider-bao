@@ -18,10 +18,12 @@ pub type Printer = {
     depth: i32,
     start: usize, // where a statement starts, if nothing of it is written yet
     no_in: bool,
+    declared: usize, // where a declaration ended that the next one can go on with
+    how: i32, // and whether that was `var`, `let` or `const`
 }
 
 pub fn printer(t: syntax.Tree, texts: List[Text], short: bool) -> Printer {
-    Printer(t, texts, Map.new(), Map.new(), Map.new(), short, List.new(), List.new(), 0, 1000000000, false)
+    Printer(t, texts, Map.new(), Map.new(), Map.new(), short, List.new(), List.new(), 0, 1000000000, false, 1000000000, 0)
 }
 
 // How tightly an expression holds together. Binary operators are 2 more than in the parser.
@@ -184,7 +186,8 @@ impl Printer {
                 self.source(i)
                 self.out.push(41)
             }
-            syntax.WORD | syntax.PRIVATE_NAME | syntax.NUM | syntax.STR | syntax.REGEX | syntax.THIS | syntax.SUPER => { self.source(i) }
+            syntax.NUM => { self.put(if self.short { short_number(self.t.text(i)) } else { self.t.text(i) }) }
+            syntax.WORD | syntax.PRIVATE_NAME | syntax.STR | syntax.REGEX | syntax.THIS | syntax.SUPER => { self.source(i) }
             syntax.LITERAL => {
                 let c = self.t.src[n.s as usize]
                 if self.short && c != 110 {
@@ -330,7 +333,10 @@ impl Printer {
         self.gap()
         self.put(op)
         self.gap()
-        if p == 13 { self.expression(n.b, 13) } else { self.operand(n.b, op, p + 1) }
+        if p == 13 { self.expression(n.b, 13) } else if self.short && self.node(n.b).k == syntax.BINARY && op.len() == 2 && (op[0] == 38 || op[0] == 124) && bytes.eq(op, self.operator(self.node(n.b))) {
+            // a && (b && c) is a && b && c
+            self.expression(n.b, p)
+        } else { self.operand(n.b, op, p + 1) }
     }
 
     // `??` does not stand beside `||` and `&&` without brackets.
@@ -562,6 +568,8 @@ impl Printer {
     fn close(inout self, full: bool) {
         if full { self.line() }
         if self.short && self.last() == 59 { let c = self.out.pop() }
+        // The brace takes the semicolon's place: the next declaration must not go on with this one.
+        self.declared = 1000000000
         self.out.push(125)
     }
 
@@ -590,6 +598,7 @@ impl Printer {
         self.line()
         self.depth -= 1
         self.statement(i)
+        self.declared = 1000000000
     }
 
     // An empty statement whose semicolon must not go before a brace.
@@ -642,8 +651,14 @@ impl Printer {
             if braces { self.out.push(41) }
             return
         }
-        self.say(if n.f == syntax.VAR { "var" } else if n.f == syntax.LET { "let" } else { "const" })
-        self.space()
+        if self.out.len() == self.declared && self.how == n.f {
+            // let a=1,b=2 for two declarations
+            let semicolon = self.out.pop()
+            self.out.push(44)
+        } else {
+            self.say(if n.f == syntax.VAR { "var" } else if n.f == syntax.LET { "let" } else { "const" })
+            self.space()
+        }
         for k in 0..self.t.count(n.a) {
             if k > 0 { self.comma() }
             let d = self.node(self.t.kid(n.a, k))
@@ -685,6 +700,10 @@ impl Printer {
             syntax.DECLARE => {
                 self.declaration(i)
                 self.out.push(59)
+                if self.short && !self.lifted.contains(i) {
+                    self.declared = self.out.len()
+                    self.how = n.f
+                }
             }
             syntax.BLOCK => { self.body(i) }
             syntax.EMPTY => { self.out.push(59) }
@@ -791,6 +810,7 @@ impl Printer {
                 self.out.push(58)
                 self.gap()
                 self.statement(n.b)
+                self.declared = 1000000000
             }
             syntax.SWITCH => {
                 self.head("switch")
@@ -925,4 +945,28 @@ impl Printer {
             }
         }
     }
+}
+
+// 0.5 is .5, 1000 is 1e3, 0xff is 255.
+fn short_number(text: List[u8]) -> List[u8] {
+    let n = text.len()
+    if n < 3 { return text }
+    if text[0] == 48 && text[1] == 46 { return bytes.slice(text, 1, n) }
+    if text[0] == 48 && (text[1] == 120 || text[1] == 88) {
+        if n > 12 { return text }
+        let mut value: u64 = 0
+        for c in bytes.slice(text, 2, n) {
+            let digit = if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 48 && c <= 57 { c - 48 } else { 99 }
+            if digit == 99 { return text }
+            value = value * 16 + digit as u64
+        }
+        let decimal = short_number(bytes.from_u64(value))
+        return if decimal.len() < n { decimal } else { text }
+    }
+    if text[0] == 48 { return text }
+    for c in text { if c < 48 || c > 57 { return text } }
+    let mut end = n
+    while end > 1 && text[end - 1] == 48 { end -= 1 }
+    if n - end < 3 { return text }
+    bytes.concat(bytes.slice(text, 0, end), bytes.concat(b("e"), bytes.from_u64((n - end) as u64)))
 }

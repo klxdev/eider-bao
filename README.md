@@ -36,7 +36,7 @@ run on the server and in the browser.
   `node_modules/.bin`; `bao <name>` does too when there is no such file. Commands written for
   Node run on `bao` when there is no Node on the PATH. `-e` and `-p` take code, `-` reads it.
 - **Bundles.** `bao build main.ts --outfile app.js` puts a program and its packages in one file, for
-  `bao`, Node or browsers (`--target`), without the parts that are not used. `--minify`,
+  `bao`, Node or browsers (`--target`), without the parts that are not used, also of what `import()` loads. `--minify`,
   `--sourcemap`, `--external`, `--define` and `--format` (`esm`, `cjs`, `iife`) are as in Bun, and
   `Bao.build` does the same for programs. With `--splitting`, what `import()` loads and what several
   programs share get files of their own, and modules still run in the order the program says;
@@ -124,5 +124,7 @@ minutes on 4 cores and 1 GB of disk. Later builds reuse `engine/out`. CI keeps e
 build as a workflow artifact with its checksum.
 
 ## Licence
+
+Copyright 2026 klxdev. Licensed under the [Apache License, Version 2.0](LICENSE).
 
 The engine is JavaScriptCore, parts of which are under the LGPL: see [NOTICE.md](NOTICE.md).

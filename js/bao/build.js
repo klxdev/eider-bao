@@ -13,7 +13,7 @@ module.exports = async (options) => {
     const args = ['build', '--json', ...list(entrypoints).map((file) => resolve(root ?? '', file)), '--outdir', to, '--target', String(target)];
     if (format) args.push('--format', String(format));
     if (minify === true) args.push('--minify');
-    else if (minify) for (const part of ['whitespace', 'identifiers']) if (minify[part]) args.push(`--minify-${part}`);
+    else if (minify) for (const part of ['whitespace', 'syntax', 'identifiers']) if (minify[part]) args.push(`--minify-${part}`);
     if (sourcemap && sourcemap !== 'none') args.push(`--sourcemap=${sourcemap === true ? 'linked' : sourcemap}`);
     if (splitting) args.push('--splitting');
     for (const name of list(external)) args.push('--external', name);

@@ -18,6 +18,7 @@ import bao_core.packages
 import bao_core.print
 import bao_core.resolve
 import bao_core.shape
+import bao_core.shorten
 import bao_core.syntax
 
 pub type Options = {
@@ -25,6 +26,7 @@ pub type Options = {
     browser: bool,
     short: bool, // no spaces
     rename: bool, // short names
+    rewrite: bool, // shorter statements and expressions
     format: Format,
     maps: bool,
     external: List[List[u8]],
@@ -46,7 +48,8 @@ pub type Export = | Local(i32) | From(i32, List[u8]) // a symbol; or a name of a
 
 pub type Found = | Missing | Symbol(i32, i32) | Member(i32, i32, List[u8]) // module and symbol; and a name in it
 
-pub type Dep = { node: i32, to: i32, how: How }
+// `picks` are the names that are used of what `import()` gives, or None if that is not known.
+pub type Dep = { node: i32, to: i32, how: How, picks: Option[List[List[u8]]] }
 pub type How = | Import | Require | Dynamic
 
 // A statement of an ES module.
@@ -75,6 +78,8 @@ pub type Bundled = {
     object: i32, // symbols: the object with its exports,
     runs: i32, // the function that runs it
     whole: bool, // `object` is needed
+    full: bool, // with all names, not only `some`
+    some: Map[List[u8], bool],
     sets: i32, // the function that sets `object` of a CommonJS module, with `split`
 }
 
@@ -106,7 +111,7 @@ fn no_tree() -> syntax.Tree { syntax.Tree(List.new(), List.new(), List.new(), 0,
 
 fn bundled(file: List[u8], kind: Kind) -> Bundled {
     Bundled(file, List.new(), kind, no_tree(), names.none(), List.new(), Map.new(), List.new(), List.new(), List.new(), Map.new(), Map.new(),
-        false, false, false, false, false, false, false, -1, -1, false, -1)
+        false, false, false, false, false, false, false, -1, -1, false, false, Map.new(), -1)
 }
 
 /// The text of a string literal.
@@ -233,7 +238,12 @@ impl Linker {
         let outside = if common { List[b("exports"), b("module")] } else { List.new() }
         let (t, n) = names.bind(self.all[i as usize].t, outside)
         let (cut, changed) = shape.fold(t, n, self.opt.define)
-        let (t2, n2) = if changed { names.bind(cut, outside) } else { (cut, n) }
+        let (mut t2, mut n2) = if changed { names.bind(cut, outside) } else { (cut, n) }
+        if self.opt.rewrite && !self.all[i as usize].data {
+            let (t3, n3) = names.bind(shorten.shorten(t2, n2), outside)
+            t2 = t3
+            n2 = n3
+        }
         let name = title(self.all[i as usize].file)
         self.all[i as usize].t = t2
         self.all[i as usize].n = n2
@@ -274,8 +284,9 @@ impl Linker {
             } else { continue }
             if self.node(m, argument).k != syntax.STR { continue }
             let specifier = self.string(m, argument)
+            let picks = if how == Dynamic { self.picked(m, i) } else { None }
             match self.module_for(specifier, m, how == Require) {
-                Ok(to) => { self.all[m as usize].deps.push(Dep(i, to, how)) }
+                Ok(to) => { self.all[m as usize].deps.push(Dep(i, to, how, picks)) }
                 Err(e) => {
                     // Programs look for modules that need not be there: only one that is missing
                     // when it runs is an error.
@@ -286,6 +297,78 @@ impl Linker {
             }
         }
         Ok(())
+    }
+
+    // The names that a program uses of `import()` at node `i`: `const { a } = await import(...)`,
+    // `(await import(...)).a`, `const x = await import(...)` if `x` only stands in `x.a`, and the
+    // same for the parameter in `import(...).then((x) => ...)`.
+    fn picked(self, m: i32, i: i32) -> Option[List[List[u8]]] {
+        if self.all[m as usize].n.evals { return None }
+        let mut out: List[List[u8]] = List.new()
+        let mut found = false
+        for k in 0..self.all[m as usize].t.nodes.len() as i32 {
+            let n = self.node(m, k)
+            if n.k == syntax.AWAIT && n.a == i {
+                let mut used = false
+                for j in 0..self.all[m as usize].t.nodes.len() as i32 {
+                    let p = self.node(m, j)
+                    if p.k == syntax.DECLARATOR && p.b == k {
+                        for name in self.names_in(m, p.a)? { out.push(name) }
+                    } else if p.k == syntax.MEMBER && p.a == k {
+                        if self.node(m, p.b).k != syntax.WORD { return None }
+                        out.push(self.string(m, p.b))
+                    } else if p.k != syntax.EXPRESSION || p.a != k { continue }
+                    used = true
+                }
+                if !used { return None }
+                found = true
+            } else if n.k == syntax.MEMBER && n.a == i {
+                if !bytes.eq(self.all[m as usize].t.text(n.b), b("then")) { return None }
+                let mut used = false
+                for j in 0..self.all[m as usize].t.nodes.len() as i32 {
+                    let p = self.node(m, j)
+                    if p.k != syntax.CALL || p.a != k { continue }
+                    if self.all[m as usize].t.count(p.b) != 1 { return None }
+                    let f = self.node(m, self.all[m as usize].t.kid(p.b, 0))
+                    if f.k != syntax.ARROW || self.all[m as usize].t.count(f.b) > 1 { return None }
+                    if self.all[m as usize].t.count(f.b) == 1 { for name in self.names_in(m, self.all[m as usize].t.kid(f.b, 0))? { out.push(name) } }
+                    used = true
+                }
+                if !used { return None }
+                found = true
+            }
+        }
+        if found { Some(out) } else { None }
+    }
+
+    // The names that are taken from what a pattern or variable gets.
+    fn names_in(self, m: i32, pattern: i32) -> Option[List[List[u8]]] {
+        let n = self.node(m, pattern)
+        let mut out: List[List[u8]] = List.new()
+        if n.k == syntax.OBJECT {
+            for k in 0..self.all[m as usize].t.count(n.a) {
+                let p = self.node(m, self.all[m as usize].t.kid(n.a, k))
+                if p.k != syntax.PROPERTY || (p.f & syntax.COMPUTED) != 0 || (self.node(m, p.a).k != syntax.WORD && self.node(m, p.a).k != syntax.STR && self.node(m, p.a).k != syntax.IDENT) { return None }
+                out.push(self.string(m, p.a))
+            }
+            return Some(out)
+        }
+        if n.k != syntax.IDENT || n.a < 0 { return None }
+        let symbol = self.all[m as usize].n.symbols[n.a as usize].copy()
+        if symbol.written || symbol.fixed || symbol.scope < 0 { return None }
+        for (name, e) in self.all[m as usize].exports {
+            match e {
+                Local(s) => { if s == n.a { return None } }
+                _ => {}
+            }
+        }
+        for x in self.all[m as usize].t.nodes {
+            if x.k != syntax.MEMBER || self.node(m, x.b).k != syntax.WORD { continue }
+            let o = self.node(m, x.a)
+            if o.k == syntax.IDENT && o.a == n.a { out.push(self.string(m, x.b)) }
+        }
+        // Each other place where it stands could do anything with it.
+        if out.len() as i32 + 1 != symbol.count { None } else { Some(out) }
     }
 
     // Whether the node is inside a `try`.
@@ -311,7 +394,7 @@ impl Linker {
                 return Err(self.cannot(m, node, say(List[b("Cannot find module '"), specifier, b("': "), e])))
             }
         }
-        self.all[m as usize].deps.push(Dep(node, to, Import))
+        self.all[m as usize].deps.push(Dep(node, to, Import, None))
         Ok(to)
     }
 
@@ -544,8 +627,9 @@ impl Linker {
 
     fn need_object(inout self, m: i32) {
         self.include(m)
-        if self.all[m as usize].whole { return }
+        if self.all[m as usize].full { return }
         self.all[m as usize].whole = true
+        self.all[m as usize].full = true
         if self.all[m as usize].kind != Es { return }
         for name in self.names_of(m, 0) {
             // Inside itself a wrapped module's exports are its own symbols.
@@ -553,6 +637,42 @@ impl Linker {
             self.need(f)
         }
         for s in self.all[m as usize].stars.copy() { if self.all[s as usize].kind != Es { self.need(self.find(s, b("*"), 0)) } }
+    }
+
+    // Only some names of a module's exports. The object has no others then, or with `split` the file.
+    fn need_some(inout self, m: i32, picks: Option[List[List[u8]]], object: bool) {
+        let names = self.names_of(m, 0)
+        let mut all = self.is_vague(m, 0)
+        // `await` calls it
+        for name in names { if is(name, "then") { all = true } }
+        let wanted = match picks {
+            Some(w) => if all { names } else { w }
+            None => {
+                all = true
+                names
+            }
+        }
+        if all && (object || self.is_vague(m, 0)) {
+            self.need_object(m)
+            return
+        }
+        self.include(m)
+        if object && self.all[m as usize].kind == Es { self.all[m as usize].whole = true }
+        for name in wanted {
+            if self.all[m as usize].some.contains(name) { continue }
+            self.all[m as usize].some.insert(name, true)
+            let f = self.inside(m, name)
+            self.need(f)
+        }
+    }
+
+    /// Whether anything asks for this export, once all is linked.
+    fn is_asked(self, m: i32, name: List[u8]) -> bool {
+        if self.all[m as usize].full || self.all[m as usize].some.contains(name) { return true }
+        match self.root_of.get(m) {
+            Some(r) => self.roots[r as usize].entry
+            None => false
+        }
     }
 
     // What an export of `m` is, seen from the module itself.
@@ -581,17 +701,16 @@ impl Linker {
     }
 
     // The module runs, and all that it exports is there.
-    fn need_root(inout self, m: i32, entry: bool) -> Result[(), List[u8]] {
+    fn need_root(inout self, m: i32) -> Result[(), List[u8]] {
         self.include(m)
         if self.all[m as usize].kind != Es { return Ok(()) }
         for name in self.names_of(m, 0) {
             let f = self.inside(m, name)
             match f {
-                Missing => { if entry && !self.all[m as usize].typed { return Err(say(List[self.shown(m), b(" exports '"), name, b("', which is not there")])) } }
+                Missing => { if !self.all[m as usize].typed { return Err(say(List[self.shown(m), b(" exports '"), name, b("', which is not there")])) } }
                 _ => { self.need(f) }
             }
         }
-        if !entry && self.is_vague(m, 0) { self.need_object(m) }
         Ok(())
     }
 
@@ -639,13 +758,11 @@ impl Linker {
                 if d.how != Import && d.node >= from && d.node < to {
                     if self.opt.split && d.how == Dynamic && self.all[d.to as usize].kind != External {
                         let r = self.root_of.get(d.to).unwrap()
-                        if !self.roots[r as usize].live {
-                            self.roots[r as usize].live = true
-                            self.need_root(d.to, false)?
-                        }
+                        self.roots[r as usize].live = true
+                        if self.all[d.to as usize].kind != Es { self.include(d.to) } else { self.need_some(d.to, d.picks, false) }
                         continue
                     }
-                    if self.all[d.to as usize].kind == Es { self.need_object(d.to) } else { self.include(d.to) }
+                    if self.all[d.to as usize].kind != Es { self.include(d.to) } else { self.need_some(d.to, d.picks, true) }
                 }
             }
             if kind == syntax.IMPORT || kind == syntax.EXPORT { continue }
@@ -832,7 +949,7 @@ pub fn link(entries: List[(List[u8], List[u8])], opt: Options) -> Result[Linker,
             }
         }
     }
-    for r in l.roots.copy() { if r.entry { l.need_root(r.m, true)? } }
+    for r in l.roots.copy() { if r.entry { l.need_root(r.m)? } }
     l.trace()?
     Ok(l)
 }

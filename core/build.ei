@@ -18,7 +18,7 @@ fn say(parts: List[List[u8]]) -> List[u8] {
     out
 }
 
-const HELP: str = "usage: bao build <file>... [options]\n\nPuts each program in one file with all its modules, without what it does not use.\n\n  --outdir <directory>    Where the files go (default: dist)\n  --outfile <file>        The name of the only file; - prints it\n  --target <target>       bao (the default), node or browser\n  --format <format>       esm (the default), cjs or iife\n  --minify                As short as possible; also --minify-whitespace and --minify-identifiers\n  --sourcemap [<kind>]    linked (the default), inline or external\n  --splitting             Files of their own for what import() loads and what several files need\n  --external <name>       Leaves a module to be imported when the program runs; may have a *\n  --define <name>=<value> JavaScript to put in place of a global name, such as process.env.NODE_ENV\n"
+const HELP: str = "usage: bao build <file>... [options]\n\nPuts each program in one file with all its modules, without what it does not use.\n\n  --outdir <directory>    Where the files go (default: dist)\n  --outfile <file>        The name of the only file; - prints it\n  --target <target>       bao (the default), node or browser\n  --format <format>       esm (the default), cjs or iife\n  --minify                As short as possible; also --minify-whitespace,\n                          --minify-syntax and --minify-identifiers\n  --sourcemap [<kind>]    linked (the default), inline or external\n  --splitting             Files of their own for what import() loads and what several files need\n  --external <name>       Leaves a module to be imported when the program runs; may have a *\n  --define <name>=<value> JavaScript to put in place of a global name, such as process.env.NODE_ENV\n"
 
 // With `--json`, for Bao.build, the answer is on the standard output.
 fn fail_as(text: List[u8], report: bool) uses io, fs {
@@ -93,7 +93,7 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
         Ok(d) => d
         Err(e) => List.new()
     }
-    let mut opt = link.Options(root, false, false, false, link.Esm, false, List.new(), false, List.new())
+    let mut opt = link.Options(root, false, false, false, false, link.Esm, false, List.new(), false, List.new())
     let mut entries: List[List[u8]] = List.new()
     let mut outdir = b("dist")
     let mut outfile: List[u8] = List.new()
@@ -127,6 +127,11 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
         if is(option, "--minify") {
             opt.short = true
             opt.rename = true
+            opt.rewrite = true
+            continue
+        }
+        if is(option, "--minify-syntax") {
+            opt.rewrite = true
             continue
         }
         if is(option, "--minify-whitespace") {

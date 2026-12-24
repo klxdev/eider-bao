@@ -1,0 +1,7 @@
+{
+  "namespaces": [
+    "eider::repository::eider-bao",
+    "eider::software.project",
+    "me::preferences"
+  ]
+}

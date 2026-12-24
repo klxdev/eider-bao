@@ -62,7 +62,7 @@ declare module 'bao' {
     outdir?: string;
     target?: 'browser' | 'bao' | 'node';
     format?: 'esm' | 'cjs' | 'iife';
-    minify?: boolean | { whitespace?: boolean; identifiers?: boolean };
+    minify?: boolean | { whitespace?: boolean; syntax?: boolean; identifiers?: boolean };
     sourcemap?: boolean | 'none' | 'linked' | 'inline' | 'external';
     external?: string[];
     /** Files of their own for what `import()` loads and what several entry points share. */

@@ -12,6 +12,8 @@ for dir in "$here"/cases/*/; do
     # shellcheck disable=SC2086
     "$bao" build "$dir/main.mjs" --outfile "$tmp/case.mjs" $options > "$tmp/case.log" 2>&1 && "$bao" "$tmp/case.mjs" 2>&1 | diff "$dir/expected.out" - > "$tmp/case.diff" ||
       { failed=1; echo "FAIL $(basename "$dir") ($options)"; cat "$tmp/case.log" "$tmp/case.diff" | head -12; }
+    # What cases/picks says is not used must not be in the output.
+    grep -o 'LEFT-OUT-[0-9]*' "$tmp/case.mjs" > "$tmp/case.left" && [[ $options != *sourcemap* ]] && { failed=1; echo "FAIL $(basename "$dir") ($options): holds" $(cat "$tmp/case.left"); }
   done
 done
 # Two programs that share files. What they print is from Node, without a bundler.

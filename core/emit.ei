@@ -433,6 +433,7 @@ impl Emitter {
         let mut sorted = self.l.names_of(m, 0)
         sort.sort_in_place_by(inout sorted, |p: List[u8], q: List[u8]| -> Ordering bytes.compare(p, q).compare(0))
         for name in sorted {
+            if !self.l.is_asked(m, name) { continue }
             let f = self.l.inside(m, name)
             match f {
                 link.Missing => { continue }
@@ -660,6 +661,7 @@ impl Emitter {
             let esm = self.l.opt.format == link.Esm
             let mut parts: List[u8] = List.new()
             for name in self.l.names_of(entry, 0) {
+                if !self.l.is_asked(entry, name) { continue }
                 let f = self.l.inside(entry, name)
                 match f {
                     link.Missing => { continue }
@@ -837,6 +839,7 @@ impl Emitter {
             let root = self.l.root_of.contains(m) && !object
             if self.l.all[m as usize].whole || root {
                 for name in self.l.names_of(m, 0) {
+                    if !self.l.is_asked(m, name) { continue }
                     if let Some(x) = symbol_of(self.l.inside(m, name)) {
                         if self.l.all[m as usize].whole { self.refs[m as usize].push(x) }
                         if root { self.exported[m as usize].push(x) }

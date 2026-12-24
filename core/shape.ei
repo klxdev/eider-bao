@@ -131,6 +131,8 @@ pub fn pure(t: syntax.Tree, n: names.Names, i: i32) -> bool {
             let c = t.src[x.c as usize]
             let same = x.d == 3 && (c == 61 || c == 33)
             let logical = x.d == 2 && (c == 38 || c == 124 || c == 63)
+            let l = t.nodes[x.a as usize]
+            if l.k == syntax.UNARY && t.src[l.c as usize] == 116 && t.nodes[x.b as usize].k == syntax.STR { return pure(t, n, x.a) } // typeof x == "..."
             if !same && !logical && !(plain(t.nodes[x.a as usize].k) && plain(t.nodes[x.b as usize].k)) { return false }
             pure(t, n, x.a) && pure(t, n, x.b)
         }
