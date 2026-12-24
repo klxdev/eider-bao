@@ -1,0 +1,185 @@
+// package.json and bao.lock as JSON: reading, and writing as npm does.
+import core.sys
+import std.bytes
+import std.fs
+import std.sort
+import json
+
+pub type Failure = List[u8]
+
+pub fn b(s: str) -> List[u8] { sys.lit(s) }
+
+pub fn say(parts: List[List[u8]]) -> List[u8] { bytes.join(parts, List.new()) }
+
+pub fn string_field(d: json.Doc, id: u32, key: str) -> Option[List[u8]] {
+    match json.field(d, id, key) {
+        Some(v) => json.as_str(d, v)
+        None => None
+    }
+}
+
+/// The keys and string values of an object.
+pub fn pairs(d: json.Doc, id: u32, key: str) -> List[(List[u8], List[u8])] { object(d, json.field(d, id, key)) }
+
+fn object(d: json.Doc, at: Option[u32]) -> List[(List[u8], List[u8])] {
+    let mut out: List[(List[u8], List[u8])] = List.new()
+    match at {
+        Some(o) => {
+            if json.kind(d, o) == json.OBJECT {
+                for i in 0..json.len(d, o) {
+                    match json.as_str(d, json.val_at(d, o, i).unwrap()) {
+                        Some(v) => { out.push((json.as_str(d, json.key_at(d, o, i).unwrap()).unwrap(), v)) }
+                        None => {}
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+/// A list of strings, or one string as a list of it.
+pub fn strings(d: json.Doc, id: u32, key: str) -> List[List[u8]] {
+    let mut out: List[List[u8]] = List.new()
+    match json.field(d, id, key) {
+        Some(v) => {
+            match json.as_str(d, v) {
+                Some(s) => { out.push(s) }
+                None => {
+                    if json.kind(d, v) == json.ARRAY {
+                        for i in 0..json.len(d, v) {
+                            match json.as_str(d, json.at(d, v, i).unwrap()) {
+                                Some(s) => { out.push(s) }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+    out
+}
+
+/// JSON with two spaces of indentation, as npm writes package.json.
+pub fn pretty(d: json.Doc, id: u32, indent: usize, inout out: List[u8]) {
+    let kind = json.kind(d, id)
+    if (kind != json.OBJECT && kind != json.ARRAY) || json.len(d, id) == 0 {
+        json.write_into(inout out, d, id)
+        return
+    }
+    let object = kind == json.OBJECT
+    out.push(if object { 123 } else { 91 })
+    for i in 0..json.len(d, id) {
+        if i > 0 { out.push(44) }
+        out.push(10)
+        for j in 0..indent + 1 { bytes.append(inout out, b("  ")) }
+        if object {
+            json.write_into(inout out, d, json.key_at(d, id, i).unwrap())
+            bytes.append(inout out, b(": "))
+        }
+        pretty(d, if object { json.val_at(d, id, i).unwrap() } else { json.at(d, id, i).unwrap() }, indent + 1, inout out)
+    }
+    out.push(10)
+    for j in 0..indent { bytes.append(inout out, b("  ")) }
+    out.push(if object { 125 } else { 93 })
+}
+
+pub fn put_object(inout d: json.Doc, list: List[(List[u8], List[u8])]) -> u32 {
+    let mut keys: List[List[u8]] = List.new()
+    let mut values: List[u32] = List.new()
+    for (k, v) in list {
+        keys.push(k)
+        values.push(json.new_string(inout d, v))
+    }
+    json.new_object(inout d, keys, values)
+}
+
+pub fn put_strings(inout d: json.Doc, list: List[List[u8]]) -> u32 {
+    let mut values: List[u32] = List.new()
+    for x in list { values.push(json.new_string(inout d, x)) }
+    json.new_array(inout d, values)
+}
+
+pub fn sorted(list: List[(List[u8], List[u8])]) -> List[(List[u8], List[u8])] {
+    sort.sort_by_key(list, |x: (List[u8], List[u8])| -> List[u8] { x.0 })
+}
+
+pub fn read_json(file: List[u8]) -> Result[Option[json.Doc], Failure] uses fs {
+    if !fs.exists(file) { return Ok(None) }
+    match fs.read(file) {
+        Ok(text) => {
+            match json.parse(text) {
+                Ok(d) => Ok(Some(d))
+                Err(e) => Err(say(List[file, b(" is not valid: "), json.error_text(e)]))
+            }
+        }
+        Err(e) => Err(e.bytes())
+    }
+}
+
+/// A change of one dependency in package.json: its new range, or None to take it out.
+pub type Change = { section: List[u8], name: List[u8], range: Option[List[u8]] }
+
+
+/// The text of package.json with these changes.
+pub fn edited(d: json.Doc, changes: List[Change]) -> List[u8] {
+    let mut doc = d.copy()
+    let mut keys: List[List[u8]] = List.new()
+    let mut values: List[u32] = List.new()
+    let mut left: List[List[u8]] = List.new() // sections that are not there yet
+    for c in changes {
+        let mut known = json.get(d, d.root, c.section).is_some()
+        for x in left { known = known || bytes.eq(x, c.section) }
+        if !known && c.range.is_some() { left.push(c.section) }
+    }
+    for i in 0..json.len(d, d.root) {
+        let key = json.as_str(d, json.key_at(d, d.root, i).unwrap()).unwrap()
+        let mut touched = false
+        for c in changes { touched = touched || bytes.eq(c.section, key) }
+        if !touched {
+            keys.push(key)
+            values.push(json.val_at(d, d.root, i).unwrap())
+            continue
+        }
+        let list = section(d, key, changes)
+        if list.len() > 0 {
+            keys.push(key)
+            values.push(put_object(inout doc, list))
+        }
+    }
+    for key in left {
+        keys.push(key)
+        values.push(put_object(inout doc, section(d, key, changes)))
+    }
+    let top = json.new_object(inout doc, keys, values)
+    let mut out: List[u8] = List.new()
+    pretty(doc, top, 0, inout out)
+    out.push(10)
+    out
+}
+
+fn section(d: json.Doc, key: List[u8], changes: List[Change]) -> List[(List[u8], List[u8])] {
+    let mut list: List[(List[u8], List[u8])] = List.new()
+    match json.get(d, d.root, key) {
+        Some(_) => {
+            for (name, range) in object(d, json.get(d, d.root, key)) {
+                let mut changed = false
+                for c in changes { changed = changed || (bytes.eq(c.section, key) && bytes.eq(c.name, name)) }
+                if !changed { list.push((name, range)) }
+            }
+        }
+        None => {}
+    }
+    for c in changes {
+        if bytes.eq(c.section, key) {
+            match c.range {
+                Some(range) => { list.push((c.name, range)) }
+                None => {}
+            }
+        }
+    }
+    sorted(list)
+}

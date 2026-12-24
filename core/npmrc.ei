@@ -1,0 +1,112 @@
+// What `.npmrc` says: which registry has which packages, and what to say to it. The project's file
+// comes before the user's, and the environment before both.
+import core.sys
+import std.bytes
+import std.encoding
+import std.env
+import std.fs
+
+pub type Config = { values: Map[List[u8], List[u8]] }
+
+pub fn load() -> Config uses io, fs {
+    let mut c = Config(Map.new())
+    let home = env.get(sys.lit("HOME")).unwrap_or(sys.lit("/"))
+    for file in List[fs.join(home, sys.lit(".npmrc")), sys.lit(".npmrc")] {
+        for line in bytes.lines(fs.read(file).unwrap_or(List.new())) {
+            let t = bytes.trim(line)
+            if t.len() == 0 || t[0] == 35 || t[0] == 59 { continue }
+            match bytes.find_byte(t, 61, 0) {
+                Some(eq) => {
+                    let mut v = bytes.trim(bytes.slice(t, eq + 1, t.len()))
+                    if v.len() > 1 && (v[0] == 34 || v[0] == 39) && v[v.len() - 1] == v[0] { v = bytes.slice(v, 1, v.len() - 1) }
+                    c.values.insert(bytes.trim(bytes.slice(t, 0, eq)), expanded(v))
+                }
+                None => {}
+            }
+        }
+    }
+    for name in ["NPM_CONFIG_REGISTRY", "npm_config_registry"] {
+        match env.get(sys.lit(name)) {
+            Some(url) => { if url.len() > 0 { c.values.insert(sys.lit("registry"), url) } }
+            None => {}
+        }
+    }
+    c
+}
+
+// `${NAME}` is a variable of the environment. One that is not set stays as it is written.
+fn expanded(v: List[u8]) -> List[u8] uses io {
+    let mut out: List[u8] = List.new()
+    let mut i: usize = 0
+    while i < v.len() {
+        if v[i] == 36 && i + 1 < v.len() && v[i + 1] == 123 {
+            match bytes.find_byte(v, 125, i) {
+                Some(end) => {
+                    match env.get(bytes.slice(v, i + 2, end)) {
+                        Some(x) => { bytes.append(inout out, x) }
+                        None => { bytes.append(inout out, bytes.slice(v, i, end + 1)) }
+                    }
+                    i = end + 1
+                    continue
+                }
+                None => {}
+            }
+        }
+        out.push(v[i])
+        i += 1
+    }
+    out
+}
+
+impl Config {
+    /// The address of the registry that has a package, without a `/` at its end.
+    fn registry(self, name: List[u8]) -> List[u8] {
+        let mut url = self.values.get(sys.lit("registry")).unwrap_or(sys.lit("https://registry.npmjs.org"))
+        if name.len() > 0 && name[0] == 64 {
+            let scope = bytes.slice(name, 0, bytes.find_byte(name, 47, 0).unwrap_or(name.len()))
+            url = self.values.get(bytes.concat(scope, sys.lit(":registry"))).unwrap_or(url)
+        }
+        while url.len() > 0 && url[url.len() - 1] == 47 { url = bytes.slice(url, 0, url.len() - 1) }
+        url
+    }
+
+    /// The Authorization header for an address: that of the longest `//host/path/` it is under, so
+    /// that a token goes to no other server than the one it is for.
+    fn authorization(self, url: List[u8]) -> Option[List[u8]] {
+        let start = match bytes.find(url, sys.lit("//"), 0) {
+            Some(i) => i
+            None => { return None }
+        }
+        let mut at = bytes.slice(url, start, url.len())
+        while true {
+            match bytes.rfind_byte(at, 47) {
+                Some(i) => {
+                    if i < 2 { return None }
+                    at = bytes.slice(at, 0, i)
+                }
+                None => { return None }
+            }
+            for end in ["/:", ":"] {
+                let place = bytes.concat(at, sys.lit(end))
+                match self.values.get(bytes.concat(place, sys.lit("_authToken"))) {
+                    Some(t) => { return Some(bytes.concat(sys.lit("Bearer "), t)) }
+                    None => {}
+                }
+                match self.values.get(bytes.concat(place, sys.lit("_auth"))) {
+                    Some(t) => { return Some(bytes.concat(sys.lit("Basic "), t)) }
+                    None => {}
+                }
+                match (self.values.get(bytes.concat(place, sys.lit("username"))), self.values.get(bytes.concat(place, sys.lit("_password")))) {
+                    (Some(user), Some(password)) => {
+                        let mut both = user.copy()
+                        both.push(58)
+                        bytes.append(inout both, encoding.unbase64(password).unwrap_or(List.new()))
+                        return Some(bytes.concat(sys.lit("Basic "), encoding.base64(both).bytes()))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+}

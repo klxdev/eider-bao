@@ -1,0 +1,10 @@
+{
+  "name": "@deliveries/routing",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./split": "./src/split.ts"
+  },
+  "dependencies": { "@deliveries/schema": "*" }
+}

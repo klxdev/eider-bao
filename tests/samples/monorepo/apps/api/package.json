@@ -1,0 +1,11 @@
+{
+  "name": "@deliveries/api",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@deliveries/planner": "*",
+    "@deliveries/schema": "*",
+    "hono": "^4.6.0"
+  }
+}

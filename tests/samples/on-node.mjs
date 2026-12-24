@@ -24,6 +24,7 @@ globalThis.Bao = {
     }).listen(port, '127.0.0.1');
     return {
       port,
+      url: new URL(`http://127.0.0.1:${port}/`),
       stop(closeConnections) {
         const closed = new Promise((resolve) => server.close(resolve));
         closeConnections ? server.closeAllConnections() : server.closeIdleConnections();

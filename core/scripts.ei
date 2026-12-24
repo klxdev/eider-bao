@@ -3,7 +3,7 @@ import std.bytes
 import std.fs
 import std.path
 import json
-import bao_core.install as installer
+import bao_core.manifest
 import bao_core.packages
 import bao_core.resolve
 
@@ -26,7 +26,7 @@ pub fn find(name: List[u8]) -> i32 uses fs, ffi {
             put(inout out, bins(here))
             put(inout out, text(d, d.root, "name"))
             put(inout out, text(d, d.root, "version"))
-            let scripts = installer.pairs(d, d.root, "scripts")
+            let scripts = manifest.pairs(d, d.root, "scripts")
             let mut there = name.len() == 0
             for (k, _) in scripts { there = there || bytes.eq(k, name) }
             if there {
@@ -70,7 +70,7 @@ fn step(inout out: List[u8], name: List[u8], command: List[u8]) {
     put(inout out, command)
 }
 
-fn text(d: json.Doc, id: u32, key: str) -> List[u8] { installer.string_field(d, id, key).unwrap_or(List.new()) }
+fn text(d: json.Doc, id: u32, key: str) -> List[u8] { manifest.string_field(d, id, key).unwrap_or(List.new()) }
 
 // node_modules/.bin here and above.
 fn bins(here: List[u8]) -> List[u8] {

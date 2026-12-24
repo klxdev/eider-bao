@@ -1,0 +1,318 @@
+// Where packages come from, and the cache of unpacked ones in ~/.bao/cache.
+import std.bytes
+import std.encoding
+import std.env
+import std.fs
+import std.proc
+import std.time
+import compression
+import compression.gzip
+import crypto
+import http.pool
+import json
+import bao_core.files
+import bao_core.manifest
+import bao_core.npmrc
+import bao_core.semver
+import bao_core.tar
+
+/// What a range in package.json stands for.
+pub type Source = | Registry | Workspace | Directory(List[u8]) | Link(List[u8]) | Archive(List[u8]) | Url(List[u8]) | Git(List[u8], List[u8])
+
+fn b(s: str) -> List[u8] { s.bytes() }
+
+fn starts(s: List[u8], prefix: str) -> bool { bytes.starts_with(s, prefix.bytes()) }
+
+fn after(s: List[u8], n: usize) -> List[u8] { bytes.slice(s, n, s.len()) }
+
+fn is_archive(p: List[u8]) -> bool { bytes.ends_with(p, b(".tgz")) || bytes.ends_with(p, b(".tar.gz")) || bytes.ends_with(p, b(".tar")) }
+
+pub fn of(range: List[u8]) -> Source {
+    if starts(range, "workspace:") { return Workspace }
+    if starts(range, "npm:") { return Registry }
+    if starts(range, "link:") { return Link(after(range, 5)) }
+    if starts(range, "file:") || starts(range, "./") || starts(range, "../") || starts(range, "/") {
+        let path = if starts(range, "file:") { after(range, 5) } else { range }
+        return if is_archive(path) { Archive(path) } else { Directory(path) }
+    }
+    let hash = bytes.find_byte(range, 35, 0).unwrap_or(range.len())
+    let place = bytes.slice(range, 0, hash)
+    let which = if hash < range.len() { after(range, hash + 1) } else { List.new() }
+    for (prefix, host) in [("github:", "https://github.com/"), ("gitlab:", "https://gitlab.com/"), ("bitbucket:", "https://bitbucket.org/")] {
+        if starts(place, prefix) { return Git(manifest.say(List[b(host), after(place, prefix.len()), b(".git")]), which) }
+    }
+    if starts(place, "git+") { return Git(after(place, 4), which) }
+    if starts(place, "git://") || starts(place, "ssh://") || starts(place, "git@") { return Git(place, which) }
+    if starts(place, "https://") || starts(place, "http://") {
+        return if bytes.ends_with(place, b(".git")) { Git(place, which) } else { Url(range) }
+    }
+    // owner/name is a repository on GitHub
+    let parts = bytes.split(place, 47)
+    if parts.len() == 2 && parts[0].len() > 0 && parts[1].len() > 0 && parts[0][0] != 64 && bytes.find_byte(place, 58, 0).is_none() {
+        return Git(manifest.say(List[b("https://github.com/"), place, b(".git")]), which)
+    }
+    Registry
+}
+
+/// An unpacked package: a directory of the cache, or its files if there is no cache.
+pub type Kept = | At(List[u8]) | Loose(List[tar.File])
+
+pub type Store = { client: pool.Client, config: npmrc.Config, cache: List[u8] }
+
+pub fn store(client: pool.Client) -> Store uses io, fs {
+    let cache = env.get(b("BAO_CACHE")).unwrap_or(fs.join(env.get(b("HOME")).unwrap_or(b("/tmp")), b(".bao/cache")))
+    let made = fs.mkdir_all(cache)
+    Store(client, npmrc.load(), cache)
+}
+
+/// The SHA-512 in an `integrity`, which may list several checksums.
+fn checksum(integrity: List[u8]) -> Option[List[u8]] {
+    for part in bytes.split(integrity, 32) {
+        if starts(part, "sha512-") {
+            match encoding.unbase64(after(part, 7)) {
+                Ok(sum) => { return Some(sum) }
+                Err(_) => {}
+            }
+        }
+    }
+    None
+}
+
+fn sha512(data: List[u8]) -> Result[List[u8], manifest.Failure] {
+    match crypto.digest(crypto.Sha512, data) {
+        Ok(sum) => Ok(sum)
+        Err(_) => Err(b("cannot compute a checksum"))
+    }
+}
+
+pub fn done(r: Result[bool, String]) -> Result[(), manifest.Failure] {
+    match r {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.bytes())
+    }
+}
+
+fn write_files(list: List[tar.File], dir: List[u8]) -> Result[(), manifest.Failure] uses fs {
+    let mut made: Map[List[u8], bool] = Map.new()
+    for f in list {
+        let to = fs.join(dir, f.path)
+        let above = fs.dirname(to)
+        if made.get(above).is_none() {
+            done(fs.mkdir_all(above))?
+            made.insert(above, true)
+        }
+        done(fs.write_mode(to, f.data, if f.executable { 493 } else { 420 }))?
+    }
+    Ok(())
+}
+
+/// A copy of a directory (host/files.cpp), without its node_modules and .git if `project`.
+pub fn copy(from: List[u8], to: List[u8], project: bool) -> Result[(), manifest.Failure] uses io, fs, ffi {
+    match files.run(51, from, manifest.say(List[b(if project { "1" } else { "0" }), to])) {
+        Ok(_) => Ok(())
+        Err(e) => Err(manifest.say(List[b("cannot copy "), from, b(": "), e.bytes()]))
+    }
+}
+
+/// Puts a package in its place.
+pub fn place(k: Kept, dir: List[u8]) -> Result[(), manifest.Failure] uses io, fs, ffi {
+    match k {
+        At(from) => {
+            done(fs.mkdir_all(fs.dirname(dir)))?
+            copy(from, dir, false)
+        }
+        Loose(list) => write_files(list, dir)
+    }
+}
+
+/// package.json of a package that is not in place yet.
+pub fn manifest_of(k: Kept) -> Result[json.Doc, manifest.Failure] uses fs {
+    let text = match k {
+        At(dir) => {
+            match fs.read(fs.join(dir, b("package.json"))) {
+                Ok(t) => t
+                Err(_) => { return Err(b("there is no package.json in it")) }
+            }
+        }
+        Loose(list) => {
+            let mut found: List[u8] = List.new()
+            for f in list {
+                if bytes.eq(f.path, b("package.json")) { found = f.data }
+            }
+            found
+        }
+    }
+    match json.parse(text) {
+        Ok(d) => Ok(d)
+        Err(e) => Err(manifest.say(List[b("its package.json is not valid: "), json.error_text(e)]))
+    }
+}
+
+impl Store {
+    fn get(self, url: List[u8], accept: str) -> Result[List[u8], manifest.Failure] uses net, io, clock, threads {
+        let mut wait: i64 = 200
+        let mut problem: List[u8] = List.new()
+        let mut call = pool.call("GET", url).with_header("Accept", b(accept)).with_header("User-Agent", b("bao"))
+        // On a redirect to another server the client leaves this out.
+        match self.config.authorization(url) {
+            Some(value) => { call = call.with_header("Authorization", value) }
+            None => {}
+        }
+        for attempt in 0..3 {
+            if attempt > 0 {
+                time.sleep_ms(wait)
+                wait *= 4
+            }
+            match self.client.send(call) {
+                Ok(r) => {
+                    if r.status == 200 { return Ok(r.body) }
+                    problem = "the registry answered {r.status}".bytes()
+                    if r.status == 401 || r.status == 403 { problem = "the registry answered {r.status}: check the token in .npmrc".bytes() }
+                    if r.status < 500 && r.status != 429 { return Err(if r.status == 404 { b("not found in the registry") } else { problem }) }
+                }
+                Err(e) => { problem = e.bytes() }
+            }
+        }
+        Err(problem)
+    }
+
+    /// Written beside its place and moved there, so that another install never sees half of it.
+    fn keep(self, list: List[tar.File], name: List[u8]) -> Kept uses fs, clock {
+        let dir = fs.join(self.cache, name)
+        let part = manifest.say(List[dir, b("."), bytes.from_i64(time.mono_ns())])
+        match write_files(list, part) {
+            Ok(_) => {
+                if fs.rename(part, dir).is_ok() || fs.is_dir(dir) {
+                    let left = fs.remove_all(part)
+                    return At(dir)
+                }
+            }
+            Err(_) => {}
+        }
+        let left = fs.remove_all(part)
+        Loose(list)
+    }
+
+    /// The package at an address, from the cache if it is there, with its checksum tested. Answers
+    /// the checksum too; there is none for a commit, which is one itself.
+    fn obtain(self, url: List[u8], integrity: List[u8]) -> Result[(Kept, List[u8]), manifest.Failure] uses net, io, fs, clock, threads {
+        if starts(url, "git+") {
+            let name = manifest.say(List[b("git-"), bytes.slice(bytes.hex(sha512(url)?), 0, 40)])
+            let dir = fs.join(self.cache, name)
+            if fs.is_dir(dir) { return Ok((At(dir), List.new())) }
+            let hash = bytes.rfind_byte(url, 35).unwrap_or(url.len())
+            let repository = bytes.slice(url, 4, hash)
+            let commit = self.commit(repository, after(url, if hash < url.len() { hash + 1 } else { hash }))?
+            let packed = git(List[b("-C"), self.repository(repository)?, b("archive"), b("--format=tar"), b("--prefix=package/"), commit])?
+            return Ok((self.keep(opened(packed)?, name), List.new()))
+        }
+        let wanted = checksum(integrity)
+        match wanted {
+            Some(sum) => {
+                let dir = fs.join(self.cache, bytes.hex(sum))
+                if fs.is_dir(dir) { return Ok((At(dir), integrity)) }
+            }
+            None => {}
+        }
+        let data = if starts(url, "file:") {
+            match fs.read(after(url, 5)) {
+                Ok(d) => d
+                Err(e) => { return Err(e.bytes()) }
+            }
+        } else { self.get(url, "*/*")? }
+        let sum = sha512(data)?
+        match wanted {
+            Some(w) => { if !bytes.eq(sum, w) { return Err(b("the archive does not have the checksum that is expected")) } }
+            None => {}
+        }
+        let list = if data.len() > 1 && data[0] == 31 && data[1] == 139 { opened(unzipped(data)?)? } else { opened(data)? }
+        Ok((self.keep(list, bytes.hex(sum)), manifest.say(List[b("sha512-"), encoding.base64(sum).bytes()])))
+    }
+
+    // Our copy of a repository.
+    fn repository(self, url: List[u8]) -> Result[List[u8], manifest.Failure] {
+        Ok(fs.join(self.cache, manifest.say(List[b("git/"), bytes.slice(bytes.hex(sha512(url)?), 0, 40)])))
+    }
+
+    /// The commit that a branch, a tag, a commit or `semver:<range>` names in a repository.
+    fn commit(self, url: List[u8], which: List[u8]) -> Result[List[u8], manifest.Failure] uses net, io, fs, clock {
+        let dir = self.repository(url)?
+        let full = which.len() == 40
+        if fs.is_dir(dir) {
+            if full && git(List[b("-C"), dir, b("cat-file"), b("-e"), manifest.say(List[which, b(r"^{commit}")])]).is_ok() { return Ok(which) }
+            let news = git(List[b("-C"), dir, b("fetch"), b("--quiet"), b("--force"), b("--prune"), b("--tags"), b("origin"), b("+refs/heads/*:refs/heads/*")])?
+        } else {
+            done(fs.mkdir_all(fs.dirname(dir)))?
+            let part = manifest.say(List[dir, b("."), bytes.from_i64(time.mono_ns())])
+            match git(List[b("clone"), b("--quiet"), b("--bare"), b("--"), url, part]) {
+                Ok(_) => { let moved = fs.rename(part, dir) }
+                Err(e) => {
+                    let left = fs.remove_all(part)
+                    return Err(e)
+                }
+            }
+        }
+        let mut name = if which.len() == 0 { b("HEAD") } else { which }
+        if starts(which, "semver:") {
+            let wanted = match semver.range(after(which, 7)) {
+                Some(r) => r
+                None => { return Err(manifest.say(List[which, b(" is not a range")])) }
+            }
+            let mut best: Option[semver.Version] = None
+            for tag in bytes.lines(git(List[b("-C"), dir, b("tag"), b("--list")])?) {
+                match semver.parse(if tag.len() > 0 && tag[0] == 118 { after(tag, 1) } else { tag }) {
+                    Some(v) => {
+                        let better = match best {
+                            Some(old) => semver.compare(v, old) > 0
+                            None => true
+                        }
+                        if better && semver.satisfies(v, wanted) {
+                            best = Some(v)
+                            name = tag
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if best.is_none() { return Err(manifest.say(List[b("no tag fits "), which])) }
+        }
+        match git(List[b("-C"), dir, b("rev-parse"), b("--verify"), b("--quiet"), b("--end-of-options"), manifest.say(List[name, b(r"^{commit}")])]) {
+            Ok(out) => Ok(bytes.trim(out))
+            Err(_) => Err(manifest.say(List[b("the repository has no "), name]))
+        }
+    }
+}
+
+fn unzipped(data: List[u8]) -> Result[List[u8], manifest.Failure] {
+    let mut limits = compression.limits()
+    limits.max_output = 1073741824
+    match gzip.decompress_with(data, limits) {
+        Ok(t) => Ok(t)
+        Err(_) => Err(b("the archive cannot be decompressed"))
+    }
+}
+
+fn opened(data: List[u8]) -> Result[List[tar.File], manifest.Failure] {
+    match tar.files(data) {
+        Ok(f) => Ok(f)
+        Err(e) => Err(e.bytes())
+    }
+}
+
+// Only the protocols that cannot run a command, and no questions on the terminal.
+fn git(arguments: List[List[u8]]) -> Result[List[u8], manifest.Failure] uses net, io, fs {
+    let mut argv = List[b("git")]
+    for a in arguments { argv.push(a) }
+    let how = proc.spec().with_env(b("GIT_TERMINAL_PROMPT"), b("0")).with_env(b("GIT_ALLOW_PROTOCOL"), b("https:http:ssh:git:file")).with_stdin(List.new())
+    match proc.run_spec(argv, proc.limited(600000), how) {
+        Ok(o) => {
+            if o.code == 0 { return Ok(o.out) }
+            let mut why = b("it failed")
+            for line in bytes.lines(o.err) {
+                if starts(line, "fatal: ") || starts(line, "error: ") { why = after(line, 7) }
+            }
+            Err(manifest.say(List[b("git: "), why]))
+        }
+        Err(e) => Err(e.bytes())
+    }
+}

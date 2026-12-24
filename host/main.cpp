@@ -122,8 +122,11 @@ static constexpr auto kUsage = R"(usage: bao [options] <file.ts|file.tsx|file.js
 Commands
   run [<script|file>]     Runs a script of package.json, a command of a package, or a file
   test [<name>...]        Runs the tests in *.test.ts and similar files; see bao test --help
-  install                 Installs what package.json asks for; --frozen-lockfile: only what bao.lock has
-  add [-d] <package>...   Adds packages and installs them; -d: for development only
+  install                 Installs what package.json asks for; --production: without devDependencies
+  ci                      Installs exactly what bao.lock has
+  add [-d] <package>...   Adds packages and installs them; -d: for development only, -E: this version only
+  remove <package>...     Removes packages
+  update [<package>...]   Installs the newest versions that package.json allows; --latest: the newest of all
 
 Options
   --watch                 Starts again when a file that was loaded changes
@@ -231,12 +234,18 @@ int main(int argc, char** argv)
     if (node)
         runProgram(command, std::move(rest));
 
-    if (command == "install" || command == "i" || command == "add" || command == "a") {
-        if (command[0] == 'a' && rest.empty())
-            misuse("bao add needs the name of a package");
-        // What to add, if anything.
-        for (size_t i = 0; i < rest.size(); i++)
-            bao::state().op.first.append(rest[i]).push_back('\0');
+    static const struct { const char* name; const char* is; } kInstall[] = {
+        { "install", "install" }, { "i", "install" }, { "add", "add" }, { "a", "add" }, { "ci", "ci" },
+        { "remove", "remove" }, { "rm", "remove" }, { "uninstall", "remove" }, { "un", "remove" }, { "r", "remove" },
+        { "update", "update" }, { "up", "update" }, { "upgrade", "update" },
+    };
+    for (auto& known : kInstall) {
+        if (command != known.name)
+            continue;
+        // The command and its arguments.
+        rest.insert(rest.begin(), known.is);
+        for (auto& argument : rest)
+            bao::state().op.first.append(argument).push_back('\0');
         eider_install(); // ends the process
     }
     if (command == "test")

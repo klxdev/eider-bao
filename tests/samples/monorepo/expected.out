@@ -1,0 +1,15 @@
+201 /plans/1
+van 1: 156 stops, 378 parcels, 429.8 km
+van 2: 154 stops, 376 parcels, 472.4 km
+van 3: 149 stops, 373 parcels, 412.6 km
+van 4: 150 stops, 375 parcels, 403.6 km
+van 5: 150 stops, 375 parcels, 427.7 km
+van 6: 141 stops, 375 parcels, 422.8 km
+every stop once: true
+on several threads: true
+kept: true
+422 [
+  'vans: Number must be greater than or equal to 1',
+  'stops.0.y: Expected number, received string'
+]
+422 { errors: [ 'order: two stops have the same id' ] }

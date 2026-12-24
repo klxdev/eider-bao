@@ -8,7 +8,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <dirent.h>
 #include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -29,6 +32,7 @@ enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
+    ChDir = 50, CopyTree,
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -51,6 +55,66 @@ static timespec seconds(double t)
 {
     double whole = std::floor(t);
     return { static_cast<time_t>(whole), static_cast<long>((t - whole) * 1e9) };
+}
+
+// Copies a file. Where the file system can, both share their blocks until one changes.
+static int copyFile(const char* from, const char* to)
+{
+    int in = open(from, O_RDONLY | O_CLOEXEC);
+    struct stat s;
+    if (in < 0 || fstat(in, &s))
+        return errno;
+    int out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, s.st_mode & 0777), error = out < 0 ? errno : 0;
+    if (!error && ioctl(out, FICLONE, in)) {
+        off_t left = s.st_size;
+        while (left > 0 && !error) {
+            ssize_t n = copy_file_range(in, nullptr, out, nullptr, static_cast<size_t>(left), 0);
+            if (n > 0)
+                left -= n;
+            else if (!n)
+                break;
+            else if (errno != EINTR)
+                error = errno;
+        }
+        if (error == EXDEV || error == EINVAL || error == ENOSYS || error == EOPNOTSUPP) { // from where it stopped
+            error = 0;
+            char buffer[65536];
+            for (ssize_t n; !error && (n = read(in, buffer, sizeof buffer)) != 0;) {
+                if (n < 0 || write(out, buffer, static_cast<size_t>(n)) != n)
+                    error = errno ? errno : EIO;
+            }
+        }
+    }
+    close(in);
+    if (out >= 0 && close(out) && !error)
+        error = errno;
+    return error;
+}
+
+// Copies a directory with everything in it; `project` leaves out node_modules and .git.
+static int copyTree(const std::string& from, const std::string& to, bool project)
+{
+    if (mkdir(to.c_str(), 0755) && errno != EEXIST)
+        return errno;
+    DIR* directory = opendir(from.c_str());
+    if (!directory)
+        return errno;
+    int error = 0;
+    while (dirent* entry = error ? nullptr : readdir(directory)) {
+        std::string name = entry->d_name;
+        if (name == "." || name == ".." || (project && (name == "node_modules" || name == ".git")))
+            continue;
+        std::string source = from + "/" + name, target = to + "/" + name;
+        struct stat s;
+        if (lstat(source.c_str(), &s))
+            error = errno;
+        else if (S_ISDIR(s.st_mode))
+            error = copyTree(source, target, false);
+        else if (S_ISREG(s.st_mode))
+            error = copyFile(source.c_str(), target.c_str());
+    }
+    closedir(directory);
+    return error;
 }
 
 extern "C" {
@@ -172,6 +236,10 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
             return kept % 65536;
         else
             return kept;
+    case ChDir:
+        return result(chdir(path.c_str()));
+    case CopyTree: // data: 1 for a project, and the new directory
+        return -copyTree(path, data.substr(1), data[0] == '1');
     case StatFS: {
         struct statvfs f;
         if (statvfs(path.c_str(), &f) < 0)

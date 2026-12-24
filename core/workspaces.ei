@@ -1,0 +1,137 @@
+// The packages that a project keeps in its own directories: `workspaces` in package.json.
+import std.bytes
+import std.fs
+import json
+import bao_core.manifest
+
+pub type Member = { dir: List[u8], name: List[u8], doc: json.Doc }
+
+fn patterns(d: json.Doc) -> List[List[u8]] {
+    match json.field(d, d.root, "workspaces") {
+        Some(w) => if json.kind(d, w) == json.OBJECT { manifest.strings(d, w, "packages") } else { manifest.strings(d, d.root, "workspaces") }
+        None => List.new()
+    }
+}
+
+fn parts(path: List[u8]) -> List[List[u8]] {
+    let mut out: List[List[u8]] = List.new()
+    for p in bytes.split(path, 47) {
+        if p.len() > 0 && !bytes.eq(p, ".".bytes()) { out.push(p) }
+    }
+    out
+}
+
+// Whether one name fits a pattern with `*`.
+fn fits(name: List[u8], pattern: List[u8]) -> bool {
+    let mut from: usize = 0
+    let pieces = bytes.split(pattern, 42)
+    if pieces.len() == 1 { return bytes.eq(name, pattern) }
+    if name[0] == 46 { return false }
+    for i in 0..pieces.len() {
+        let piece = pieces[i]
+        if i == 0 {
+            if !bytes.starts_with(name, piece) { return false }
+            from = piece.len()
+        } else if i == pieces.len() - 1 {
+            return name.len() >= from + piece.len() && bytes.ends_with(name, piece)
+        } else {
+            match bytes.find(name, piece, from) {
+                Some(at) => { from = at + piece.len() }
+                None => { return false }
+            }
+        }
+    }
+    true
+}
+
+fn covers(path: List[List[u8]], i: usize, pattern: List[List[u8]], k: usize) -> bool {
+    if k == pattern.len() { return i == path.len() }
+    if bytes.eq(pattern[k], "**".bytes()) {
+        for skip in i..path.len() + 1 {
+            if covers(path, skip, pattern, k + 1) { return true }
+        }
+        return false
+    }
+    i < path.len() && fits(path[i], pattern[k]) && covers(path, i + 1, pattern, k + 1)
+}
+
+fn search(dir: List[u8], pattern: List[List[u8]], k: usize, inout out: List[List[u8]]) uses fs {
+    if k == pattern.len() {
+        if dir.len() > 0 && fs.exists(fs.join(dir, "package.json".bytes())) { out.push(dir) }
+        return
+    }
+    let deep = bytes.eq(pattern[k], "**".bytes())
+    if deep { search(dir, pattern, k + 1, inout out) }
+    if !deep && bytes.find_byte(pattern[k], 42, 0).is_none() {
+        let next = if dir.len() == 0 { pattern[k] } else { fs.join(dir, pattern[k]) }
+        if fs.is_dir(next) { search(next, pattern, k + 1, inout out) }
+        return
+    }
+    for name in fs.list(if dir.len() == 0 { ".".bytes() } else { dir }).unwrap_or(List.new()) {
+        if name[0] == 46 || bytes.eq(name, "node_modules".bytes()) { continue }
+        let next = if dir.len() == 0 { name } else { fs.join(dir, name) }
+        if (deep || fits(name, pattern[k])) && fs.is_dir(next) { search(next, pattern, if deep { k } else { k + 1 }, inout out) }
+    }
+}
+
+/// The workspaces of the project here, sorted by directory.
+pub fn members(d: json.Doc) -> Result[List[Member], manifest.Failure] uses fs {
+    let mut found: List[List[u8]] = List.new()
+    let mut not: List[List[List[u8]]] = List.new()
+    for p in patterns(d) {
+        if p.len() > 0 && p[0] == 33 {
+            not.push(parts(bytes.slice(p, 1, p.len())))
+            continue
+        }
+        let list = parts(p)
+        for x in list {
+            if bytes.eq(x, "..".bytes()) { return Err(manifest.say(List["workspaces: ".bytes(), p, " is outside of the project".bytes()])) }
+        }
+        search(List.new(), list, 0, inout found)
+    }
+    let mut out: List[Member] = List.new()
+    let mut last: List[u8] = List.new()
+    for dir in fs.sort(found) {
+        let mut wanted = !bytes.eq(dir, last)
+        for n in not { wanted = wanted && !covers(parts(dir), 0, n, 0) }
+        if !wanted { continue }
+        last = dir
+        let m = match manifest.read_json(fs.join(dir, "package.json".bytes()))? {
+            Some(m) => m
+            None => { continue }
+        }
+        let name = manifest.string_field(m, m.root, "name").unwrap_or(bytes.concat("workspace-".bytes(), bytes.join(parts(dir), "-".bytes())))
+        for o in out {
+            if bytes.eq(o.name, name) { return Err(manifest.say(List["the workspaces ".bytes(), o.dir, " and ".bytes(), dir, " are both called ".bytes(), name])) }
+        }
+        out.push(Member(dir, name, m))
+    }
+    Ok(out)
+}
+
+/// The project that an install in `here` is for: the directory of the nearest package.json, and
+/// that of the project whose workspace it is, or the same.
+pub fn project(here: List[u8]) -> Result[(List[u8], List[u8]), manifest.Failure] uses fs {
+    let mut own = here.copy()
+    while !fs.exists(fs.join(own, "package.json".bytes())) {
+        if own.len() < 2 { return Ok((here, here)) }
+        own = fs.dirname(own)
+    }
+    let mut above = own.copy()
+    while above.len() > 1 {
+        above = fs.dirname(above)
+        match manifest.read_json(fs.join(above, "package.json".bytes())) {
+            Ok(Some(d)) => {
+                let path = parts(bytes.slice(own, above.len(), own.len()))
+                let mut inside = false
+                for p in patterns(d) {
+                    if p.len() > 0 && p[0] == 33 { inside = inside && !covers(path, 0, parts(bytes.slice(p, 1, p.len())), 0) }
+                    else if covers(path, 0, parts(p), 0) { inside = true }
+                }
+                if inside { return Ok((own, above)) }
+            }
+            _ => {}
+        }
+    }
+    Ok((own, own))
+}

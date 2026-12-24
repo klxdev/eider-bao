@@ -24,10 +24,12 @@ run on the server and in the browser.
   properties and `using` work; decorators, `export =` and `import x = require()` do not yet.
   `jsx`, `jsxImportSource` and `paths` in `tsconfig.json` are followed. `Bao.Transpiler` gives
   programs the same compiler.
-- **Packages.** `bao install` and `bao add [-d] <package>` put npm packages into `node_modules`
-  and write `bao.lock`; `--frozen-lockfile` is for CI. Archives are checked against the
-  registry's checksums and kept in `~/.bao/cache`. Install scripts are never run. Not there
-  yet: workspaces, `overrides`, git and file dependencies, and private registries.
+- **Packages.** `bao install`, `add`, `remove` and `update` put npm packages into `node_modules`
+  and write `bao.lock`; `bao ci` is for CI. Packages can also come from git, an address, an
+  archive or a directory, and from private registries that `.npmrc` names. `workspaces`,
+  `overrides` and `resolutions` are followed. Archives are checked against the registry's
+  checksums and kept in `~/.bao/cache`. Install scripts of packages run only for those in
+  `trustedDependencies`.
 - **Scripts.** `bao run <name>` runs a script with its `pre` and `post` scripts, or a command from
   `node_modules/.bin`; `bao <name>` does too when there is no such file. Commands written for
   Node run on `bao` when there is no Node on the PATH. `-e` and `-p` take code, `-` reads it.

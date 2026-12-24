@@ -1,0 +1,14 @@
+{
+  "name": "deliveries",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "start": "bao main.ts --serve",
+    "test": "bao test"
+  },
+  "dependencies": {
+    "@deliveries/api": "*",
+    "@deliveries/planner": "*"
+  }
+}
