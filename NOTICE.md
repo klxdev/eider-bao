@@ -1,5 +1,8 @@
 # Third-party code
 
+The code of this repository is under the [Apache License 2.0](LICENSE). What `bao` is linked with
+has licences of its own:
+
 `bao` links statically to **JavaScriptCore**, with WTF and bmalloc, from
 [WebKit](https://github.com/WebKit/WebKit). The exact release is pinned in
 [engine/pin.sh](engine/pin.sh). WebKit's files are under BSD-style licences and the
