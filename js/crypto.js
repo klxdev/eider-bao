@@ -477,5 +477,5 @@ const keys = {
     } catch { return null; }
   },
 };
-Object.assign(internal, { cryptoNow, cryptoLater, HASHES, keys });
+Object.assign(internal, { cryptoNow, cryptoLater, HASHES, keys, readDER });
 expose({ crypto: new Crypto(), Crypto, CryptoKey, SubtleCrypto });

@@ -1,8 +1,9 @@
 // `fetch` answers when the head is there, and its body comes as it is read.
 const at = `http://127.0.0.1:${process.env.PORT}`, text = (b) => new TextDecoder().decode(b);
 let t = performance.now();
-const slow = await fetch(`${at}/slow`); console.log('head early', performance.now() - t < 90);
+const slow = await fetch(`${at}/slow`), head = performance.now();
 const parts = []; for await (const chunk of slow.body) parts.push([text(chunk), Math.round((performance.now() - t) / 100)]);
+console.log('head early', performance.now() - head > 200); // the body takes 400 ms
 console.log(parts.map(([p]) => p.trim()).join(), 'spread', parts.at(-1)[1] - parts[0][1] >= 2);
 console.log((await (await fetch(`${at}/slow`)).text()).length);
 const zipped = await fetch(`${at}/gzip`); const z = await zipped.text(); console.log(z.length, z.slice(0, 9), zipped.headers.get('content-encoding'), await (await fetch(`${at}/small-gzip`)).text());

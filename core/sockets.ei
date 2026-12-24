@@ -254,7 +254,7 @@ pub fn raw_upgrade(id: i64, status: i32, headers: List[http.Header], l: Line, te
     r.stream = Some(http.Stream(guarded(id, l, tell, settle, |plain: http.Duplex| -> () {
         let gone = sync.lock(false)
         let d = watched(plain, gone, LOOK / 20)
-        carry(id, l, tell, settle, || -> Result[List[u8], String] {
+        carry(id, List.new(), l, tell, settle, || -> Result[List[u8], String] {
             match d.read_by(65536, time.never()) {
                 Ok(b) => Ok(b)
                 Err(e) => if gone.get() { Ok(List.new()) } else { Err(e.message) }
@@ -271,8 +271,8 @@ pub fn raw_upgrade(id: i64, status: i32, headers: List[http.Header], l: Line, te
 
 /// Bytes both ways until both sides have ended. `read` answers no bytes at the end; `finish`
 /// tells the other side that nothing more comes, and `kill` makes a waiting `read` fail.
-fn carry(id: i64, l: Line, tell: Tell, settle: Settle, read: fn() -> Result[List[u8], String], write: fn(List[u8]) -> Result[(), String], finish: fn(), kill: fn()) uses io, clock, threads {
-    tell(id, OPENED, List.new())
+fn carry(id: i64, hello: List[u8], l: Line, tell: Tell, settle: Settle, read: fn() -> Result[List[u8], String], write: fn(List[u8]) -> Result[(), String], finish: fn(), kill: fn()) uses io, clock, threads {
+    tell(id, OPENED, hello)
     let writer = spawn(|| -> () {
         write_all(l, settle, time.seconds(3600), |p: Piece| -> Result[bool, String] {
             if p.kind == PING { return Ok(true) }
@@ -322,8 +322,21 @@ fn carry(id: i64, l: Line, tell: Tell, settle: Settle, read: fn() -> Result[List
 fn quietly(r: Result[bool, String]) {}
 
 /// A plain or TLS socket that is open already.
+// The certificates of the other end, its own first: for each its length in four bytes and its DER.
+fn certificates(t: transport.Transport) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    if let Some(s) = t.sec {
+        for c in s.peer_certs {
+            let n = c.len()
+            for part in [n / 16777216, n / 65536, n / 256, n] { out.push((part % 256) as u8) }
+            bytes.append(inout out, c)
+        }
+    }
+    out
+}
+
 pub fn socket(id: i64, t: transport.Transport, l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
-    carry(id, l, tell, settle, || -> Result[List[u8], String] {
+    carry(id, certificates(t), l, tell, settle, || -> Result[List[u8], String] {
         match t.read_by(65536, time.never())? {
             Some(b) => Ok(b)
             None => Err(String.from("timed out"))
@@ -355,7 +368,7 @@ pub fn pipe(id: i64, f: i32, way: i32, l: Line, tell: Tell, settle: Settle) uses
             was
         }) { quietly(fd.close(f)) }
     }
-    carry(id, l, tell, settle, || -> Result[List[u8], String] {
+    carry(id, List.new(), l, tell, settle, || -> Result[List[u8], String] {
         if way == 1 { return Ok(List.new()) }
         while !gone.get() {
             // The descriptor cannot be closed under a read, so a read looks up now and then.

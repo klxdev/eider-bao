@@ -9,7 +9,12 @@ const isIPv6 = (text) => {
   return text.includes(':') && !/[^\da-f:.]/i.test(text) && __bao_url(`http://[${text}]/`) != null;
 };
 const isIP = (text) => (isIPv4(text) ? 4 : isIPv6(text) ? 6 : 0);
+// What the TLS library says of a certificate, and the codes that programs know.
+const REFUSALS = [['has expired', 'CERT_HAS_EXPIRED'], ['is not yet valid', 'CERT_NOT_YET_VALID'], ['unable to find a trusted issuer', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'], ['signature does not verify', 'CERT_SIGNATURE_FAILURE'],
+  ['is not a certificate authority', 'INVALID_CA'], ['path length constraint', 'PATH_LENGTH_EXCEEDED'], ['not valid for the host name', 'ERR_TLS_CERT_ALTNAME_INVALID'], ['chain too long', 'CERT_CHAIN_TOO_LONG']];
 const systemError = (message, syscall, fields) => {
+  const refused = message.startsWith('tls: ') && REFUSALS.find(([text]) => message.includes(text));
+  if (refused) return Object.assign(new Error(message), { code: refused[1] });
   const code = codeOf(message) ?? (/resolve|not known|no address|lookup/i.test(message) ? 'ENOTFOUND' : undefined);
   const where = fields?.path ?? (fields?.address ? `${fields.address}:${fields.port}` : '');
   return Object.assign(new Error(code ? `${syscall} ${code} ${where}`.trim() : message), code && { code, syscall }, fields);
@@ -58,6 +63,7 @@ class Socket extends Duplex {
     return this;
   }
   _secure() { return ['', '', '']; }
+  _accepts() { return true; }
   _connected() { this.emit('connect'); }
   #told(kind, bytes) {
     this.#touch();
@@ -65,7 +71,11 @@ class Socket extends Duplex {
       this.connecting = false;
       this.#open = true;
       if (this.destroyed) return;
-      if (this._to) { this._connected(); this.emit('ready'); }
+      if (this._to) {
+        if (!this._accepts(bytes)) return; // before anything is sent
+        this._connected();
+        this.emit('ready');
+      }
       this.emit('bao:open');
       if (this.#asked) __bao_queue(this.#id, MORE);
     } else if (kind === TOLD.binary) {

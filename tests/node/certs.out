@@ -1,0 +1,21 @@
+the right name connected true { CN: 'localhost' } DNS:localhost, IP Address:127.0.0.1 95
+the wrong name refused ERR_TLS_CERT_ALTNAME_INVALID
+its own check says no refused PINNED
+localhost true
+its own check says yes connected true { CN: 'localhost' } DNS:localhost, IP Address:127.0.0.1 95
+200 pinned 1
+a.test DNS:a.test fine
+b.test DNS:a.test ERR_TLS_CERT_ALTNAME_INVALID
+x.a.test DNS:*.a.test fine
+x.y.a.test DNS:*.a.test ERR_TLS_CERT_ALTNAME_INVALID
+a.test DNS:*.a.test ERR_TLS_CERT_ALTNAME_INVALID
+b.test DNS:*.test ERR_TLS_CERT_ALTNAME_INVALID
+a.x.test DNS:*.*.test ERR_TLS_CERT_ALTNAME_INVALID
+A.TEST. DNS:a.test fine
+a.test DNS:"x, DNS:a.test" ERR_TLS_CERT_ALTNAME_INVALID
+10.0.0.1 IP Address:10.0.0.1 fine
+10.0.0.2 IP Address:10.0.0.1 ERR_TLS_CERT_ALTNAME_INVALID
+10.0.0.1 DNS:10.0.0.1 ERR_TLS_CERT_ALTNAME_INVALID
+::1 IP Address:0:0:0:0:0:0:0:1 fine
+a.test undefined ERR_TLS_CERT_ALTNAME_INVALID
+fine ERR_TLS_CERT_ALTNAME_INVALID
