@@ -280,15 +280,12 @@ impl Loop {
                 self.listeners.insert(id, serve.Server(spawn(|| -> () {
                     sockets.accept(socket, stop, |s: i32, peer: List[u8]| -> () { let sent = events.send(Accepted(id, s, peer), time.never()) })
                     let closed = fd.close(socket)
+                    let sent = events.send(Told(id, sockets.CLOSED, List.new()), time.never())
                 }), stop))
             } else if kind == UNLISTEN {
                 match self.listeners.get(id) {
-                    Some(server) => {
-                        self.listeners.remove(id)
-                        self.loose.remove(id)
-                        self.acceptors.remove(id)
-                        server.stop.cancel()
-                    }
+                    // The task says CLOSED when all the connections have been passed on.
+                    Some(server) => { server.stop.cancel() }
                     None => {}
                 }
             } else if kind == IMMEDIATE {
@@ -454,6 +451,8 @@ impl Loop {
             Told(id, kind, data) => {
                 if kind == sockets.CLOSED || kind == sockets.FAILED {
                     self.lines.remove(id)
+                    self.listeners.remove(id)
+                    self.acceptors.remove(id)
                     self.loose.remove(id)
                 }
                 unsafe { bao_event(id, kind, data) }

@@ -1,7 +1,7 @@
 // node:https: node:http over TLS.
 const http = require('http');
 const tls = require('tls');
-const { http: host } = globalThis.__bao_internal;
+const { http: host, callable } = globalThis.__bao_internal;
 
 const checkers = new WeakMap(); // their own checks of certificates, and their contexts, numbered
 let lastChecker = 0;
@@ -34,6 +34,6 @@ const request = (input, options, callback) => {
   return new http.ClientRequest({ _agent: globalAgent, ...input }, options, callback);
 };
 module.exports = {
-  Agent, Server, globalAgent, request, createServer: (options, listener) => new Server(options, listener),
+  Agent: callable(Agent), Server: callable(Server), globalAgent, request, createServer: (options, listener) => new Server(options, listener),
   get(...args) { const sent = request(...args); sent.end(); return sent; },
 };

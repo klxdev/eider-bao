@@ -20,6 +20,25 @@ const systemError = (message, syscall, fields) => {
   return Object.assign(new Error(code ? `${syscall} ${code} ${where}`.trim() : message), code && { code, syscall }, fields);
 };
 // (port, host, callback), (path, callback) or (options, callback)
+// The class, which older programs call without `new`. A class cannot set up an object that
+// another constructor made, so `Class.call(this)` is still an error.
+const callable = (Class) => {
+  const both = new Proxy(Class, {
+    apply(target, self, args) {
+      if (self instanceof target) throw new TypeError(`Class constructor ${target.name} cannot be invoked without 'new': extend it with \`class\``);
+      return new target(...args);
+    },
+  });
+  Object.defineProperty(Class.prototype, 'constructor', { value: both, writable: true, configurable: true });
+  return both;
+};
+// The path of a Unix socket as the system gets it. One that is too long for a socket only
+// because of the directory is given by way of that directory.
+const socketPath = (path) => {
+  if (path.startsWith('/')) return path;
+  const full = require('path').resolve(path);
+  return Buffer.byteLength(full) > 107 ? `/proc/self/cwd/${path}` : full;
+};
 const normalize = (args) => {
   const callback = typeof args.at(-1) === 'function' ? args.at(-1) : undefined, [first, second] = args;
   if (first !== null && typeof first === 'object') return [{ ...first }, callback];
@@ -58,7 +77,7 @@ class Socket extends Duplex {
     this.remoteFamily = isIP(host) ? `IPv${isIP(host)}` : undefined;
     this.#id = nextId();
     connections.set(this.#id, (kind, bytes) => this.#told(kind, bytes));
-    __bao_queue(this.#id, CONNECT, Number(options.port ?? 0), [host, ...this._secure(options), ''].join('\0'));
+    __bao_queue(this.#id, CONNECT, Number(options.port ?? 0), [options.path === undefined ? host : socketPath(String(options.path)), ...this._secure(options), ''].join('\0'));
     if (!this.#ref) __bao_hold(this.#id, false);
     return this;
   }
@@ -166,7 +185,7 @@ class Socket extends Duplex {
 }
 
 class Server extends EventEmitter {
-  #id = 0; #address = null; #sockets = new Set(); #closing = false; #options; #ref = true;
+  #id = 0; #address = null; #sockets = new Set(); #closing = false; #leaving = 0; #options; #ref = true;
   constructor(options, listener) {
     super();
     if (typeof options === 'function') [options, listener] = [{}, options];
@@ -188,11 +207,16 @@ class Server extends EventEmitter {
       process.nextTick(() => this.emit('error', error));
       return this;
     }
-    connections.set(this.#id, (kind, bytes) => {
+    const id = this.#id, local = this.#address;
+    connections.set(id, (kind, bytes) => {
+      if (kind === TOLD.closed) {
+        if (this.#leaving === id) this.#leaving = 0;
+        return this.#over();
+      }
       const text = __bao_decode(bytes, false), at = text.indexOf('\0');
       const socket = new Socket({ id: Number(text.slice(0, at)), peer: splitAddress(text.slice(at + 1)), allowHalfOpen: this.#options.allowHalfOpen, server: this });
       if (this.maxConnections !== undefined && this.#sockets.size >= this.maxConnections) return void socket.destroy();
-      Object.assign(socket, { localAddress: this.#address.address, localPort: this.#address.port });
+      Object.assign(socket, { localAddress: local.address, localPort: local.port });
       this.#sockets.add(socket);
       this._announce(socket);
       if (!this.#options.pauseOnConnect) socket.read(0);
@@ -205,7 +229,7 @@ class Server extends EventEmitter {
   _announce(socket) { this.emit('connection', socket); }
   _gone(socket) { this.#sockets.delete(socket); this.#over(); }
   #over() {
-    if (!this.#closing || this.#sockets.size) return;
+    if (!this.#closing || this.#leaving || this.#sockets.size) return;
     this.#closing = false;
     process.nextTick(() => this.emit('close'));
   }
@@ -216,9 +240,9 @@ class Server extends EventEmitter {
     }
     if (callback) this.once('close', callback);
     __bao_queue(this.#id, UNLISTEN);
-    connections.delete(this.#id);
+    this.#leaving = this.#id; // connections may still come, until it has CLOSED
     this.#id = 0;
-    if (typeof this.#address === 'string') host.removeSocket(this.#address);
+    if (typeof this.#address === 'string') host.removeSocket(socketPath(this.#address));
     this.#address = null;
     this.#closing = true;
     this.#over();
@@ -240,7 +264,7 @@ const bind = ({ port = 0, host, path, reusePort }, open) => {
   const attempt = (name) => {
     try { return open((sharing || reusePort) && !path ? `+${name}` : name, port); } catch (error) { throw systemError(error.message, 'listen', path ? { path } : { address: host ?? '::', port }); }
   };
-  if (path) { attempt(path); return { host: path, address: path }; }
+  if (path) { attempt(socketPath(String(path))); return { host: path, address: path }; }
   const at = (name) => ({ host: name, address: { address: name, family: name.includes(':') ? 'IPv6' : 'IPv4', port: attempt(name) } });
   if (host) return at(host === 'localhost' ? '127.0.0.1' : host);
   try { return at('::'); } catch (error) {
@@ -264,8 +288,9 @@ const familySettings = {
     attempt = Math.max(ms, 10);
   },
 };
+const CallableSocket = callable(Socket);
 module.exports = {
-  Socket, Stream: Socket, Server, createServer: (options, listener) => new Server(options, listener), connect, createConnection: connect,
+  Socket: CallableSocket, Stream: CallableSocket, Server: callable(Server), createServer: (options, listener) => new Server(options, listener), connect, createConnection: connect,
   isIP, isIPv4, isIPv6, ...familySettings,
 };
-Object.assign(globalThis.__bao_internal, { netBind: bind, netNormalize: normalize });
+Object.assign(globalThis.__bao_internal, { netBind: bind, netNormalize: normalize, callable, socketPath });

@@ -455,14 +455,14 @@ fn open(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String]
     Ok(t)
 }
 
-/// Accepts connections until `stop`; `accepted` gets each socket and who is at the other end.
+/// Accepts connections until `stop`, and those that wait then; `accepted` gets each socket and who is at the other end.
 pub fn accept(socket: i32, stop: task.Token, accepted: fn(i32, List[u8]) -> ()) uses net, io, clock {
     while true {
         match stop.wait_fd(socket, 1, time.never()) {
             Ok(_) => {}
-            Err(_) => { return }
+            Err(_) => { break }
         }
-        if stop.is_cancelled() { return }
+        if stop.is_cancelled() { break }
         match net.accept(socket, true) {
             Ok(Some(a)) => {
                 quietly(net.set_option(a.fd, net.NODELAY, 1))
@@ -470,6 +470,17 @@ pub fn accept(socket: i32, stop: task.Token, accepted: fn(i32, List[u8]) -> ()) 
             }
             Ok(None) => {}
             Err(_) => { time.sleep_ms(10) } // too many open files, for one
+        }
+    }
+    // Clients that had connected by then are not turned away. New ones may keep coming, so
+    // there is an end to it.
+    for i in 0..1024 {
+        match net.accept(socket, true) {
+            Ok(Some(a)) => {
+                quietly(net.set_option(a.fd, net.NODELAY, 1))
+                accepted(a.fd, net.text(a.peer))
+            }
+            _ => { return }
         }
     }
 }

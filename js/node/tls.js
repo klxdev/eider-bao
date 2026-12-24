@@ -1,6 +1,6 @@
 // node:tls. TLS 1.3 from eider-tls, which checks certificates as `fetch` does.
 const net = require('net');
-const { http: host, check, readDER } = globalThis.__bao_internal;
+const { http: host, callable, check, readDER } = globalThis.__bao_internal;
 
 // ---- Certificates
 const NAMES = { __proto__: null, 550403: 'CN', 550404: 'SN', 550405: 'serialNumber', 550406: 'C', 550407: 'L', 550408: 'ST', 550409: 'street', '55040a': 'O', '55040b': 'OU', '55040c': 'title', '55042a': 'GN', '2a864886f70d010901': 'emailAddress', '0992268993f22c640119': 'DC', '0992268993f22c640101': 'UID' };
@@ -177,7 +177,7 @@ class Server extends net.Server {
   addContext() { notYet('addContext'); }
 }
 module.exports = {
-  Server, createServer: (options, listener) => new Server(options, listener),
-  TLSSocket, connect, createSecureContext: (options = {}) => { host.refuseTls(options); return { context: { ...options } }; }, _describe: describe, _merged: merged, checkServerIdentity, rootCertificates: [],
+  Server: callable(Server), createServer: (options, listener) => new Server(options, listener),
+  TLSSocket: callable(TLSSocket), connect, createSecureContext: (options = {}) => { host.refuseTls(options); return { context: { ...options } }; }, _describe: describe, _merged: merged, checkServerIdentity, rootCertificates: [],
   DEFAULT_MIN_VERSION: 'TLSv1.3', DEFAULT_MAX_VERSION: 'TLSv1.3', getCiphers: () => ['tls_aes_128_gcm_sha256', 'tls_aes_256_gcm_sha384', 'tls_chacha20_poly1305_sha256'],
 };

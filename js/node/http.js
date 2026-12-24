@@ -3,7 +3,7 @@
 const EventEmitter = require('events');
 const net = require('net');
 const { Readable, Writable } = require('stream');
-const { http: host, connections, writePiece, dropConnection, PIECE, netBind, netNormalize, splitAddress } = globalThis.__bao_internal;
+const { http: host, connections, writePiece, dropConnection, PIECE, netBind, netNormalize, splitAddress, callable, socketPath } = globalThis.__bao_internal;
 
 const METHODS = ['ACL', 'BIND', 'CHECKOUT', 'CONNECT', 'COPY', 'DELETE', 'GET', 'HEAD', 'LINK', 'LOCK', 'M-SEARCH', 'MERGE', 'MKACTIVITY', 'MKCALENDAR', 'MKCOL', 'MOVE', 'NOTIFY', 'OPTIONS', 'PATCH', 'POST', 'PROPFIND', 'PROPPATCH', 'PURGE', 'PUT', 'QUERY', 'REBIND', 'REPORT', 'SEARCH', 'SOURCE', 'SUBSCRIBE', 'TRACE', 'UNBIND', 'UNLINK', 'UNLOCK', 'UNSUBSCRIBE'];
 const STATUS_CODES = {
@@ -340,7 +340,7 @@ class Server extends EventEmitter {
     if (callback) this.once('close', callback);
     const id = this.#id;
     this.#id = 0;
-    if (typeof this.#address === 'string') host.removeSocket(this.#address);
+    if (typeof this.#address === 'string') host.removeSocket(socketPath(this.#address));
     host.stop(id).then(() => { host.servers.delete(id); this.emit('close'); });
     return this;
   }
@@ -716,7 +716,7 @@ inherit(ClientRequest, OutgoingMessage, {
 const request = (...args) => new ClientRequest(...args);
 const get = (...args) => { const sent = request(...args); sent.end(); return sent; };
 module.exports = {
-  METHODS, STATUS_CODES, IncomingMessage, OutgoingMessage, ServerResponse, Server, ClientRequest, Agent, createServer: (options, listener) => new Server(options, listener),
+  METHODS, STATUS_CODES, IncomingMessage, OutgoingMessage, ServerResponse, Server: callable(Server), ClientRequest, Agent: callable(Agent), createServer: (options, listener) => new Server(options, listener),
   request, get, validateHeaderName, validateHeaderValue, maxHeaderSize: 16384, globalAgent: new Agent({ keepAlive: true, scheduling: 'lifo', timeout: 5000 }),
   WebSocket: globalThis.WebSocket, CloseEvent: globalThis.CloseEvent, MessageEvent: globalThis.MessageEvent, setMaxIdleHTTPParsers() {},
 };
