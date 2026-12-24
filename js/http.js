@@ -453,6 +453,7 @@ const fetch = async (input, init) => {
   const { headers } = request;
   if (!headers.has('accept')) headers.set('accept', '*/*');
   if (!headers.has('user-agent')) headers.set('user-agent', 'bao');
+  if (!headers.has('accept-encoding')) headers.set('accept-encoding', headers.has('range') ? 'identity' : 'gzip, deflate, zstd');
   const body = await takeBody(request);
   signal.throwIfAborted();
   const joined = joinHeaders(headers);
@@ -460,24 +461,53 @@ const fetch = async (input, init) => {
   const head = typeof joined === 'string' ? start + joined : concat([__bao_encode(start), joined]);
 
   const id = ++lastOperation, answer = __bao_op(id, FETCH, 0, head, body ?? undefined);
-  let bytes;
+  let bytes, fail = null; // `fail` ends the body's stream
   const aborted = Promise.withResolvers();
-  const stop = () => { __bao_abort(id); aborted.reject(signal.reason); };
-  signal.addEventListener('abort', stop);
+  aborted.promise.catch(() => {});
+  const stop = () => { __bao_abort(id); fail ? fail(signal.reason) : aborted.reject(signal.reason); };
+  signal.addEventListener('abort', stop, { once: true });
+  const over = () => signal.removeEventListener('abort', stop);
   try {
     bytes = await Promise.race([answer, aborted.promise]);
   } catch (error) {
+    over();
     if (signal.aborted) throw signal.reason;
     throw new TypeError('fetch failed', { cause: Object.assign(error, { code: codeOf(error.message) }) });
-  } finally {
-    signal.removeEventListener('abort', stop);
   }
   const length = new DataView(bytes.buffer).getUint32(0, true);
   const text = latin1(bytes.subarray(4, 4 + length)), first = text.indexOf('\0'), second = text.indexOf('\0', first + 1);
-  const status = Number(text.slice(0, first)), finalUrl = text.slice(first + 1, second);
+  const status = Number(text.slice(0, first)), finalUrl = text.slice(first + 1, second), goesOn = text[second + 1] === '1';
   if (redirect === 'error' && status >= 300 && status < 400 && status !== 304) {
+    over();
+    if (goesOn) __bao_abort(id);
     throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
   }
-  return makeResponse(status, finalUrl, parseHeaders(text.slice(second + 1)), bytes.slice(4 + length), finalUrl !== url.href);
+  let data = bytes.slice(4 + length);
+  if (!goesOn) over();
+  else {
+    const start = data;
+    data = new ReadableStream({
+      start(controller) {
+        fail = (reason) => controller.error(reason);
+        if (start.length) controller.enqueue(start);
+      },
+      async pull(controller) {
+        let piece;
+        try { piece = await operation(PULL, id); } catch (error) {
+          over();
+          if (signal.aborted) return;
+          throw new TypeError('terminated', { cause: Object.assign(error, { code: codeOf(error.message) }) });
+        }
+        if (signal.aborted) return;
+        if (piece.length) controller.enqueue(piece);
+        else { over(); controller.close(); }
+      },
+      cancel() { over(); __bao_abort(id); },
+    }, { highWaterMark: 0 });
+    unread.register(data, id);
+  }
+  return makeResponse(status, finalUrl, parseHeaders(text.slice(second + 3)), data, finalUrl !== url.href);
 };
+// A response that is dropped without being read gives its connection back.
+const unread = new FinalizationRegistry((id) => __bao_abort(id));
 expose({ Blob, File, FormData, Headers, Request, Response, fetch });

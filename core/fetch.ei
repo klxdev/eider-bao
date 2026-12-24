@@ -1,11 +1,15 @@
 // `fetch`: requests over eider-http's client, which keeps connections, follows redirects,
-// decompresses, and speaks TLS 1.3 and HTTP/2. Bodies are read and sent whole.
+// decompresses, and speaks TLS 1.3 and HTTP/2. A response's body is read as JavaScript asks for
+// it; a request's is sent whole.
 import core.sys
 import std.bytes
+import std.chan
+import std.stream
 import std.time
 import http
 import http.pool
 import compression
+import compression.codec
 
 const MAX_BODY: usize = 1073741824
 
@@ -24,26 +28,149 @@ pub fn client() -> pool.Client uses fs {
     c.with_limits(limits).with_decoding(Some(decoded)).with_timeout(time.seconds(300))
 }
 
-/// `head` is the method, the URL, the most redirects to follow, and the headers as
-/// name, value, name, value, each ended by a NUL. The answer is the length of its head in
-/// four bytes, the head (the status, the final URL, then headers in the same form) and the body.
-pub fn run(c: pool.Client, head: List[u8], body: List[u8]) -> Result[List[u8], String] uses net, io, clock, threads {
+/// A request in progress, or a response whose body is not over.
+pub type Going = { stop: pool.Cancel, more: chan.Channel[i64], task: Task[()] }
+
+impl Going {
+    /// Gives it up. A response's head that is still awaited is waited for, but nobody is told.
+    fn cancel(self) uses io, clock, threads {
+        self.stop.cancel()
+        self.more.close()
+    }
+}
+
+/// The most that is read before JavaScript has asked for it.
+const AHEAD: usize = 65536
+
+/// Sends a request. `head` is the method, the URL, the most redirects to follow, and the headers as
+/// name, value, name, value, each ended by a NUL. `answer(id, ...)` gets the length of the
+/// answer's head in four bytes, the head (the status, the final URL, whether the body goes on
+/// after this, then headers in the same form) and what there is of the body. Then `more` gets the
+/// id of an operation for each further piece; an empty one ends the body. `over` is called last.
+pub fn start(c: pool.Client, id: i64, head: List[u8], body: List[u8], answer: fn(i64, Result[List[u8], String]) -> (), over: fn() -> ()) -> Going uses net, io, clock, threads {
+    let stop = pool.canceller()
+    let more: chan.Channel[i64] = chan.bounded(4)
+    let t = spawn(|| -> () {
+        run(c, stop, more, id, head, body, answer)
+        over()
+    })
+    Going(stop, more, t)
+}
+
+fn run(c: pool.Client, stop: pool.Cancel, more: chan.Channel[i64], id: i64, head: List[u8], body: List[u8], answer: fn(i64, Result[List[u8], String]) -> ()) uses net, io, clock, threads {
     let parts = bytes.split(head, 0)
     let mut call = pool.call("GET", parts[1])
     call.method = parts[0]
     call.body = body
     call.headers = pairs(parts, 3)
-    let r = c.send(call.with_max_redirects(bytes.parse_u64(parts[2]).unwrap_or(20) as usize))?
-    let mut top = bytes.from_i64(r.status as i64)
+    let r = match c.open_cancellable(call.with_max_redirects(bytes.parse_u64(parts[2]).unwrap_or(20) as usize), stop) {
+        Ok(r) => r
+        Err(e) => {
+            answer(id, Err(e))
+            return
+        }
+    }
+    let mut from = Source(r.body, List.new(), false, List.new())
+    match http.find_s(r.head.headers, "content-encoding") {
+        Some(name) => {
+            match codec.format_of(name) {
+                Some(f) => { from.decode.push(codec.decoder(f, unlimited())) }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    // What came along with the head goes with it; most answers are whole then.
+    let mut first: List[u8] = List.new()
+    while !from.ended && first.len() < AHEAD {
+        match from.next(time.after(time.millis(1))) {
+            Ok(Some(b)) => { bytes.append(inout first, b) }
+            Ok(None) => { break }
+            Err(e) => {
+                from.failed.push(e)
+                break
+            }
+        }
+    }
+    let going = !from.ended
+    let mut top = bytes.from_i64(r.head.status as i64)
     top.push(0)
-    bytes.append(inout top, http.find_s(r.ctx, "url").unwrap_or(parts[1]))
+    bytes.append(inout top, http.find_s(r.head.ctx, "url").unwrap_or(parts[1]))
     top.push(0)
-    bytes.append(inout top, joined(r.headers))
+    top.push(if going { 49 as u8 } else { 48 as u8 })
+    top.push(0)
+    bytes.append(inout top, joined(r.head.headers))
     let n = top.len()
     let mut out = List[(n & 255) as u8, ((n >> 8) & 255) as u8, ((n >> 16) & 255) as u8, ((n >> 24) & 255) as u8]
     bytes.append(inout out, top)
-    bytes.append(inout out, r.body)
-    Ok(out)
+    bytes.append(inout out, first)
+    answer(id, Ok(out))
+    while !from.ended {
+        match more.recv(time.never()) {
+            chan.Value(wanted) => {
+                if from.failed.len() > 0 {
+                    answer(wanted, Err(from.failed[0].copy()))
+                    break
+                }
+                // A piece may decode to nothing; an empty answer would be the end.
+                let mut piece: Result[List[u8], String] = Ok(List.new())
+                while !from.ended {
+                    match from.next(time.never()) {
+                        Ok(Some(b)) => {
+                            if b.len() == 0 { continue }
+                            piece = Ok(b)
+                            break
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            piece = Err(e)
+                            from.ended = true
+                        }
+                    }
+                }
+                answer(wanted, piece)
+            }
+            _ => { break }
+        }
+    }
+    from.body.close()
+    // Whoever asked after the end gets the end.
+    while true {
+        match more.try_recv() {
+            chan.Value(wanted) => { answer(wanted, Ok(List.new())) }
+            _ => { return }
+        }
+    }
+}
+
+type Source = { body: pool.Incoming, decode: List[codec.Decoder], ended: bool, failed: List[String] }
+
+impl Source {
+    /// The next piece, decompressed; None if there is none by `dl`, or at the end.
+    fn next(inout self, dl: time.Deadline) -> Result[Option[List[u8]], String] uses io, clock {
+        let b = match self.body.read_by(65536, dl) {
+            Ok(b) => b
+            Err(e) => {
+                if e.kind == stream.TimedOut && dl != time.never() { return Ok(None) }
+                return Err(e.message)
+            }
+        }
+        if b.len() == 0 { self.ended = true }
+        if self.decode.len() == 0 { return Ok(if self.ended { None } else { Some(b) }) }
+        let mut out: List[u8] = List.new()
+        let r = if self.ended { self.decode[0].finish() } else { self.decode[0].feed(b, inout out) }
+        match r {
+            Ok(_) => Ok(Some(out))
+            Err(e) => Err("the body is not valid: {e}")
+        }
+    }
+}
+
+// A body is streamed, so its size does not matter; a small one that grows a thousandfold does.
+fn unlimited() -> compression.Limits {
+    let mut l = compression.limits()
+    l.max_output = 0
+    l
 }
 
 /// Headers from name, value, name, value, starting at `first`.

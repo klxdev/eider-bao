@@ -136,6 +136,10 @@ const toText = (bytes, encoding = 'utf8') => {
 const asBuffer = (bytes) => Object.setPrototypeOf(bytes, Buffer.prototype);
 // Buffers are made by changing the prototype, so the class cannot have private members.
 class Buffer extends Uint8Array {
+  constructor(value, encoding, length) {
+    if (typeof value === 'string') super(fromText(value, encoding));
+    else super(value, encoding, length);
+  }
   static from(value, encoding, length) {
     if (typeof value === 'string') return asBuffer(fromText(value, encoding));
     if (isArrayBuffer(value)) return asBuffer(new Uint8Array(value, encoding, length));
@@ -185,26 +189,57 @@ class Buffer extends Uint8Array {
     return -1;
   }
   includes(value, from) { return this.indexOf(value, from) >= 0; }
+  swap16() { for (let i = 0; i + 1 < this.length; i += 2) [this[i], this[i + 1]] = [this[i + 1], this[i]]; return this; }
 }
+Buffer.poolSize = 8192;
+// readUInt32BE and its relatives.
+for (const [name, get, size] of [['Int8', 'Int8', 1], ['UInt8', 'Uint8', 1], ['Int16', 'Int16', 2], ['UInt16', 'Uint16', 2], ['Int32', 'Int32', 4], ['UInt32', 'Uint32', 4],
+  ['Float', 'Float32', 4], ['Double', 'Float64', 8], ['BigInt64', 'BigInt64', 8], ['BigUInt64', 'BigUint64', 8]]) {
+  for (const end of size === 1 ? [''] : ['LE', 'BE']) {
+    const check = (bytes, at) => {
+      if (!(at >= 0 && at + size <= bytes.length)) throw Object.assign(new RangeError(`The value of "offset" is out of range. Received ${at}`), { code: 'ERR_OUT_OF_RANGE' });
+      return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    };
+    const methods = {
+      [`read${name}${end}`](at = 0) { return check(this, at)[`get${get}`](at, end === 'LE'); },
+      [`write${name}${end}`](value, at = 0) { check(this, at)[`set${get}`](at, value, end === 'LE'); return at + size; },
+    };
+    for (const [method, run] of Object.entries(methods)) {
+      for (const alias of [method, method.replace('UInt', 'Uint')]) Object.defineProperty(Buffer.prototype, alias, { value: run, writable: true, configurable: true });
+    }
+  }
+}
+Object.assign(Buffer.prototype, {
+  readUIntBE(at, size) { return this.subarray(at, at + size).reduce((n, byte) => n * 256 + byte, 0); },
+  readUIntLE(at, size) { return this.subarray(at, at + size).reduceRight((n, byte) => n * 256 + byte, 0); },
+  writeUIntBE(value, at, size) { for (let i = size - 1; i >= 0; i--) { this[at + i] = value % 256; value = Math.floor(value / 256); } return at + size; },
+  writeUIntLE(value, at, size) { for (let i = 0; i < size; i++) { this[at + i] = value % 256; value = Math.floor(value / 256); } return at + size; },
+});
 
-const crypto = Object.freeze({
-  getRandomValues(view) {
+const getRandomValues = (view) => {
     if (!ArrayBuffer.isView(view) || view instanceof DataView || view instanceof Float32Array || view instanceof Float64Array) {
       throw new DOMException('getRandomValues: expected an array of integers', 'TypeMismatchError');
     }
     if (view.byteLength > 65536) throw new DOMException('getRandomValues: more than 65536 bytes', 'QuotaExceededError');
     return __bao_random(view);
-  },
-  randomUUID() {
+};
+const randomUUID = () => {
     const bytes = __bao_random(new Uint8Array(16));
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     return bytes.toHex().replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
-  },
-});
+};
 
-const structuredClone = (value) => {
+const structuredClone = (value, options) => {
   const seen = new Map();
+  // What is transferred is not copied: a buffer moves, and a port stays what it is.
+  const transfer = [...(options?.transfer ?? [])];
+  if (new Set(transfer).size !== transfer.length) throw new DOMException('An object is there twice in the transfer list', 'DataCloneError');
+  for (const one of transfer) {
+    if (one instanceof ArrayBuffer) {
+      if (one.detached) throw new DOMException('The buffer is detached', 'DataCloneError');
+    } else if (!(one instanceof MessagePort)) throw new DOMException('The value cannot be transferred', 'DataCloneError');
+  }
   const refuse = (what) => { throw new DOMException(`${what} could not be cloned.`, 'DataCloneError'); };
   const clone = (v) => {
     if (typeof v === 'function') refuse(String(v));
@@ -215,11 +250,13 @@ const structuredClone = (value) => {
     if (v instanceof Date) return keep(new Date(+v));
     if (v instanceof RegExp) return keep(new RegExp(v.source, v.flags));
     if (v instanceof Boolean || v instanceof Number || v instanceof String) return keep(Object(v.valueOf()));
+    if (transfer.includes(v)) return keep(v instanceof ArrayBuffer ? v.transfer() : v);
+    if (v instanceof MessagePort) refuse('A MessagePort that is not transferred');
     if (v instanceof ArrayBuffer) return keep(v.slice(0));
     if (ArrayBuffer.isView(v)) {
-      const buffer = clone(v.buffer);
+      const { byteOffset } = v, length = v instanceof DataView ? v.byteLength : v.length;
       const Type = v instanceof DataView ? DataView : globalThis[v[Symbol.toStringTag]];
-      return keep(new Type(buffer, v.byteOffset, v instanceof DataView ? v.byteLength : v.length));
+      return keep(new Type(clone(v.buffer), byteOffset, length));
     }
     if (v instanceof Map) {
       const copy = keep(new Map());
@@ -243,7 +280,9 @@ const structuredClone = (value) => {
     for (const key of Object.keys(v)) copy[key] = clone(v[key]);
     return copy;
   };
-  return clone(value);
+  const copy = clone(value);
+  for (const one of transfer) if (one instanceof ArrayBuffer && !one.detached) one.transfer();
+  return copy;
 };
 Object.assign(internal, { Buffer, asBuffer, fromText, viewOf });
-expose({ TextEncoder, TextDecoder, atob, btoa, Buffer, crypto, structuredClone });
+expose({ TextEncoder, TextDecoder, atob, btoa, Buffer, structuredClone });

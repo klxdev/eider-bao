@@ -1,0 +1,22 @@
+from r:data=a r:data=b r:data=c r:end r:close
+writable true false 4 true w:drain w:finish w:close
+ab/buffer cd/buffer ef/buffer true true
+pipeline <X><Y><!>
+pipeline error broken
+rejected two
+read hel lo  <Buffer 77 6f 72 6c 64>
+decoded €!
+first 1
+destroyed true
+duplex got=out d:data=in d:finish d:end d:close
+write error callback=full b:error=full b:close
+after end w:error=write after end
+finished undefined
+pipe 1,2,3
+10,30
+0,1,2,0,1 2 [ 'x' ] false
+unheard
+on 1
+on 2
+old 5 true
+YWJjZGU= true

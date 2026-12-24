@@ -1,0 +1,242 @@
+// The primitives under crypto.subtle and node:crypto, by name. js/crypto.js has the key formats
+// and the rules; the work is done by the toolchain's crypto package, except for SHA-1 and MD5,
+// which it leaves out on purpose. Programs still need those two for old formats.
+import core.sys
+import std.bytes
+import crypto
+
+fn word(b: List[u8], i: usize, little: bool) -> u64 {
+    let (a, c, d, e) = (b[i] as u64, b[i + 1] as u64, b[i + 2] as u64, b[i + 3] as u64)
+    if little { a | (c << 8) | (d << 16) | (e << 24) } else { (a << 24) | (c << 16) | (d << 8) | e }
+}
+fn roll(x: u64, n: u64) -> u64 { ((x << n) | (x >> (32 - n))) & 4294967295 }
+
+// The message with its padding and length, for both hashes.
+fn padded(msg: List[u8], little: bool) -> List[u8] {
+    let mut m = msg.copy()
+    m.push(128)
+    while m.len() % 64 != 56 { m.push(0) }
+    let bits = (msg.len() as u64) * 8
+    for i in 0..8 as u64 {
+        let shift = if little { i * 8 } else { 56 - i * 8 }
+        m.push(((bits >> shift) & 255) as u8)
+    }
+    m
+}
+
+fn output(state: List[u64], little: bool) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for s in state {
+        for i in 0..4 as u64 {
+            let shift = if little { i * 8 } else { 24 - i * 8 }
+            out.push(((s >> shift) & 255) as u8)
+        }
+    }
+    out
+}
+
+fn sha1(msg: List[u8]) -> List[u8] {
+    let mask: u64 = 4294967295
+    let m = padded(msg, false)
+    let mut h: List[u64] = List[1732584193, 4023233417, 2562383102, 271733878, 3285377520]
+    let mut w: List[u64] = List.new()
+    for i in 0..80 { w.push(0) }
+    let mut at: usize = 0
+    while at < m.len() {
+        for i in 0..16 as usize { w[i] = word(m, at + i * 4, false) }
+        for i in 16..80 as usize { w[i] = roll(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1) }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4])
+        for i in 0..80 as usize {
+            let mut f = b ^ c ^ d
+            let mut k: u64 = 1859775393
+            if i < 20 {
+                f = (b & c) | ((b ^ mask) & d)
+                k = 1518500249
+            } else if i >= 40 && i < 60 {
+                f = (b & c) | (b & d) | (c & d)
+                k = 2400959708
+            } else if i >= 60 {
+                k = 3395469782
+            }
+            let t = (roll(a, 5) + f + e + k + w[i]) & mask
+            e = d
+            d = c
+            c = roll(b, 30)
+            b = a
+            a = t
+        }
+        h[0] = (h[0] + a) & mask
+        h[1] = (h[1] + b) & mask
+        h[2] = (h[2] + c) & mask
+        h[3] = (h[3] + d) & mask
+        h[4] = (h[4] + e) & mask
+        at += 64
+    }
+    output(h, false)
+}
+
+fn md5_k() -> List[u64] {
+    List[
+    3614090360, 3905402710, 606105819, 3250441966, 4118548399, 1200080426, 2821735955, 4249261313, 1770035416, 2336552879, 4294925233, 2304563134, 1804603682, 4254626195, 2792965006, 1236535329,
+    4129170786, 3225465664, 643717713, 3921069994, 3593408605, 38016083, 3634488961, 3889429448, 568446438, 3275163606, 4107603335, 1163531501, 2850285829, 4243563512, 1735328473, 2368359562,
+    4294588738, 2272392833, 1839030562, 4259657740, 2763975236, 1272893353, 4139469664, 3200236656, 681279174, 3936430074, 3572445317, 76029189, 3654602809, 3873151461, 530742520, 3299628645,
+    4096336452, 1126891415, 2878612391, 4237533241, 1700485571, 2399980690, 4293915773, 2240044497, 1873313359, 4264355552, 2734768916, 1309151649, 4149444226, 3174756917, 718787259, 3951481745,
+    ]
+}
+fn md5_s() -> List[u64] { List[7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21] }
+
+fn md5(msg: List[u8]) -> List[u8] {
+    let mask: u64 = 4294967295
+    let m = padded(msg, true)
+    let (ks, ss) = (md5_k(), md5_s())
+    let mut h: List[u64] = List[1732584193, 4023233417, 2562383102, 271733878]
+    let mut at: usize = 0
+    while at < m.len() {
+        let (mut a, mut b, mut c, mut d) = (h[0], h[1], h[2], h[3])
+        for i in 0..64 as usize {
+            let mut f = (b & c) | ((b ^ mask) & d)
+            let mut g = i
+            if i >= 48 {
+                f = c ^ (b | (d ^ mask))
+                g = (7 * i) % 16
+            } else if i >= 32 {
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            } else if i >= 16 {
+                f = (d & b) | ((d ^ mask) & c)
+                g = (5 * i + 1) % 16
+            }
+            let t = (a + f + ks[i] + word(m, at + g * 4, true)) & mask
+            a = d
+            d = c
+            c = b
+            b = (b + roll(t, ss[(i / 16) * 4 + i % 4])) & mask
+        }
+        h[0] = (h[0] + a) & mask
+        h[1] = (h[1] + b) & mask
+        h[2] = (h[2] + c) & mask
+        h[3] = (h[3] + d) & mask
+        at += 64
+    }
+    output(h, true)
+}
+
+fn is(a: List[u8], b: str) -> bool { bytes.eq(a, sys.lit(b)) }
+
+fn strong(name: List[u8]) -> Result[crypto.Hash, String] {
+    if is(name, "sha256") { return Ok(crypto.Sha256) }
+    if is(name, "sha384") { return Ok(crypto.Sha384) }
+    if is(name, "sha512") { return Ok(crypto.Sha512) }
+    if is(name, "sha3-256") { return Ok(crypto.Sha3_256) }
+    if is(name, "sha3-384") { return Ok(crypto.Sha3_384) }
+    if is(name, "sha3-512") { return Ok(crypto.Sha3_512) }
+    Err(String.from("unsupported hash"))
+}
+
+fn lift[T](r: Result[T, crypto.Error]) -> Result[T, String] {
+    match r {
+        Ok(v) => Ok(v)
+        Err(e) => Err(crypto.error_text(e))
+    }
+}
+
+fn hash(name: List[u8], msg: List[u8]) -> Result[List[u8], String] {
+    if is(name, "sha1") { return Ok(sha1(msg)) }
+    if is(name, "md5") { return Ok(md5(msg)) }
+    lift(crypto.digest(strong(name)?, msg))
+}
+
+fn hmac(name: List[u8], key: List[u8], msg: List[u8]) -> Result[List[u8], String] {
+    if !is(name, "sha1") && !is(name, "md5") { return Ok(lift(crypto.hmac(crypto.hmac_key(strong(name)?, key), msg))?.bytes) }
+    let mut k = if key.len() > 64 { hash(name, key)? } else { key.copy() }
+    while k.len() < 64 { k.push(0) }
+    let mut inner: List[u8] = List.new()
+    let mut outer: List[u8] = List.new()
+    for b in k {
+        inner.push(b ^ 54)
+        outer.push(b ^ 92)
+    }
+    bytes.append(inout inner, msg)
+    bytes.append(inout outer, hash(name, inner)?)
+    hash(name, outer)
+}
+
+fn curve(name: List[u8]) -> crypto.EcCurve { if is(name, "P-384") { crypto.P384 } else { crypto.P256 } }
+fn aead(key: List[u8]) -> crypto.Aead { if key.len() == 16 { crypto.Aes128Gcm } else { crypto.Aes256Gcm } }
+fn verdict(ok: bool) -> Result[List[u8], String] { Ok(List[if ok { 1 as u8 } else { 0 as u8 }]) }
+
+/// `head` is the operation, its algorithm and up to three numbers, each ended by a NUL; `body` has
+/// the byte arguments, each after its length in four bytes, the lowest first.
+pub fn run(head: List[u8], body: List[u8]) -> Result[List[u8], String] uses io {
+    let words = bytes.split(head, 0)
+    let (op, name) = (words[0], words[1])
+    let number = |i: usize| -> u64 { if i < words.len() { bytes.parse_u64(words[i]).unwrap_or(0) } else { 0 } }
+    let mut a: List[List[u8]] = List.new()
+    let mut at: usize = 0
+    while at + 4 <= body.len() {
+        let end = at + 4 + word(body, at, true) as usize
+        a.push(bytes.slice(body, at + 4, end))
+        at = end
+    }
+    let n = number(2)
+    if is(op, "hash") { return hash(name, a[0]) }
+    if is(op, "hmac") { return hmac(name, a[0], a[1]) }
+    if is(op, "equal") { return verdict(crypto.ct_equal(a[0], a[1])) }
+    if is(op, "check") { // a point on its curve, in an SPKI
+        let key = lift(crypto.public_key_from_spki(a[0]))?
+        return verdict(true)
+    }
+    if is(op, "seal") || is(op, "open") {
+        let key = lift(crypto.aead_key(aead(a[0]), a[0]))?
+        let nonce = lift(crypto.nonce(a[1]))?
+        return if is(op, "seal") { lift(crypto.seal(key, nonce, a[2], a[3])) } else { lift(crypto.open(key, nonce, a[2], a[3])) }
+    }
+    if is(op, "hkdf") {
+        let prk = lift(crypto.hkdf_extract(strong(name)?, a[1], a[0]))?
+        return lift(crypto.hkdf_expand(prk, a[2], n as usize))
+    }
+    if is(op, "pbkdf2") { return lift(crypto.pbkdf2(strong(name)?, a[0], a[1], number(3) as u32, n as usize)) }
+    if is(op, "scrypt") { return lift(crypto.scrypt(a[0], a[1], number(3), number(4) as u32, number(5) as u32, n as usize)) }
+    if is(name, "Ed25519") {
+        if is(op, "generate") { return Ok(lift(crypto.ed25519_generate())?.bytes) }
+        if is(op, "verify") {
+            return verdict(crypto.ed25519_verify(lift(crypto.ed25519_public_key(a[0]))?, a[1], lift(crypto.ed25519_signature(a[2]))?))
+        }
+        let seed = lift(crypto.ed25519_seed(a[0]))?
+        if is(op, "public") { return Ok(lift(crypto.ed25519_public(seed))?.bytes) }
+        return Ok(lift(crypto.ed25519_sign(seed, a[1]))?.bytes)
+    }
+    if is(name, "X25519") {
+        if is(op, "generate") { return Ok(lift(crypto.x25519_generate())?.bytes) }
+        let secret = lift(crypto.x25519_secret(a[0]))?
+        if is(op, "public") { return Ok(lift(crypto.x25519_public(secret))?.bytes) }
+        return Ok(lift(crypto.x25519_agree(secret, lift(crypto.x25519_public_key(a[1]))?))?.bytes)
+    }
+    if is(name, "P-256") || is(name, "P-384") {
+        let c = curve(name)
+        if is(op, "generate") { return Ok(lift(crypto.ec_generate(c))?.bytes) }
+        if is(op, "verify") {
+            let key = lift(crypto.ec_public_key(c, a[0]))?
+            return match crypto.ec_signature_raw(c, a[2]) {
+                Ok(s) => verdict(crypto.ec_verify(key, strong(words[2])?, a[1], s))
+                Err(_) => verdict(false)
+            }
+        }
+        let secret = lift(crypto.ec_secret(c, a[0]))?
+        if is(op, "public") { return Ok(lift(crypto.ec_public(secret))?.bytes) }
+        if is(op, "agree") { return Ok(lift(crypto.ec_agree(secret, lift(crypto.ec_public_key(c, a[1]))?))?.bytes) }
+        return lift(crypto.ec_signature_to_raw(c, lift(crypto.ec_sign(secret, strong(words[2])?, a[1]))?))
+    }
+    if is(name, "RSA") || is(name, "PSS") {
+        let h = strong(words[2])?
+        let salt = number(3) as usize
+        if is(op, "sign") {
+            let key = lift(crypto.rsa_private_from_der(a[0]))?
+            return if is(name, "PSS") { Ok(lift(crypto.rsa_pss_sign(key, h, salt, a[1]))?.bytes) } else { Ok(lift(crypto.rsa_pkcs1_sign(key, h, a[1]))?.bytes) }
+        }
+        let key = lift(crypto.rsa_public_from_ne(a[0], a[3]))?
+        let s = crypto.rsa_signature(a[2])
+        return verdict(if is(name, "PSS") { crypto.rsa_pss_verify(key, h, salt, a[1], s) } else { crypto.rsa_pkcs1_verify(key, h, a[1], s) })
+    }
+    Err(String.from("unsupported operation"))
+}

@@ -70,6 +70,10 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
       if (level > depth) return prefix.trim();
     } else if (level > depth && !empty) {
       return Array.isArray(v) ? '[Array]' : `[${name ?? 'Object: null prototype'}]`;
+    } else if (v instanceof Buffer) {
+      const rest = v.length - 50;
+      prefix = `<${name}${[...v.subarray(0, 50)].map((byte) => ` ${byte.toString(16).padStart(2, '0')}`).join('')}${rest > 0 ? ` ... ${rest} more byte${rest > 1 ? 's' : ''}` : ''}>`;
+      return prefix;
     } else if (Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView))) {
       [open, close, grouped] = ['[', ']', true];
       if (Array.isArray(v)) named('Array', name === 'Array' ? undefined : v.length);

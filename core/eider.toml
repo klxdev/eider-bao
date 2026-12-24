@@ -16,7 +16,7 @@ symbols = [
 
 [deps.http]
 git = "https://github.com/klxdev/eider-http.git"
-version = "0.10.0"
+version = "0.10.2"
 uses = ["clock", "fs", "io", "net", "threads"]
 
 # the limits on what `fetch` decompresses, and packages' archives

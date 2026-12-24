@@ -51,13 +51,17 @@ static void checkRejections()
     for (auto& rejection : std::exchange(s.rejected, { })) {
         if (rejection->isHandled())
             continue;
+        if (programHandles(global(), rejection->result(), rejection.get())) {
+            s.vm->drainMicrotasks();
+            continue;
+        }
         s.failed = true;
         printError(global(), rejection->result());
     }
     auto* promise = s.entry.get();
     if (!promise || promise->status() == JSPromise::Status::Pending)
         return;
-    if (promise->status() == JSPromise::Status::Rejected && !s.failed) {
+    if (promise->status() == JSPromise::Status::Rejected && !s.failed && !programHandles(global(), promise->result())) {
         s.failed = true;
         printError(global(), promise->result());
     }
@@ -77,9 +81,11 @@ template<typename Work> static void turn(const Work& work)
     if (auto* exception = scope.exception()) {
         JSValue value = exception->value();
         scope.clearException();
-        s.failed = true;
-        printError(global(), value);
-        return;
+        if (!programHandles(global(), value)) {
+            s.failed = true;
+            printError(global(), value);
+            return;
+        }
     }
     vm.drainMicrotasks();
     checkRejections();

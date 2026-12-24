@@ -28,6 +28,11 @@ struct Op {
         Fetch = 8, // id, first: head (core/fetch.ei), second: body
         Abort = 9, // id of a fetch
         Stop = 10, // id, number: server, first: "now" to leave its requests unanswered
+        Crypto = 11, // id, first: head (core/crypto.ei), second: arguments
+        Read = 12, // id, number: a file descriptor
+        Hold = 13, // id of a Read, number: 1 if it keeps the program alive
+        Pull = 15, // id, number: a Fetch whose body this asks more of
+        Signal = 14, // id: which signal, number: 1 to be told of it
     };
     Kind kind = None;
     int64_t id = 0;
@@ -44,7 +49,9 @@ struct State {
     JSC::Strong<JSC::JSPromise> entry;     // its module's promise, until that is fulfilled
     JSC::Strong<JSC::JSObject> fire;       // the prelude's function that runs a timer
     JSC::Strong<JSC::JSObject> dispatch;   // the one that answers a request
+    JSC::Strong<JSC::JSObject> describe;   // the one that writes the ES module for a CommonJS one
     JSC::Strong<JSC::JSObject> atExit;     // and the one that runs when nothing is left to do
+    JSC::Strong<JSC::JSObject> onError;    // the one that is told of errors nothing caught
     std::deque<Op> ops;                    // queued by JavaScript, not yet collected
     Op op;                                 // the one the loop is looking at
     std::unordered_map<int64_t, JSC::Strong<JSC::JSPromise>> promises; // by operation id
@@ -52,6 +59,8 @@ struct State {
     int64_t engineAt = INT64_MAX;          // when the engine's next timer is due
     bool failed = false;                   // an error ended the program
     int exitCode = 0;                      // process.exitCode
+    bool loaded = false;                   // the program's first file has been read
+    std::unordered_map<std::string, std::string> commonjs; // JavaScript read but not run yet, by path
     std::string result;                    // bao_result: the last answer from Eider
 };
 
@@ -60,6 +69,8 @@ GlobalObject* createGlobalObject(JSC::VM&);
 // Prints a thrown or rejected value: its stack, or where it is for a syntax error, and the
 // errors it was caused by or holds.
 void printError(JSC::JSGlobalObject*, JSC::JSValue);
+// Whether the program listens for such errors (process.on) and has been told of this one.
+bool programHandles(JSC::JSGlobalObject*, JSC::JSValue, JSC::JSPromise* = nullptr);
 
 // Lets the engine's run loop wake the event loop. Call once, before the VM exists.
 void watchEngine();

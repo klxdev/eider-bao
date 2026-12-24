@@ -18,18 +18,10 @@ const checkCode = (code) => {
   if (!Number.isInteger(Number(code)) || code === '') throw new TypeError(`process: ${String(code)} is not an exit code`);
   return Number(code);
 };
-const output = (fd) => ({
-  fd,
-  isTTY: __bao_system(`tty${fd}`) || undefined,
-  get columns() { return __bao_system('columns'); },
-  write(data, encoding, callback) {
-    __bao_write(fd, typeof data === 'string' ? data : viewOf(data));
-    const done = typeof encoding === 'function' ? encoding : callback;
-    if (done) queueMicrotask(done);
-    return true;
-  },
-  on() { return this; }, once() { return this; }, end() {},
-});
+// The standard streams are made when they are first used: they need node:stream.
+const once = (make) => { let value; return () => (value ??= make()); };
+const output = (fd) => once(() => new (requireBuiltin('tty').WriteStream)(fd));
+const standard = { stdin: once(() => new (requireBuiltin('tty').ReadStream)(0)), stdout: output(1), stderr: output(2) };
 const hrtime = (before) => {
   const ns = BigInt(Math.round(__bao_now() * 1e6)), [s, n] = [Number(ns / 1000000000n), Number(ns % 1000000000n)];
   if (!before) return [s, n];
@@ -37,11 +29,32 @@ const hrtime = (before) => {
 };
 hrtime.bigint = () => BigInt(Math.round(__bao_now() * 1e6));
 
+const SIGNALS = {
+  SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGILL: 4, SIGTRAP: 5, SIGABRT: 6, SIGBUS: 7, SIGFPE: 8, SIGKILL: 9, SIGUSR1: 10, SIGSEGV: 11, SIGUSR2: 12, SIGPIPE: 13,
+  SIGALRM: 14, SIGTERM: 15, SIGCHLD: 17, SIGCONT: 18, SIGSTOP: 19, SIGTSTP: 20, SIGTTIN: 21, SIGTTOU: 22, SIGWINCH: 28,
+};
+const setListeners = (name, list) => {
+  const before = listeners.get(name)?.length ?? 0, number = typeof name === 'string' ? SIGNALS[name] : undefined;
+  if (list.length) listeners.set(name, list); else listeners.delete(name);
+  if (number && !before !== !list.length) __bao_signal(number, list.length > 0);
+};
+const onceListener = (name, listener) => {
+  const wrapper = function (...args) { process.off(name, wrapper); return listener.apply(this, args); };
+  wrapper.listener = listener;
+  return wrapper;
+};
+signalled = (number) => {
+  const name = Object.keys(SIGNALS).find((key) => SIGNALS[key] === number);
+  process.emit(name, name, number);
+};
+
 const [execPath, ...programArguments] = __bao_arguments();
 const process = {
   title: 'bao', argv: [execPath, ...programArguments], argv0: 'bao', execPath, execArgv: [], env,
   pid: __bao_system('pid'), platform: 'linux', arch: 'x64', version: `v${VERSIONS.node}`, versions: VERSIONS, release: { name: 'node' },
-  stdout: output(1), stderr: output(2),
+  get stdin() { return standard.stdin(); },
+  get stdout() { return standard.stdout(); },
+  get stderr() { return standard.stderr(); },
   get exitCode() { return exitCode; },
   set exitCode(code) { exitCode = code; __bao_exit_code(checkCode(code)); },
   cwd: () => __bao_system('cwd'),
@@ -50,36 +63,100 @@ const process = {
   memoryUsage: Object.assign(() => ({ rss: __bao_system('rss') }), { rss: () => __bao_system('rss') }),
   nextTick(callback, ...args) { queueMicrotask(() => callback(...args)); },
   exit(code) {
-    if (code !== undefined) this.exitCode = code;
+    if (code !== undefined) process.exitCode = code;
     if (!exiting) {
       exiting = true;
-      this.emit('exit', checkCode(exitCode));
+      process.emit('exit', checkCode(exitCode));
     }
     __bao_exit(checkCode(exitCode));
   },
-  // Only 'exit' is ever sent; signals and the rest are for later.
-  on(name, listener) { listeners.set(name, [...(listeners.get(name) ?? []), listener]); return this; },
-  once(name, listener) {
-    const once = (...args) => { this.off(name, once); listener.apply(this, args); };
-    once.listener = listener;
-    return this.on(name, once);
+  // The process is an event emitter, but does not need node:events for that. It is told of a
+  // signal while something listens for it.
+  on(name, listener) { return this.addTo(name, listener, false); },
+  prependListener(name, listener) { return this.addTo(name, listener, true); },
+  once(name, listener) { return this.on(name, onceListener(name, listener)); },
+  prependOnceListener(name, listener) { return this.prependListener(name, onceListener(name, listener)); },
+  off(name, listener) {
+    const list = listeners.get(name) ?? [], at = list.findLastIndex((l) => l === listener || l.listener === listener);
+    if (at >= 0) setListeners(name, list.toSpliced(at, 1));
+    return this;
   },
-  off(name, listener) { listeners.set(name, (listeners.get(name) ?? []).filter((l) => l !== listener && l.listener !== listener)); return this; },
+  removeAllListeners(name) { for (const one of name === undefined ? [...listeners.keys()] : [name]) setListeners(one, []); return this; },
   emit(name, ...args) {
     const all = listeners.get(name) ?? [];
     for (const listener of all) listener.apply(this, args);
     return all.length > 0;
   },
-  listeners: (name) => [...(listeners.get(name) ?? [])],
+  listeners: (name) => (listeners.get(name) ?? []).map((l) => l.listener ?? l),
+  rawListeners: (name) => [...(listeners.get(name) ?? [])],
   listenerCount: (name) => (listeners.get(name) ?? []).length,
+  eventNames: () => [...listeners.keys()],
+  setMaxListeners() { return this; },
+  getMaxListeners: () => 0,
+  kill(pid, signal = 'SIGTERM') {
+    if (!Number.isInteger(pid)) throw Object.assign(new TypeError('The "pid" argument must be of type number.'), { code: 'ERR_INVALID_ARG_TYPE' });
+    const number = typeof signal === 'number' ? signal : SIGNALS[signal];
+    if (number === undefined) throw Object.assign(new TypeError(`Unknown signal: ${signal}`), { code: 'ERR_UNKNOWN_SIGNAL' });
+    // To itself: later, when the event loop knows which signals this program listens for.
+    if (pid === process.pid && number) { setImmediate(() => __bao_kill(pid, number)); return true; }
+    const error = __bao_kill(pid, number), code = { 1: 'EPERM', 3: 'ESRCH', 22: 'EINVAL' }[error];
+    if (error) throw Object.assign(new Error(`kill ${code ?? error}`), { errno: -error, code, syscall: 'kill' });
+    return true;
+  },
+  abort: () => __bao_kill(process.pid, SIGNALS.SIGABRT),
+  umask: () => 0o22, getuid: () => __bao_system('uid'), geteuid: () => __bao_system('uid'), getgid: () => __bao_system('gid'), getegid: () => __bao_system('gid'),
+  // Programs ask this whether a module is there, so one that bao lacks is undefined.
+  getBuiltinModule(name) {
+    let found;
+    try { found = requireBuiltin(__bao_resolve(`node:${name.replace(/^node:/, '')}`, '/_')); } catch { return undefined; }
+    return missing.has(found) ? undefined : found;
+  },
+  config: { variables: {} }, features: { typescript: 'transform' }, allowedNodeEnvironmentFlags: new Set(), report: {},
   emitWarning(warning) { __bao_write(2, `(bao) ${warning instanceof Error ? warning : `Warning: ${warning}`}\n`); },
 };
 process.addListener = process.on;
 process.removeListener = process.off;
+Object.defineProperty(process, 'addTo', {
+  value(name, listener, first) {
+    if (typeof listener !== 'function') throw Object.assign(new TypeError('The "listener" argument must be of type function.'), { code: 'ERR_INVALID_ARG_TYPE' });
+    if (name === 'SIGKILL' || name === 'SIGSTOP') throw Object.assign(new Error('uv_signal_start EINVAL'), { code: 'EINVAL', syscall: 'uv_signal_start' });
+    const list = listeners.get(name) ?? [];
+    setListeners(name, first ? [listener, ...list] : [...list, listener]);
+    return this;
+  },
+});
 Object.defineProperty(process, Symbol.toStringTag, { value: 'process' });
+// Whether the program itself deals with an error that nothing caught.
+__bao_on_error((error, promise) => {
+  if (promise && process.listenerCount('unhandledRejection')) return process.emit('unhandledRejection', error, promise);
+  const origin = promise ? 'unhandledRejection' : 'uncaughtException';
+  process.emit('uncaughtExceptionMonitor', error, origin);
+  return process.emit('uncaughtException', error, origin);
+});
 __bao_at_exit(() => {
   if (exiting) return;
   exiting = true;
   process.emit('exit', checkCode(exitCode));
 });
 expose({ performance, process, global: globalThis });
+internal.SIGNALS = SIGNALS;
+
+// What packages that look at their callers use: V8's CallSite objects, from the engine's text.
+const captureStackTrace = Error.captureStackTrace;
+Error.stackTraceLimit ??= 10;
+Error.captureStackTrace = (object, from) => {
+  captureStackTrace(object, from);
+  if (typeof Error.prepareStackTrace !== 'function') return;
+  const sites = String(object.stack).split('\n').flatMap((line) => {
+    const [, name, file, row, column] = /^(.*?)@(.*?)(?::(\d+):(\d+))?$/.exec(line) ?? [];
+    if (file === undefined || file.startsWith('bao:')) return [];
+    const nothing = () => null, no = () => false;
+    return [{
+      getFileName: () => file, getLineNumber: () => Number(row) || null, getColumnNumber: () => Number(column) || null, getFunctionName: () => name || null, getTypeName: nothing,
+      getMethodName: nothing, getThis: () => undefined, getFunction: () => undefined, getEvalOrigin: () => undefined, getScriptNameOrSourceURL: () => file,
+      isNative: () => file === '[native code]', isToplevel: () => true, isEval: no, isConstructor: no, isAsync: no, isPromiseAll: no, getPromiseIndex: nothing,
+      toString: () => `${name || '<anonymous>'} (${file}:${row}:${column})`,
+    }];
+  });
+  Object.defineProperty(object, 'stack', { value: Error.prepareStackTrace(object, sites), writable: true, configurable: true });
+};

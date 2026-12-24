@@ -10,9 +10,10 @@ const expose = (names) => {
 };
 
 // Asks the event loop for something. The kinds are in host/host.h.
-const FILE = 6, FETCH = 8, STOP = 10;
+const FILE = 6, FETCH = 8, STOP = 10, CRYPTO = 11, READ = 12, PULL = 15;
 let lastOperation = 0;
 const operation = (kind, number, first, second) => __bao_op(++lastOperation, kind, number, first, second);
+operation.last = () => lastOperation;
 
 // The system's error codes, from the messages that Eider's library makes.
 const CODES = {
@@ -157,7 +158,8 @@ const clearTimer = (timer) => {
   }
   timer.close();
 };
-__bao_on_timer((id) => waiting.get(id)?.fire());
+let signalled = () => {}; // process.js has it: signals come as negative ids
+__bao_on_timer((id) => (id < 0 ? signalled(-id) : waiting.get(id)?.fire()));
 globalThis.setTimeout = addTimer('setTimeout', false);
 globalThis.setInterval = addTimer('setInterval', true);
 globalThis.clearTimeout = clearTimer;

@@ -9,10 +9,12 @@ import std.btree
 import std.chan
 import std.fd
 import std.fs
+import std.signal
 import std.task
 import std.time
 import http
 import http.pool
+import bao_core.crypto as primitives
 import bao_core.fetch
 import bao_core.files
 import bao_core.serve
@@ -58,9 +60,15 @@ const FETCH: i32 = 8 // id, texts: head (fetch.ei) and body
 const ABORT: i32 = 9 // id of a fetch
 const STOP: i32 = 10 // id, number: server, text: "now" to leave its requests unanswered
 
+const CRYPTO: i32 = 11 // id, texts: head and arguments (crypto.ei)
+const READ: i32 = 12 // id, number: a file descriptor; answers no bytes at its end
+const HOLD: i32 = 13 // id of a READ, number: 1 if it keeps the program alive
+const PULL: i32 = 15 // id, number: a FETCH whose body this asks more of; answers no bytes at its end
+const SIGNAL: i32 = 14 // id: which signal, number: 1 to be told of it, 0 to let it do what it does
+
 const NEVER: i64 = 9223372036854775807
 
-type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Engine
+type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Engine
 
 type Timer = { at: i64, keeps: bool }
 
@@ -71,6 +79,10 @@ type Loop = {
     keeping: i64, // how many timers keep the program alive
     immediates: List[i64], // to fire before the loop waits again
     work: Map[i64, Task[()]], // operations in progress
+    fetches: Map[i64, fetch.Going], // requests, until the response's body is over
+    asked: Map[i64, bool], // operations that a fetch is to answer
+    idle: Map[i64, bool], // those that do not keep the program alive
+    signals: List[Task[()]], // the task that passes signals on
     // Tasks whose result nobody waits for. They are kept, as dropping one waits for its end.
     abandoned: Map[i64, Task[()]],
     client: List[pool.Client], // for fetch, made when first needed
@@ -157,19 +169,45 @@ impl Loop {
                 if self.client.len() == 0 { self.client.push(fetch.client()) }
                 let events = self.events
                 let client = self.client[0]
+                self.asked.insert(id, true)
+                self.fetches.insert(id, fetch.start(client, id, text(0), text(1), |to: i64, r: Result[List[u8], String]| {
+                    let sent = events.send(Done(to, r), time.never())
+                }, || { let sent = events.send(Fetched(id), time.never()) }))
+            } else if kind == PULL {
+                match self.fetches.get(number) {
+                    Some(f) => {
+                        self.asked.insert(id, true)
+                        let sent = f.more.try_send(id)
+                    }
+                    None => { self.finish(id) }
+                }
+            } else if kind == CRYPTO {
+                let events = self.events
                 let (head, body) = (text(0), text(1))
                 self.work.insert(id, spawn(|| -> () {
-                    let sent = events.send(Done(id, fetch.run(client, head, body)), time.never())
+                    let sent = events.send(Done(id, primitives.run(head, body)), time.never())
                 }))
-            } else if kind == ABORT {
-                // The connection stays until the server answers or the client's own limit.
-                match self.work.get(id) {
-                    Some(t) => {
-                        self.abandoned.insert(id, t)
-                        self.work.remove(id)
+            } else if kind == READ {
+                let events = self.events
+                self.work.insert(id, spawn(|| -> () {
+                    // Files are always ready, and some systems refuse to wait for them.
+                    match task.root().wait_fd(number as i32, fd.READY_READ, time.never()) {
+                        Ok(_) => {}
+                        Err(_) => {}
                     }
+                    let sent = events.send(Done(id, fd.read(number as i32, 65536)), time.never())
+                }))
+            } else if kind == HOLD {
+                if number == 1 { self.idle.remove(id) } else if self.work.get(id).is_some() { self.idle.insert(id, true) }
+            } else if kind == SIGNAL {
+                let set = if number == 1 { signal.watch(id as i32) } else { signal.reset(id as i32) }
+                if number == 1 { self.pass_signals() }
+            } else if kind == ABORT {
+                match self.fetches.get(id) {
+                    Some(f) => { f.cancel() }
                     None => {}
                 }
+                self.asked.remove(id)
             }
         }
     }
@@ -194,7 +232,12 @@ impl Loop {
             }
             None => {}
         }
-        // From a task, as this one must not wait for room in the channel.
+        self.finish(id)
+    }
+
+    // From a task, as this one must not wait for room in the channel.
+    fn finish(inout self, id: i64) uses io, clock, threads {
+        let events = self.events
         self.work.insert(id, spawn(|| -> () {
             let sent = events.send(Done(id, Ok(List.new())), time.never())
         }))
@@ -237,18 +280,45 @@ impl Loop {
             }
             Done(id, r) => {
                 self.work.remove(id)
+                self.idle.remove(id)
+                self.asked.remove(id)
                 self.abandoned.remove(id)
                 match r {
                     Ok(data) => { unsafe { bao_settle(id, true, data) } }
                     Err(why) => { unsafe { bao_settle(id, false, why.bytes()) } }
                 }
             }
+            Fetched(id) => { self.fetches.remove(id) }
+            Signal(n) => { unsafe { bao_fire(-n) } }
             Engine => {}
         }
     }
 
     fn alive(self) -> bool uses ffi {
-        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > 0 || self.servers.len() > 0 || engine_pending()
+        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > self.idle.len() || self.asked.len() > 0 || self.servers.len() > 0 || engine_pending()
+    }
+
+    // Signals do not keep the program alive.
+    fn pass_signals(inout self) uses io, clock, threads {
+        if self.signals.len() > 0 { return }
+        let events = self.events
+        let f = match signal.events_fd() {
+            Ok(f) => f
+            Err(_) => { return }
+        }
+        self.signals.push(spawn(|| -> () {
+            let never = task.root()
+            while true {
+                match never.wait_fd(f, fd.READY_READ, time.never()) {
+                    Ok(_) => {}
+                    Err(_) => { return }
+                }
+                match signal.pending() {
+                    Ok(all) => { for n in all { let sent = events.send(Signal(n as i64), time.never()) } }
+                    Err(_) => { return }
+                }
+            }
+        }))
     }
 
     /// Lets the engine's other threads wake the loop. Started before the first wait, so a
@@ -277,7 +347,7 @@ impl Loop {
 /// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
 /// may still be waiting, and returning would wait for them.
 pub fn run() uses io, fs, net, clock, threads, ffi {
-    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new())
+    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new())
     while !failed() {
         l.collect()
         let now = time.mono_ns()

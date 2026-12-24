@@ -1,0 +1,55 @@
+a9993e364706816aba3e25717850c26c9cd0d89d
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+782906cfdc87462bf9242b96f17057c3389530ff937920823bf7a583f5d983a5 true false {"key_ops":["sign","verify"],"ext":true,"alg":"HS256","kty":"oct","k":"a2V5"} {"hash":{"name":"SHA-256"},"length":24,"name":"HMAC"}
+d750f4b01a84d646a87ffe553d9a591a29ebbd4db4 hello
+OperationError
+InvalidAccessError
+InvalidAccessError
+632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb3
+ded5fd36ace28019108070acb5acc9db892eb04230f71ecda77c0dbf97e38a8d
+4357935031ece85e7c6951f9cdd5f64e63573130c8eb2e047c45438b013f9bb64c7198480c9e950e91ea1bb51731a334e5fd
+24a56e7bf8f2c0506d58bbb0f2831c8cfcec907f8d1c67b46fa989036681a98795a5bd1d9b5990c4c60338b25ebd060daae6
+ECDSA P-256 64 true false [ 'verify' ] [ 'sign' ] 91 138
+ECDSA P-384 96 true false [ 'verify' ] [ 'sign' ] 120 185
+Ed25519 undefined 64 true false [ 'verify' ] [ 'sign' ] 44 48
+true
+DataError
+DataError
+SyntaxError
+NotSupportedError
+* | * | * | * | * | /books/:id | * | * false
+   https://a.com/books/12 true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"a.com"},"input":"a.com"},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"id":"12"},"input":"/books/12"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"https"},"input":"https"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+   https://a.com/books/ false null
+   https://a.com/books/1/2 false null
+https | * | * | *.example.com |  | /files/:name.:ext | * | * false
+   https://cdn.example.com/files/a.txt true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"cdn"},"input":"cdn.example.com"},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"ext":"txt","name":"a"},"input":"/files/a.txt"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+   https://example.com/files/a.txt false null
+* | * | * | * | * | /:lang(en|de)?/shop/* | * | * true
+   http://x/en/shop/a/b true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"x"},"input":"x"},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"a/b","lang":"en"},"input":"/en/shop/a/b"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+   http://x/shop/a true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"x"},"input":"x"},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"a"},"input":"/shop/a"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+   http://x/fr/shop/a false null
+https | * | * | h.io |  | /a/:rest+ | * | * false
+   https://h.io/a/b/c true {"hash":{"groups":{"0":""},"input":""},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"rest":"b/c"},"input":"/a/b/c"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+   https://h.io/a false null
+* | * | * | * | * | /x/:opt?.html | q=:q | * false
+   http://x/x/1.html?q=5 true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"x"},"input":"x"},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"opt":"1"},"input":"/x/1.html"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"q":"5"},"input":"q=5"},"username":{"groups":{"0":""},"input":""}}
+   http://x/x.html?q=1&r=2 true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"x"},"input":"x"},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{},"input":"/x.html"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"q":"1&r=2"},"input":"q=1&r=2"},"username":{"groups":{"0":""},"input":""}}
+https | * | * | example.com | 8080 | /foo | bar | baz false
+   https://example.com:8080/foo?bar#baz true {"password":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+http{s}? | user | * | h.com |  | /(\d+) | * | * true
+   http://user@h.com/42 true {"hash":{"groups":{"0":""},"input":""},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"42"},"input":"/42"},"search":{"groups":{"0":""},"input":""}}
+   https://user@h.com/x false null
+* | * | * | * | * | /A | * | * false
+   http://x/a true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"x"},"input":"x"},"password":{"groups":{"0":""},"input":""},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"http"},"input":"http"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+data | * | * |  |  | text/* | * | * false
+   data:text/plain true {"hash":{"groups":{"0":""},"input":""},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"plain"},"input":"text/plain"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+https | * | * | x.com |  | * | * | * false
+   https://x.com/y true {"hash":{"groups":{"0":""},"input":""},"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"0":"/y"},"input":"/y"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+TypeError
+TypeError
+TypeError
+1 3 2 0
+DataCloneError
+8 0
