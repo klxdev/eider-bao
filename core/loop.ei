@@ -115,6 +115,7 @@ type Loop = {
     clients: Map[List[u8], pool.Client], // for fetch, by whom they trust; made when first needed
     replies: Map[i64, chan.Channel[serve.Answer]], // requests that wait for an answer
     requests: i64, // the last request's id
+    used: i64, // events since the maps were last made anew
     servers: Map[i64, serve.Server],
     watcher: List[Task[()]],
     lines: Map[i64, Line], // connections, until they are closed
@@ -170,6 +171,23 @@ impl Loop {
         self.work.insert(op, spawn(|| -> () { settle(op, Err(String.from("the connection is closed"))) }))
     }
 
+    // Up to Eider 0.10.5 a Map never uses the slot of a removed key again, but doubles instead
+    // (eider-lang#298). So those that passing ids go through are made anew now and then, before the
+    // loop waits. Only when they are empty: they hold tasks, which are not to be copied. One that
+    // is never empty then, because of a connection that stays open, say, still grows.
+    fn renew(inout self) {
+        if self.used < 4096 { return }
+        let mut left = 0
+        if self.timers.len() == 0 { self.timers = Map.new() } else { left += 1 }
+        if self.work.len() == 0 { self.work = Map.new() } else { left += 1 }
+        if self.fetches.len() == 0 { self.fetches = Map.new() } else { left += 1 }
+        if self.asked.len() == 0 { self.asked = Map.new() } else { left += 1 }
+        if self.idle.len() == 0 { self.idle = Map.new() } else { left += 1 }
+        if self.replies.len() == 0 { self.replies = Map.new() } else { left += 1 }
+        if self.lines.len() == 0 { self.lines = Map.new() } else { left += 1 }
+        if self.loose.len() == 0 { self.loose = Map.new() } else { left += 1 }
+        if left == 0 { self.used = 0 }
+    }
     fn drop_timer(inout self, id: i64) {
         match self.timers.get(id) {
             Some(t) => {
@@ -414,6 +432,7 @@ impl Loop {
     }
 
     fn handle(inout self, e: Event) uses io, net, clock, threads, ffi {
+        self.used += 1
         match e {
             Request(c) => {
                 self.requests += 1
@@ -519,7 +538,7 @@ impl Loop {
 }
 
 fn new() -> Loop {
-    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
+    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
 }
 
 /// The main thread's loop. It ends the process: tasks may still be waiting, and returning would
@@ -573,6 +592,7 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
         if engine_ready() { continue }
         if !l.alive() { break }
         l.watch()
+        l.renew()
         let mut until = engine_at
         match l.due.first() {
             Some(e) => {
