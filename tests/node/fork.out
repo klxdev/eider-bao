@@ -1,0 +1,35 @@
+{ ready: [ 'a', 'b c' ], connected: true, here: 'function' } true
+{ echo: { a: [ 1, null, [Object] ] } }
+{ echo: 'text' }
+{ echo: 0 }
+{ echo: true }
+{ echo: null }
+{ echo: { date: '1970-01-01T00:00:00.000Z', map: {} } }
+TypeError ERR_MISSING_ARGS
+TypeError ERR_INVALID_ARG_TYPE
+TypeError ERR_INVALID_ARG_TYPE
+sent null
+exit [ 5, null ]
+after false false
+error ERR_IPC_DISCONNECTED
+closed ERR_IPC_CHANNEL_CLOSED
+exit [ 0, 1, 2, [ 'disconnect' ], [ 'exit', 7, null ] ]
+quiet [ 'only this', [ 'disconnect' ], [ 'exit', 0, null ] ]
+big 3000000
+[ [ 'late', 'early' ], [ 'disconnect' ], [ 'exit', 0, null ] ]
+{
+  echo: {
+    date: 1970-01-01T00:00:00.000Z,
+    map: Map(1) { 1 => [Set] },
+    bytes: Uint8Array(3) [ 1, 2, 3 ],
+    big: 5n,
+    none: undefined
+  }
+}
+crash 1 true
+got through 4
+[ false, false, false, true, true ] [ 0, null ]
+ERR_IPC_SYNC_FORK
+ERR_IPC_ONE_PIPE
+ERR_CHILD_PROCESS_IPC_REQUIRED
+ENOENT

@@ -172,6 +172,7 @@ class Server extends EventEmitter {
     try {
       const { address } = bind(options, (name, port) => __bao_listen(this.#id, name, port, this._tls(this.#options)));
       this.#address = address;
+      globalThis.__bao_internal.sharing?.opened(this, address);
     } catch (error) {
       this.#id = 0;
       process.nextTick(() => this.emit('error', error));
@@ -222,11 +223,12 @@ class Server extends EventEmitter {
 }
 
 // Runs `open(host, port)`, which answers the real port, for what `listen` was given.
-const bind = ({ port = 0, host, path }, open) => {
-  port = Number(port ?? 0);
+const bind = ({ port = 0, host, path, reusePort }, open) => {
+  const { sharing } = globalThis.__bao_internal; // in a worker of node:cluster
+  port = Number(port ?? 0) || (path ? 0 : sharing?.port() ?? 0);
   if (path === undefined && !(port >= 0 && port < 65536)) throw Object.assign(new RangeError(`options.port should be >= 0 and < 65536. Received ${port}.`), { code: 'ERR_SOCKET_BAD_PORT' });
   const attempt = (name) => {
-    try { return open(name, port); } catch (error) { throw systemError(error.message, 'listen', path ? { path } : { address: host ?? '::', port }); }
+    try { return open((sharing || reusePort) && !path ? `+${name}` : name, port); } catch (error) { throw systemError(error.message, 'listen', path ? { path } : { address: host ?? '::', port }); }
   };
   if (path) { attempt(path); return { host: path, address: path }; }
   const at = (name) => ({ host: name, address: { address: name, family: name.includes(':') ? 'IPv6' : 'IPv4', port: attempt(name) } });

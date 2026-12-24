@@ -81,6 +81,7 @@ const setListeners = (name, list) => {
   const before = listeners.get(name)?.length ?? 0, number = typeof name === 'string' ? SIGNALS[name] : undefined;
   if (list.length) listeners.set(name, list); else listeners.delete(name);
   if (number && !before !== !list.length) __bao_signal(number, list.length > 0);
+  if (name === 'message' || name === 'disconnect') internal.channelListeners?.(name);
 };
 const onceListener = (name, listener) => {
   const wrapper = function (...args) { process.off(name, wrapper); return listener.apply(this, args); };

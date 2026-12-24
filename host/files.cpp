@@ -16,12 +16,19 @@
 
 static thread_local std::string answer;
 
-namespace bao { int64_t cipherCall(const std::string& head, const std::string& body, std::string& out); }
+namespace bao {
+int64_t cipherCall(const std::string& head, const std::string& body, std::string& out);
+int64_t spawnProgram(const std::string& what, std::string& answer);
+int64_t sendOn(int fd, const std::string& data, bool wait);
+int64_t duplicate(int fd);
+int64_t sharedPort(const std::string& host, int port, bool listening);
+}
 
 // js/node/fs.js has the same list.
 enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
+    Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -151,6 +158,20 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
             return -errno;
         answer = path;
         return 0;
+    case Spawn:
+        return bao::spawnProgram(path, answer);
+    case Send: { // path: the descriptor, and 1 to wait until everything is sent
+        char* wait = nullptr;
+        int to = static_cast<int>(strtol(path.c_str(), &wait, 10));
+        return bao::sendOn(to, data, *wait);
+    }
+    case Duplicate:
+        return bao::duplicate(fd);
+    case KeepPort: // the port; it is kept until this program ends
+        if (int64_t kept = bao::sharedPort("::", 0, false); kept >= 0)
+            return kept % 65536;
+        else
+            return kept;
     case StatFS: {
         struct statvfs f;
         if (statvfs(path.c_str(), &f) < 0)

@@ -66,7 +66,7 @@ run on the server and in the browser.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
   `readline`, `dns` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. Missing: Brotli, `http2`, `dgram`,
-  `child_process.fork`, a TLS server on an open socket, and dictionaries in `zlib`. The store of an
+  sending sockets to a forked program, a TLS server on an open socket, and dictionaries in `zlib`. The store of an
   `AsyncLocalStorage` is lost after an `await`.
 - **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
   the `uncaughtException` and `unhandledRejection` events.

@@ -86,7 +86,7 @@ const UNLISTEN: i32 = 19 // id of a LISTEN
 const MORE: i32 = 20 // id of a socket that is ready for its next piece
 const CODER: i32 = 21 // id, text: what a stream of pieces is to become (jobs.ei)
 const WORKER: i32 = 23 // id, number: what __bao_worker answered; settles with its exit code
-const ADOPT: i32 = 22 // id, number: a pipe's descriptor times 2, plus 1 if it is for writing
+const ADOPT: i32 = 22 // id, number: a descriptor times 4, plus 0 to read, 1 to write, 2 for both
 
 const NEVER: i64 = 9223372036854775807
 
@@ -243,7 +243,7 @@ impl Loop {
                 let (l, how) = (sockets.line(), text(0))
                 let (tell, settle) = (self.tell(), self.settler())
                 self.lines.insert(id, Line(l, List[spawn(|| -> () {
-                    if kind == CODER { jobs.code(id, how, l, tell, settle) } else { sockets.pipe(id, (number / 2) as i32, number % 2 == 1, l, tell, settle) }
+                    if kind == CODER { jobs.code(id, how, l, tell, settle) } else { sockets.pipe(id, (number / 4) as i32, (number % 4) as i32, l, tell, settle) }
                 })]))
             } else if kind == LISTEN {
                 let stop = task.root()

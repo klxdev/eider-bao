@@ -343,8 +343,8 @@ pub fn socket(id: i64, t: transport.Transport, l: Line, tell: Tell, settle: Sett
     t.close_now()
 }
 
-/// One end of a pipe, to a child process for example.
-pub fn pipe(id: i64, f: i32, writes: bool, l: Line, tell: Tell, settle: Settle) uses io, clock, threads {
+/// One end of a pipe, to a child process for example. `way`: 0 to read, 1 to write, 2 for a socket.
+pub fn pipe(id: i64, f: i32, way: i32, l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
     quietly(fd.set_nonblocking(f, true))
     let gone = sync.lock(false)
     let open = sync.lock(true)
@@ -356,7 +356,7 @@ pub fn pipe(id: i64, f: i32, writes: bool, l: Line, tell: Tell, settle: Settle) 
         }) { quietly(fd.close(f)) }
     }
     carry(id, l, tell, settle, || -> Result[List[u8], String] {
-        if writes { return Ok(List.new()) }
+        if way == 1 { return Ok(List.new()) }
         while !gone.get() {
             // The descriptor cannot be closed under a read, so a read looks up now and then.
             match fd.read_by(f, 65536, time.after_ms(100))? {
@@ -377,7 +377,7 @@ pub fn pipe(id: i64, f: i32, writes: bool, l: Line, tell: Tell, settle: Settle) 
             }
         }
         Ok(())
-    }, || { if writes { close() } }, || { gone.reset(true) })
+    }, || { if way == 1 { close() } else if way == 2 { quietly(net.shutdown(f, net.SHUT_WRITE)) } }, || { gone.reset(true) })
     close()
 }
 

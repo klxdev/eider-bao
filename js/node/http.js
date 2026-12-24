@@ -289,6 +289,7 @@ class Server extends EventEmitter {
       const tls = this._tls(this.#options);
       this.#address = netBind(options, (name, port) => __bao_serve(id, name, port, host.receive, tls)).address;
       this.#id = id;
+      globalThis.__bao_internal.sharing?.opened(this, this.#address);
       host.servers.set(id, { raw: (...request) => this.#receive(!!tls, ...request) });
     } catch (error) { process.nextTick(() => this.emit('error', error)); return this; }
     process.nextTick(() => { if (this.#id === id) this.emit('listening'); });

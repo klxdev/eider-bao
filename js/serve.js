@@ -258,17 +258,18 @@ expose({
     get main() { return process.argv[1]; },
     get stdin() { return new BaoFile(0); }, get stdout() { return new BaoFile(1); }, get stderr() { return new BaoFile(2); },
     serve(options) {
-      const { unix, hostname = unix ?? '127.0.0.1', port = unix ? 0 : env.PORT || 3000, tls } = options ?? {}, checked = optionsOf(options ?? {});
-      const number = Number(port);
+      const { sharing } = internal, { unix, reusePort, hostname = unix ?? '127.0.0.1', port = unix ? 0 : env.PORT || 3000, tls } = options ?? {}, checked = optionsOf(options ?? {});
+      const number = Number(port) || (unix ? 0 : sharing?.port() ?? 0);
       if (!Number.isInteger(number) || number < 0 || number > 65535) throw new TypeError('Bao.serve: port must be an integer from 0 to 65535');
       const id = ++lastServer, host = hostname === 'localhost' ? '127.0.0.1' : String(hostname);
       const how = serveText(checked);
       let real;
-      try { real = __bao_serve(id, host, number, receive, how); } catch (error) {
+      try { real = __bao_serve(id, (sharing || reusePort) && !unix ? `+${host}` : host, number, receive, how); } catch (error) {
         throw Object.assign(new Error(`cannot listen on ${unix ?? `port ${number}`}: ${error.message}`), { code: codeOf(error.message) });
       }
       const object = new Server(id, String(hostname), real, !!tls);
       servers.set(id, { object, options: checked });
+      sharing?.opened(object, { address: host, port: real });
       if (!process.listenerCount('SIGTERM')) process.on('SIGTERM', stopping);
       return object;
     },

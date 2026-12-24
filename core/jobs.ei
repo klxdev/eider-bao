@@ -15,7 +15,6 @@ import bao_core.sockets
 
 const CODEC: i32 = 100 // path: how (`coder_for`)
 const LOOKUP: i32 = 101 // path: a name; an address on each line
-const SPAWN: i32 = 102 // path: what to start (`child_for`); "pid stdin stdout stderr", -1 for no pipe
 const WAIT: i32 = 103 // path: a process; "code signal"
 const RUN: i32 = 104 // path: what to start, after a time limit in ms, data: its input; the code, a NUL, how much it wrote, a NUL, its output, its errors
 
@@ -36,11 +35,6 @@ pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] 
             out.push(10)
         }
         return Ok(out)
-    }
-    if op == SPAWN {
-        let (argv, how) = child_for(parts, 0)
-        let c = child.start_with(argv, how)?
-        return Ok("{c.pid} {c.stdin} {c.stdout} {c.stderr}".bytes())
     }
     if op == WAIT {
         let e = child.wait(int(parts[0]))?

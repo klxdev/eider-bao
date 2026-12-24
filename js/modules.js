@@ -145,3 +145,12 @@ Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module });
 // Code that is not in a file is a module, and has `require` too, as in Node.
 const evaluated = __bao_system('eval');
 if (evaluated) Object.defineProperty(globalThis, 'require', { value: requireFrom(evaluated), writable: true, configurable: true });
+
+// This program was forked by another (js/bao/channel.js), and maybe as a worker of node:cluster.
+if (env.NODE_CHANNEL_FD && !internal.worker) {
+  const fd = Number(env.NODE_CHANNEL_FD), advanced = env.NODE_CHANNEL_SERIALIZATION_MODE === 'advanced';
+  delete env.NODE_CHANNEL_FD;
+  delete env.NODE_CHANNEL_SERIALIZATION_MODE;
+  try { requireBuiltin('bao:channel').join(fd, advanced); } catch { /* the number is left over: there is no channel */ }
+  if (env.NODE_UNIQUE_ID && process.connected) requireBuiltin('cluster');
+}

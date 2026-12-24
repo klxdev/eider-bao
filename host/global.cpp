@@ -771,13 +771,27 @@ JSC_DEFINE_HOST_FUNCTION(onEvent, (JSGlobalObject* globalObject, CallFrame* call
     return JSValue::encode(jsUndefined());
 }
 
+int64_t sharedPort(const std::string& host, int port, bool listening);
+
+// The socket times 65536 plus the real port. A host that starts with `+` shares the port with other
+// programs that ask for the same.
+static int64_t listenOn(const std::string& host, int port)
+{
+    if (!host.starts_with('+'))
+        return eider_listen(host.c_str(), port);
+    int64_t listening = sharedPort(host.substr(1), port, true);
+    if (listening < 0)
+        state().result = strerror(static_cast<int>(-listening));
+    return listening;
+}
+
 // __bao_listen(id, host, port, tls): the real port; connections come as events of `id`
 JSC_DEFINE_HOST_FUNCTION(listenRaw, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     std::string host = bytesOf(globalObject, callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
-    int64_t listening = eider_listen(host.c_str(), callFrame->argument(2).asInt32());
+    int64_t listening = listenOn(host, callFrame->argument(2).asInt32());
     if (listening < 0) {
         throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
         return { };
@@ -869,7 +883,7 @@ JSC_DEFINE_HOST_FUNCTION(serve, (JSGlobalObject* globalObject, CallFrame* callFr
     auto scope = DECLARE_THROW_SCOPE(vm);
     std::string host = bytesOf(globalObject, callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
-    int64_t listening = eider_listen(host.c_str(), callFrame->argument(2).asInt32());
+    int64_t listening = listenOn(host, callFrame->argument(2).asInt32());
     if (listening < 0) {
         throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
         return { };

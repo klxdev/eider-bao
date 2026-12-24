@@ -26,7 +26,7 @@ struct Op {
         TimerStart = 1, // id, number: when, in nanoseconds on the monotonic clock
         TimerStop = 2, // id
         TimerRef = 3, // id, number: 1 if the timer keeps the program alive
-        Serve = 4, // id, number: what eider_listen answered
+        Serve = 4, // id, number: what `listenOn` answered
         Respond = 5, // id, number: status, first: headers, second: body
         File = 6, // id, number: which operation (core/files.ei), first: path, second: data
         Immediate = 7, // id
@@ -39,7 +39,7 @@ struct Op {
         Pull = 15, // id, number: a Fetch whose body this asks more of
         Write = 16, // id, number: connection (core/sockets.ei), first: the kind of piece, second: the piece
         Connect = 17, // id, number: port, or -1 for a WebSocket, first: where to
-        Listen = 18, // id, number: what eider_listen answered
+        Listen = 18, // id, number: what `listenOn` answered
         Unlisten = 19, // id of a Listen
         More = 20, // id of a socket that is ready for its next piece
         Worker = 23, // id, number: what __bao_worker answered; its thread runs from now on

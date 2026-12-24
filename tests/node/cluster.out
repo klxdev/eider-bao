@@ -1,0 +1,15 @@
+one port true true
+[ 'one', 'two' ]
+hello from 1
+SIGKILL false true [ '2' ]
+true
+true 0 [
+  'disconnect 1', 'disconnect 2',
+  'disconnect 3', 'exit 1',
+  'exit 2',       'exit 3',
+  'fork 1',       'fork 2',
+  'fork 3',       'listening 1',
+  'listening 2',  'listening 3',
+  'online 1',     'online 2',
+  'online 3'
+]

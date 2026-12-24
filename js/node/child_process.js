@@ -2,11 +2,12 @@
 const EventEmitter = require('events');
 const net = require('net');
 const { operation, FILE, nextId, codeOf, SIGNALS } = globalThis.__bao_internal;
-const SPAWN = 102, WAIT = 103, RUN = 104, ADOPT = 22;
+const SPAWN = 46, WAIT = 103, RUN = 104, ADOPT = 22;
+const { open, coded } = require('bao:channel');
 const decode = (bytes) => new TextDecoder().decode(bytes);
 const invalid = (name, type, value) => Object.assign(new TypeError(`The "${name}" argument must be of type ${type}. Received ${value === null ? 'null' : typeof value}`), { code: 'ERR_INVALID_ARG_TYPE' });
 const spawnError = (error, file, args, sync) => {
-  const code = codeOf(error.message) ?? 'ENOENT', syscall = `${sync ? 'spawnSync' : 'spawn'} ${file}`;
+  const number = /^errno (\d+)$/.exec(error.message)?.[1], code = (number ? { 1: 'EPERM', 2: 'ENOENT', 7: 'E2BIG', 8: 'ENOEXEC', 9: 'EBADF', 11: 'EAGAIN', 12: 'ENOMEM', 13: 'EACCES', 20: 'ENOTDIR', 22: 'EINVAL', 24: 'EMFILE' }[number] : codeOf(error.message)) ?? 'ENOENT', syscall = `${sync ? 'spawnSync' : 'spawn'} ${file}`;
   return Object.assign(new Error(`${syscall} ${code}`), { errno: { ENOENT: -2, EACCES: -13, ENOTDIR: -20 }[code], code, syscall, path: file, spawnargs: args });
 };
 const signalName = (number) => Object.keys(SIGNALS).find((name) => SIGNALS[name] === number) ?? null;
@@ -15,14 +16,16 @@ const optional = (file, args, options) => {
   if (!Array.isArray(args)) [args, options] = [[], args ?? options];
   return [file, args.map(String), { ...options }];
 };
-// stdin, stdout and stderr as core/jobs.ei has them.
-const stdioOf = (stdio = 'pipe') => {
+// The child's streams, as host/spawn.cpp has them. One that runs to its end has only three.
+const stdioOf = (stdio = 'pipe', sync = false) => {
   const list = Array.isArray(stdio) ? [...stdio] : [stdio, stdio, stdio];
   while (list.length < 3) list.push('pipe');
-  return list.slice(0, 3).map((one, i) => {
-    if (one === undefined || one === null || one === 'overlapped') return 'pipe';
-    if (one === 'pipe' || one === 'ignore' || one === 'inherit') return one;
-    if (one === 'ipc') throw Object.assign(new Error('bao has no IPC channel to child processes yet'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' });
+  if (list.filter((one) => one === 'ipc').length > (sync ? 0 : 1)) throw sync ? coded(Error, 'ERR_IPC_SYNC_FORK', 'IPC cannot be used with synchronous forks') : coded(Error, 'ERR_IPC_ONE_PIPE', 'Child process can have only one IPC pipe');
+  return (sync ? list.slice(0, 3) : list).map((one, i) => {
+    if (one === undefined || one === null) one = i < 3 ? 'pipe' : 'ignore';
+    if (one === 'pipe' || one === 'overlapped') return i < 3 ? 'pipe' : 'duplex';
+    if ( one === 'ignore' || one === 'inherit') return one;
+    if (one === 'ipc') return one;
     const fd = typeof one === 'number' ? one : one.fd;
     if (!Number.isInteger(fd)) throw Object.assign(new TypeError(`The argument 'stdio' is invalid. Received ${String(one)}`), { code: 'ERR_INVALID_ARG_VALUE' });
     return fd === i ? 'inherit' : String(fd);
@@ -54,11 +57,13 @@ class ChildProcess extends EventEmitter {
   _start(file, args, options) {
     this.spawnfile = file;
     this.spawnargs = [options.argv0 ?? file, ...args];
-    const stdio = stdioOf(options.stdio), what = describe(file, args, options, stdio);
-    let started;
+    const stdio = stdioOf(options.stdio), ipc = stdio.indexOf('ipc'), advanced = options.serialization === 'advanced';
+    if (ipc >= 0) options.env = { ...(options.env ?? process.env), NODE_CHANNEL_FD: String(ipc), NODE_CHANNEL_SERIALIZATION_MODE: advanced ? 'advanced' : 'json' };
+    const what = `${stdio.length}\0${describe(file, args, options, stdio.map((kind) => (kind === 'ipc' ? 'duplex' : kind)))}`;
+    let started, channel;
     try { started = decode(__bao_file(SPAWN, what)).split(' ').map(Number); } catch (error) {
       // As in Node, the streams are there, and empty.
-      this.stdio = stdio.map((kind) => { if (kind !== 'pipe') return null; const s = new net.Socket(); process.nextTick(() => s.destroy()); return s; });
+      this.stdio = stdio.map((kind) => { if (kind !== 'pipe' && kind !== 'duplex') return null; const s = new net.Socket(); process.nextTick(() => s.destroy()); return s; });
       [this.stdin, this.stdout, this.stderr] = this.stdio;
       const failed = spawnError(error, options.cwd && !require('fs').existsSync(options.cwd) ? file : file, args);
       process.nextTick(() => { this.emit('error', failed); this.emit('close', failed.errno, null); });
@@ -66,20 +71,23 @@ class ChildProcess extends EventEmitter {
     }
     this.pid = started[0];
     this.#running = true;
-    let open = 1;
-    const closed = () => { if (--open === 0) this.emit('close', this.exitCode, this.signalCode); };
+    let left = 1;
+    const closed = () => { if (--left === 0) this.emit('close', this.exitCode, this.signalCode); };
     this.stdio = started.slice(1).map((fd, i) => {
       if (fd < 0) return null;
+      if (i === ipc) { channel = open(this, fd, advanced); this.on('newListener', (name) => { if (name === 'message') channel.listening(); }); return null; }
       const id = nextId(), socket = new net.Socket({ id, allowHalfOpen: i === 0 });
-      __bao_queue(id, ADOPT, fd * 2 + (i === 0 ? 1 : 0));
-      if (i > 0) { open++; socket.on('close', closed); socket.writable = false; } else socket.on('error', () => {});
+      __bao_queue(id, ADOPT, fd * 4 + (i === 0 ? 1 : i > 2 ? 2 : 0));
+      if (i > 2) { left++; socket.on('close', closed); } else if (i > 0) { left++; socket.on('close', closed); socket.writable = false; } else socket.on('error', () => {});
       return socket;
     });
     [this.stdin, this.stdout, this.stderr] = this.stdio;
     process.nextTick(() => this.emit('spawn'));
     const wait = operation(FILE, WAIT, String(this.pid));
     this.#watch = operation.last();
-    wait.then((text) => {
+    wait.then(async (text) => {
+      // What the child sent before it ended comes first.
+      if (channel && this.channel) await Promise.race([channel.gone, new Promise((resolve) => setTimeout(resolve, 200))]);
       const [code, signal] = decode(text).split(' ').map(Number);
       this.#running = false;
       if (signal) this.signalCode = signalName(signal);
@@ -87,7 +95,7 @@ class ChildProcess extends EventEmitter {
       this.stdin?.destroy();
       this.emit('exit', this.exitCode, this.signalCode);
       // What is left in the pipes is read even when nobody asked for it.
-      for (const stream of [this.stdout, this.stderr]) if (stream && stream._readableState.flowing === null && !stream.listenerCount('readable')) stream.resume();
+      for (const stream of this.stdio.slice(1)) if (stream && stream._readableState.flowing === null && !stream.listenerCount('readable')) stream.resume();
       closed();
     }, (error) => this.emit('error', error));
     if (options.signal) {
@@ -160,7 +168,7 @@ const { promisify } = require('util');
 for (const run of [exec, execFile]) Object.defineProperty(run, promisify.custom, { value: promised(run) });
 
 const spawnSync = (...given) => {
-  const [file, args, options] = optional(...given), stdio = stdioOf(options.stdio);
+  const [file, args, options] = optional(...given), stdio = stdioOf(options.stdio, true);
   const { input } = options, encoding = options.encoding && options.encoding !== 'buffer' ? options.encoding : null;
   const show = (bytes) => (encoding ? Buffer.from(bytes).toString(encoding) : Buffer.from(bytes));
   let out;
@@ -187,5 +195,13 @@ const withErrors = (options) => ({ ...options, stdio: options?.stdio ?? ['pipe',
 const shown = (options, result) => { if (!options?.stdio && result.stderr?.length) process.stderr.write(result.stderr); return result; };
 const execFileSync = (...given) => { const [file, args, options] = optional(...given); return finish(shown(options, spawnSync(file, args, withErrors(options))), [file, ...args].join(' ')); };
 const execSync = (command, options) => finish(shown(options, spawnSync(command, [], { ...withErrors(options), shell: options?.shell ?? true })), command);
-const fork = () => { throw Object.assign(new Error('bao has no child_process.fork yet; spawn(process.execPath, ...) runs another bao'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' }); };
+// Options for Node's engine and loaders mean nothing to bao, and it does not get them.
+const fork = (path, args, options) => {
+  if (path instanceof URL) path = require('url').fileURLToPath(path);
+  [path, args, options] = optional(path, args, options);
+  const { execPath = process.execPath, silent = false, stdio = silent ? 'pipe' : 'inherit' } = options, list = Array.isArray(stdio) ? stdio : [silent || stdio === 'pipe' ? 'pipe' : stdio, stdio, stdio, 'ipc'];
+  if (!list.includes('ipc')) throw coded(Error, 'ERR_CHILD_PROCESS_IPC_REQUIRED', "Forked processes must have an IPC channel, missing value 'ipc' in options.stdio");
+  const own = execPath === process.execPath, file = own ? require('path').resolve(options.cwd instanceof URL ? require('url').fileURLToPath(options.cwd) : options.cwd ?? '', path) : path;
+  return new ChildProcess()._start(execPath, [...(own ? [] : options.execArgv ?? process.execArgv), file, ...args], { ...options, shell: false, stdio: list });
+};
 module.exports = { ChildProcess, spawn, exec, execFile, spawnSync, execSync, execFileSync, fork };
