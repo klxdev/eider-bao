@@ -94,7 +94,10 @@ try "not installed" a.mjs nothere "error:the package nothere is not installed"
 try "not installed, with a scope" a.mjs @s/nothere/x "error:the package @s/nothere is not installed"
 try "a scope alone" a.mjs @s "error:not a valid package name"
 try "a package.json that is not JSON" a.mjs broken "error:broken/package.json is not valid"
-only_bao "module before main" a.mjs both module
+# `main` as in Node, not `module`, and `.js` before the `.mjs` and `.ts` next to it
+try 'main, not module' app/both.mjs both main
+mkdir -p "$tmp/node_modules/pair"; echo 'module.exports = "js"' > "$tmp/node_modules/pair/index.js"; says node_modules/pair/index.mjs mjs; says node_modules/pair/index.ts ts
+try '.js first in packages' app/pair.cjs "console.log(require('pair'), require('../node_modules/pair'));" 'js js'
 
 # Bun's additions
 says app/none.ts; says app/two.tsx; says app/two.js; says app/written.mts; says app/dir/index.ts

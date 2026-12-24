@@ -31,13 +31,15 @@ fn say(a: str, b: List[u8], c: str, d: List[u8]) -> List[u8] {
 
 fn is_file(p: List[u8]) -> bool uses fs { fs.exists(p) && !fs.is_dir(p) }
 
-// Extensions, in the order they are tried.
-fn extensions() -> List[List[u8]] {
-    bytes.split(sys.lit(".tsx,.jsx,.ts,.mts,.mjs,.js,.cts,.cjs,.json"), 44)
+// Extensions, in the order they are tried. Where Node looks for a `.js` file it must not find a
+// `.mjs` one next to it; and packages may come with their sources, which are not to be run.
+fn extensions(p: List[u8]) -> List[List[u8]] {
+    let installed = bytes.find(p, sys.lit("/node_modules/"), 0).is_some()
+    bytes.split(sys.lit(if installed { ".js,.json,.cjs,.mjs,.jsx,.ts,.tsx,.mts,.cts" } else { ".tsx,.jsx,.ts,.mts,.cts,.js,.mjs,.cjs,.json" }), 44)
 }
 
 fn with_extension(p: List[u8]) -> Option[List[u8]] uses fs {
-    for ext in extensions() {
+    for ext in extensions(p) {
         let q = bytes.concat(p, ext)
         if is_file(q) { return Some(q) }
     }
@@ -92,9 +94,10 @@ pub fn file_at(p: List[u8]) -> Option[List[u8]] uses fs {
     with_extension(path.join(p, sys.lit("index")))
 }
 
-// `module` is the ES module build of packages from before `exports`.
+// `module` is the ES module build of packages from before `exports`; Node does not know it, so it
+// counts only where there is no `main`.
 fn main_of(d: json.Doc, dir: List[u8]) -> Option[List[u8]] uses fs {
-    for name in bytes.split(sys.lit("module,main"), 44) {
+    for name in bytes.split(sys.lit("main,module"), 44) {
         match text_of(d, d.root, name) {
             Some(m) => {
                 let p = path.normalize(path.join(dir, m))

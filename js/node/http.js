@@ -58,7 +58,8 @@ inherit(IncomingMessage, Readable, {
   _destroy(error, callback) {
     if (!this.readableEnded && !this.complete) this.aborted = true;
     this._stop?.(error);
-    callback(error);
+    // Programs that do not listen do not hear of it, as in Node.
+    process.nextTick(() => callback(this.listenerCount('error') ? error : null));
   },
   get headers() { return (this._headers ??= headersOf(this.rawHeaders)); },
   set headers(value) { this._headers = value; },
@@ -229,7 +230,8 @@ inherit(ServerResponse, OutgoingMessage, {
     }
     callback(error);
   },
-  writeContinue() {}, writeProcessing() {}, writeEarlyHints(hints, callback) { callback?.(); },
+  // The host has asked for the body already.
+  writeContinue(callback) { if (callback) process.nextTick(callback); }, writeProcessing() {}, writeEarlyHints(hints, callback) { callback?.(); },
   assignSocket(socket) { this.socket = socket; },
   detachSocket() { this.socket = null; },
   get writableFinished() { return this._writableState.finished; },
@@ -266,7 +268,7 @@ class RequestSocket extends EventEmitter {
 }
 
 class Server extends EventEmitter {
-  #pending = new Set(); #id = 0; #address = null; #options;
+  #pending = new Set(); #cut = false; #id = 0; #address = null; #options;
   constructor(options, listener) {
     super();
     if (typeof options === 'function') [options, listener] = [{}, options];
@@ -284,6 +286,7 @@ class Server extends EventEmitter {
     const [options, callback] = netNormalize(args);
     if (callback) this.once('listening', callback);
     const id = host.lastServer();
+    this.#cut = false;
     try {
       const tls = this._tls(this.#options);
       this.#address = netBind(options, (name, port) => __bao_serve(id, name, port, host.receive, tls)).address;
@@ -295,6 +298,7 @@ class Server extends EventEmitter {
     return this;
   }
   #receive(secure, id, method, target, headers, body) {
+    if (this.#cut && !this.#id) return void __bao_respond(id, 500 + host.CUT, '');
     const raw = headers.split('\0'), [from, certificate] = raw.pop().split('\x01'), peer = splitAddress(from);
     const socket = new RequestSocket(peer, this, secure, certificate);
     const request = new (this.#options.IncomingMessage ?? IncomingMessage)(socket);
@@ -315,6 +319,7 @@ class Server extends EventEmitter {
       if (!request.destroyed) request.destroy();
       socket.emit('close', false);
     });
+    if (request.headers.expect !== undefined && /^100-continue$/i.test(request.headers.expect) && this.listenerCount('checkContinue')) return this.emit('checkContinue', request, response);
     if (request.headers.expect !== undefined && !/^100-continue$/i.test(request.headers.expect) && this.listenerCount('checkExpectation')) return this.emit('checkExpectation', request, response);
     if (!this.emit('request', request, response)) response.end();
   }
@@ -348,7 +353,12 @@ class Server extends EventEmitter {
     return this;
   }
   // Connections without a request end by themselves when the server is closed.
-  closeAllConnections() { for (const response of this.#pending) response.destroy(); }
+  // A request that was on its way when it was closed is cut off when it comes.
+  closeAllConnections() {
+    this.#cut = true;
+    if (this.#id) setImmediate(() => { if (this.#id) this.#cut = false; });
+    for (const response of this.#pending) response.destroy();
+  }
   closeIdleConnections() {}
   get listening() { return this.#id !== 0; }
   address() { return this.#id ? this.#address : null; }
@@ -701,7 +711,7 @@ inherit(ClientRequest, OutgoingMessage, {
   _destroy(error, callback) {
     if (!this._answered) {
       this.socket?.destroy(this._failed ? undefined : error);
-      if (!this.res && !error && !this._upgraded) error = coded('ECONNRESET', 'socket hang up');
+      if (!this.res && !error && !this._upgraded && !(this.aborted && !this.socket)) error = coded('ECONNRESET', 'socket hang up');
       if (this.res && !this.res.destroyed) this.res.destroy(error);
     }
     this._failed = true;
