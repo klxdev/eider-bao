@@ -1,4 +1,4 @@
-// Text and bytes: TextEncoder, TextDecoder, atob, btoa, Buffer, crypto's random numbers, structuredClone.
+// Text and bytes: TextEncoder, TextDecoder, atob, btoa, crypto's random numbers, structuredClone.
 class TextEncoder {
   get encoding() { return 'utf-8'; }
   encode(text = '') { return __bao_encode(`${text}`); }
@@ -123,156 +123,6 @@ const atob = (text) => {
   }
 };
 
-// The part of Node's Buffer that programs use most. It is a Uint8Array, as in Node.
-const fromText = (text, encoding = 'utf8') => {
-  switch (String(encoding).toLowerCase()) {
-    case 'utf8': case 'utf-8': return __bao_encode(text);
-    case 'hex': return Uint8Array.fromHex(/^(?:[0-9a-f]{2})*/i.exec(text)[0]);
-    case 'base64': case 'base64url': {
-      const clean = text.replaceAll('-', '+').replaceAll('_', '/').replace(/[^A-Za-z0-9+/]/g, '');
-      return Uint8Array.fromBase64(clean.length % 4 === 1 ? clean.slice(0, -1) : clean);
-    }
-    case 'latin1': case 'binary': case 'ascii': return Uint8Array.from(text, (c) => c.charCodeAt(0));
-    case 'utf16le': case 'ucs2': case 'utf-16le': case 'ucs-2': {
-      const out = new Uint8Array(text.length * 2);
-      for (let i = 0; i < text.length; i++) { out[2 * i] = text.charCodeAt(i); out[2 * i + 1] = text.charCodeAt(i) >> 8; }
-      return out;
-    }
-    default: throw Object.assign(new TypeError(`Unknown encoding: ${encoding}`), { code: 'ERR_UNKNOWN_ENCODING' });
-  }
-};
-const toText = (bytes, encoding = 'utf8') => {
-  switch (String(encoding).toLowerCase()) {
-    case 'utf8': case 'utf-8': return __bao_decode(bytes, false);
-    case 'hex': return bytes.toHex();
-    case 'base64': return bytes.toBase64();
-    case 'base64url': return bytes.toBase64({ alphabet: 'base64url', omitPadding: true });
-    case 'latin1': case 'binary': return latin1(bytes);
-    case 'ascii': return latin1(bytes.map((byte) => byte & 127));
-    case 'utf16le': case 'ucs2': case 'utf-16le': case 'ucs-2': return new TextDecoder('utf-16le', { ignoreBOM: true }).decode(bytes);
-    default: throw Object.assign(new TypeError(`Unknown encoding: ${encoding}`), { code: 'ERR_UNKNOWN_ENCODING' });
-  }
-};
-const asBuffer = (bytes) => Object.setPrototypeOf(bytes, Buffer.prototype);
-// Buffers are made by changing the prototype, so the class cannot have private members.
-// Old packages call Buffer without `new`, which a class does not allow, so it is a function that
-// has the class's members.
-class BufferClass extends Uint8Array {
-  constructor(value, encoding, length) {
-    if (typeof value === 'string') super(fromText(value, encoding));
-    else super(value, encoding, length);
-  }
-  static from(value, encoding, length) {
-    if (typeof value === 'string') return asBuffer(fromText(value, encoding ?? undefined));
-    if (isArrayBuffer(value)) return asBuffer(new Uint8Array(value, encoding, length));
-    if (value?.type === 'Buffer' && Array.isArray(value.data)) value = value.data;
-    if (!isObject(value)) throw new TypeError('Buffer.from: expected a string, an array or a buffer');
-    return asBuffer(Uint8Array.from(value));
-  }
-  static alloc(size, fill, encoding) { const out = asBuffer(new Uint8Array(size)); return fill === undefined ? out : out.fill(fill, 0, size, encoding); }
-  static allocUnsafe(size) { return Buffer.alloc(size); }
-  static isBuffer(value) { return value instanceof Buffer; }
-  static isEncoding(name) { try { fromText('', name); return true; } catch { return false; } }
-  static byteLength(value, encoding) { return typeof value === 'string' ? fromText(value, encoding).length : value.byteLength; }
-  static concat(list, length) {
-    const all = concat(list);
-    if (length === undefined || length === all.length) return asBuffer(all);
-    const out = Buffer.alloc(length);
-    out.set(all.subarray(0, length));
-    return out;
-  }
-  static compare(a, b) {
-    for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
-    return Math.sign(a.length - b.length);
-  }
-  toString(encoding, start = 0, end = this.length) { return toText(this.subarray(start, end), encoding); }
-  toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
-  equals(other) { return Buffer.compare(this, other) === 0; }
-  compare(other) { return Buffer.compare(this, other); }
-  slice(start, end) { return this.subarray(start, end); }
-  subarray(start, end) { return asBuffer(super.subarray(start, end)); }
-  copy(target, at = 0, start = 0, end = this.length) {
-    const part = this.subarray(start, Math.min(end, start + target.length - at));
-    target.set(part, at);
-    return part.length;
-  }
-  // write(text), (text, encoding), (text, at, encoding) or (text, at, most, encoding)
-  write(text, at, most, encoding) {
-    if (typeof at === 'string') [at, encoding] = [undefined, at];
-    else if (typeof most === 'string') [most, encoding] = [undefined, most];
-    at ??= 0;
-    const left = this.length - at;
-    if (!Number.isInteger(at) || left < 0) throw Object.assign(new RangeError(`The value of "offset" is out of range. It must be >= 0 && <= ${this.length}. Received ${at}`), { code: 'ERR_OUT_OF_RANGE' });
-    const bytes = viewOf(fromText(text, encoding ?? 'utf8'));
-    let n = Math.min(most ?? left, left, bytes.length);
-    if (n < bytes.length) { // only whole characters
-      if (/^utf-?8$/i.test(encoding ?? 'utf8')) while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;
-      else if (/^(utf-?16le|ucs-?2)$/i.test(encoding)) n -= n % 2;
-    }
-    this.set(bytes.subarray(0, n), at);
-    return n;
-  }
-  fill(value, start, end, encoding) {
-    if (typeof start === 'string') [start, encoding] = [undefined, start];
-    else if (typeof end === 'string') [end, encoding] = [undefined, end];
-    start ??= 0; end ??= this.length; encoding ??= 'utf8';
-    if (typeof value === 'number') return super.fill(value, start, end);
-    const bytes = typeof value === 'string' ? fromText(value, encoding) : value;
-    for (let i = start; i < end; i++) this[i] = bytes.length ? bytes[(i - start) % bytes.length] : 0;
-    return this;
-  }
-  indexOf(value, from = 0) {
-    const wanted = typeof value === 'number' ? Uint8Array.of(value) : typeof value === 'string' ? __bao_encode(value) : value;
-    for (let i = Math.max(0, from); i + wanted.length <= this.length; i++) {
-      if (wanted.every((byte, j) => this[i + j] === byte)) return i;
-    }
-    return -1;
-  }
-  includes(value, from) { return this.indexOf(value, from) >= 0; }
-  swap16() { for (let i = 0; i + 1 < this.length; i += 2) [this[i], this[i + 1]] = [this[i + 1], this[i]]; return this; }
-}
-function Buffer(value, encoding, length) { return Reflect.construct(BufferClass, [value, encoding, length], new.target ?? Buffer); }
-{
-  const { prototype, length, name, ...members } = Object.getOwnPropertyDescriptors(BufferClass);
-  for (const member of Object.values(members)) member.enumerable = true; // packages copy them
-  Object.defineProperties(Buffer, members);
-  Object.setPrototypeOf(Buffer, Uint8Array);
-  Object.defineProperty(Buffer, 'prototype', { value: BufferClass.prototype, writable: false });
-  Object.defineProperty(Buffer.prototype, 'constructor', { value: Buffer, writable: true, configurable: true });
-}
-Buffer.poolSize = 8192;
-Buffer.allocUnsafeSlow = (size) => Buffer.alloc(size);
-// readUInt32BE and its relatives.
-// The names of Node's native methods, which some packages call.
-for (const name of ['latin1', 'utf8', 'ascii', 'hex', 'base64', 'base64url', 'ucs2']) {
-  Object.defineProperties(BufferClass.prototype, {
-    [`${name}Slice`]: { value(start, end) { return this.toString(name, start, end); }, writable: true, configurable: true },
-    [`${name}Write`]: { value(text, at, length) { return this.write(text, at ?? 0, length ?? this.length - (at ?? 0), name); }, writable: true, configurable: true },
-  });
-}
-for (const [name, get, size] of [['Int8', 'Int8', 1], ['UInt8', 'Uint8', 1], ['Int16', 'Int16', 2], ['UInt16', 'Uint16', 2], ['Int32', 'Int32', 4], ['UInt32', 'Uint32', 4],
-  ['Float', 'Float32', 4], ['Double', 'Float64', 8], ['BigInt64', 'BigInt64', 8], ['BigUInt64', 'BigUint64', 8]]) {
-  for (const end of size === 1 ? [''] : ['LE', 'BE']) {
-    const check = (bytes, at) => {
-      if (!(at >= 0 && at + size <= bytes.length)) throw Object.assign(new RangeError(`The value of "offset" is out of range. Received ${at}`), { code: 'ERR_OUT_OF_RANGE' });
-      return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    };
-    const methods = {
-      [`read${name}${end}`](at = 0) { return check(this, at)[`get${get}`](at, end === 'LE'); },
-      [`write${name}${end}`](value, at = 0) { check(this, at)[`set${get}`](at, value, end === 'LE'); return at + size; },
-    };
-    for (const [method, run] of Object.entries(methods)) {
-      for (const alias of [method, method.replace('UInt', 'Uint')]) Object.defineProperty(Buffer.prototype, alias, { value: run, writable: true, configurable: true });
-    }
-  }
-}
-Object.assign(Buffer.prototype, {
-  readUIntBE(at, size) { return this.subarray(at, at + size).reduce((n, byte) => n * 256 + byte, 0); },
-  readUIntLE(at, size) { return this.subarray(at, at + size).reduceRight((n, byte) => n * 256 + byte, 0); },
-  writeUIntBE(value, at, size) { for (let i = size - 1; i >= 0; i--) { this[at + i] = value % 256; value = Math.floor(value / 256); } return at + size; },
-  writeUIntLE(value, at, size) { for (let i = 0; i < size; i++) { this[at + i] = value % 256; value = Math.floor(value / 256); } return at + size; },
-});
-
 const getRandomValues = (view) => {
     if (!ArrayBuffer.isView(view) || !/^(?:Big)?(?:Int|Uint)/.test(view[Symbol.toStringTag])) {
       throw new DOMException('getRandomValues: expected an array of integers', 'TypeMismatchError');
@@ -373,5 +223,5 @@ function structuredClone(value, options) {
   if (!arguments.length) throw new TypeError('structuredClone: a value is needed');
   return cloneWith(value, [...(options?.transfer ?? [])]).data;
 }
-Object.assign(internal, { Buffer, asBuffer, fromText, viewOf });
-expose({ TextEncoder, TextDecoder, atob, btoa, Buffer, structuredClone });
+internal.viewOf = viewOf;
+expose({ TextEncoder, TextDecoder, atob, btoa, structuredClone });

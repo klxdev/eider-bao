@@ -143,6 +143,7 @@ const execFile = (file, ...rest) => {
     ended = true;
     clearTimeout(timer);
     const out = Object.fromEntries(Object.entries(parts).map(([name, list]) => {
+      if (list.some((part) => typeof part === 'string')) return [name, list.map((part) => (typeof part === 'string' ? part : part.toString(encoding))).join('')]; // after setEncoding
       const bytes = Buffer.concat(list);
       return [name, encoding && encoding !== 'buffer' ? bytes.toString(encoding) : bytes];
     }));

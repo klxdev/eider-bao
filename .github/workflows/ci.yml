@@ -11,7 +11,9 @@ permissions:
 jobs:
   linux-x86_64:
     runs-on: ubuntu-24.04
-    container: fedora:44
+    container:
+      image: fedora:44
+      options: --init # something has to end the children of children
     env:
       EIDER_VERSION: 0.10.5
     steps:

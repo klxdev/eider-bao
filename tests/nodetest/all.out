@@ -1,0 +1,50 @@
+✔ sync passing
+▶ subtests
+  ✔ one
+  ✔ two
+✔ subtests
+✖ fails
+✔ callback
+﹣ skipped # why
+✔ later # TODO
+▶ suite
+  ✔ a
+  ✔ b
+  ▶ inner
+    ✔ c
+  ✔ inner
+✔ suite
+✔ order
+✖ timeout
+✖ stray
+✔ timers
+11
+ℹ tests 15
+ℹ suites 2
+ℹ pass 10
+ℹ fail 2
+ℹ cancelled 1
+ℹ skipped 1
+ℹ todo 1
+ℹ
+
+✖ failing tests:
+
+test at all.test.mjs:6
+✖ fails
+  AssertionError: Expected values to be strictly equal:
+
+  1 !== 2
+
+    generatedMessage: true
+    code: 'ERR_ASSERTION'
+    actual: 1
+    expected: 2
+
+test at all.test.mjs:16
+✖ timeout
+  'test timed out after 20ms'
+
+test at all.test.mjs:17
+✖ stray
+  Error: stray

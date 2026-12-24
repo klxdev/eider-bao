@@ -111,6 +111,10 @@ const isDeepEqual = (a, b, loose = false, seen = new Map()) => {
     }
   } else if (a instanceof WeakMap || a instanceof WeakSet || a instanceof Promise) return false;
   if ((Array.isArray(a) || types.isTypedArray(a)) && a.length !== b.length) return false;
+  if (types.isTypedArray(a) && a.length > 64) { // listing the names of all is slow; only a small one is looked at for more properties
+    for (let i = 0; i < a.length; i++) if (!(Object.is(a[i], b[i]) || (loose && a[i] === b[i]))) return false;
+    if (a.length > 65536) return true;
+  }
   const keys = (v) => [...Object.keys(v), ...(loose ? [] : Object.getOwnPropertySymbols(v).filter((key) => Object.prototype.propertyIsEnumerable.call(v, key)))];
   const mine = keys(a);
   return mine.length === keys(b).length && mine.every((key) => Object.prototype.propertyIsEnumerable.call(b, key) && same(a[key], b[key]));

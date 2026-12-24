@@ -9,6 +9,7 @@ const [file, json] = process.argv.slice(2), options = JSON.parse(json);
 const paint = (code, text) => (options.color ? `\x1b[${code}m${text}\x1b[0m` : text);
 const print = (text) => process.stderr.write(`${text}\n`);
 state.file = file;
+globalThis.__bao_internal.testFile = file;
 if (options.timeout) state.defaultTimeout = options.timeout;
 const { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, jest, vi, xit, xtest, xdescribe, fit, fdescribe } = api;
 Object.assign(globalThis, { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, jest, vi, xit, xtest, xdescribe, fit, fdescribe });

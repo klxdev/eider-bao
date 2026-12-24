@@ -100,7 +100,7 @@ check "port in use: exit code" 1 "$code"
 case $out in *"cannot listen on port 8931"*) ;; *) check "port in use: message" "... cannot listen ..." "$out" ;; esac
 
 # These do not depend on each other.
-suites=(packages.sh typescript/run.sh api/run.sh install/run.sh node/run.sh node/process.sh commonjs/run.sh fetch/run.sh cli/run.sh)
+suites=(packages.sh typescript/run.sh api/run.sh install/run.sh node/run.sh node/process.sh commonjs/run.sh fetch/run.sh cli/run.sh nodetest/run.sh)
 for suite in "${suites[@]}"; do
   { "$root/tests/$suite" > "$tmp/${suite//\//-}.log" 2>&1 || touch "$tmp/failed"; } &
   running+=($!)

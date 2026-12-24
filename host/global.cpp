@@ -194,7 +194,8 @@ static bool findModule(const std::string& specifier, const std::string& referrer
     // Tests written for these get bao's own functions of the same names.
     if (!state().testFile.empty() && (name == "vitest" || name == "@jest/globals"))
         name = "bao:test";
-    if (builtinModule(name) || (node && isNodeModule(name))) {
+    // A few have no name without the prefix.
+    if ((node || name != "test") && (builtinModule(name) || (node && isNodeModule(name)))) {
         state().result = "node:" + name;
         return true;
     }
