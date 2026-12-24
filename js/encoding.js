@@ -135,7 +135,9 @@ const toText = (bytes, encoding = 'utf8') => {
 };
 const asBuffer = (bytes) => Object.setPrototypeOf(bytes, Buffer.prototype);
 // Buffers are made by changing the prototype, so the class cannot have private members.
-class Buffer extends Uint8Array {
+// Old packages call Buffer without `new`, which a class does not allow, so it is a function that
+// has the class's members.
+class BufferClass extends Uint8Array {
   constructor(value, encoding, length) {
     if (typeof value === 'string') super(fromText(value, encoding));
     else super(value, encoding, length);
@@ -191,7 +193,17 @@ class Buffer extends Uint8Array {
   includes(value, from) { return this.indexOf(value, from) >= 0; }
   swap16() { for (let i = 0; i + 1 < this.length; i += 2) [this[i], this[i + 1]] = [this[i + 1], this[i]]; return this; }
 }
+function Buffer(value, encoding, length) { return Reflect.construct(BufferClass, [value, encoding, length], new.target ?? Buffer); }
+{
+  const { prototype, length, name, ...members } = Object.getOwnPropertyDescriptors(BufferClass);
+  for (const member of Object.values(members)) member.enumerable = true; // packages copy them
+  Object.defineProperties(Buffer, members);
+  Object.setPrototypeOf(Buffer, Uint8Array);
+  Object.defineProperty(Buffer, 'prototype', { value: BufferClass.prototype, writable: false });
+  Object.defineProperty(Buffer.prototype, 'constructor', { value: Buffer, writable: true, configurable: true });
+}
 Buffer.poolSize = 8192;
+Buffer.allocUnsafeSlow = (size) => Buffer.alloc(size);
 // readUInt32BE and its relatives.
 for (const [name, get, size] of [['Int8', 'Int8', 1], ['UInt8', 'Uint8', 1], ['Int16', 'Int16', 2], ['UInt16', 'Uint16', 2], ['Int32', 'Int32', 4], ['UInt32', 'Uint32', 4],
   ['Float', 'Float32', 4], ['Double', 'Float64', 8], ['BigInt64', 'BigInt64', 8], ['BigUInt64', 'BigUint64', 8]]) {

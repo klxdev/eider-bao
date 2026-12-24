@@ -25,3 +25,7 @@ a=1&b=x&b=y%20z&c=%C3%A9 {"a":"1","b":["x","y z"],"c":"é","d":""}
 https://a.b/x?q=1 /one/two/four http://a.com/d xn--espaol-zwa.com
 true true false fs
 true linux true true string /tmp 2
+6162 3 2 true true 2
+<Buffer fb ff ff ff 3f f8 00 00 00 00 00 00 12 34 56 00> -5 1.5 1193046 18
+ERR_OUT_OF_RANGE
+back=a bound=c exit=undefined immediate=a microtask=a nested=b outside=undefined resource=c run=a tick=a timer=a undefined

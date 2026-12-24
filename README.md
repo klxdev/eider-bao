@@ -39,10 +39,10 @@ and in the browser.
   encryption, making RSA keys, and P-521. There is no `WritableStream` or `WebSocket`.
 - **`Bao.serve({ port, hostname, fetch, error })`**, on 127.0.0.1 unless told otherwise. The body
   of an answer is collected before it is sent, also when it is a stream.
-- **`node:` modules:** `assert`, `buffer`, `crypto`, `events`, `fs`, `module`, `os`, `path`,
+- **`node:` modules:** `assert`, `async_hooks`, `buffer`, `crypto`, `events`, `fs`, `module`, `os`, `path`,
   `perf_hooks`, `process`, `querystring`, `stream`, `string_decoder`, `timers`, `tty`, `url` and
-  `util`. The others, such as `http`, `child_process` and `async_hooks`, load, but fail with an
-  error that names them when they are used.
+  `util`. The others, such as `http` and `child_process`, load, but fail with an error that
+  names them when they are used. The store of an `AsyncLocalStorage` is lost after an `await`.
 - **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
   the `uncaughtException` and `unhandledRejection` events.
 - **The end of a program.** It ends when no timer, operation or server is left, and with exit

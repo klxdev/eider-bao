@@ -20,3 +20,10 @@ for (const text of ['http://user:pa%20ss@Example.com:8080/p/a?q=1&r=2#h', '/just
 console.log(url.format({ protocol: 'https', hostname: 'a.b', pathname: 'x', query: { q: 1 } }), url.resolve('/one/two/three', 'four'), url.resolve('http://a.com/b/c', '../d'), url.domainToASCII('español.com'));
 const require = createRequire(import.meta.url); console.log(require('node:path') === (await import('node:path')).default, isBuiltin('node:fs'), isBuiltin('left-pad'), require.resolve('fs'));
 console.log(os.EOL === '\n', os.platform(), os.cpus().length > 0, os.totalmem() > os.freemem(), typeof os.hostname(), os.tmpdir(), os.constants.signals.SIGINT);
+console.log(Buffer('ab').toString('hex'), Buffer(3).length, new Buffer([1, 2]).length, Buffer.from('abc').slice(1).constructor === Buffer, Object.keys(Buffer).includes('isBuffer'), Buffer.allocUnsafeSlow(2).length);
+const b = Buffer.alloc(16); b.writeInt32LE(-5, 0); b.writeDoubleBE(1.5, 4); b.writeUIntBE(0x123456, 12, 3); console.log(b, b.readInt32LE(0), b.readDoubleBE(4), b.readUIntBE(12, 3), b.readUint8(12)); try { b.readUInt32LE(14); } catch (e) { console.log(e.code); }
+const { AsyncLocalStorage, AsyncResource } = await import('node:async_hooks'); const store = new AsyncLocalStorage(), seen = [];
+const note = (from) => seen.push(`${from}=${store.getStore()}`); await new Promise((resolve) => {
+  store.run('a', () => { note('run'); setTimeout(() => { note('timer'); setImmediate(() => { note('immediate'); resolve(); }); }, 2); queueMicrotask(() => note('microtask')); process.nextTick(() => note('tick')); store.run('b', () => note('nested')); store.exit(() => note('exit')); note('back'); });
+  note('outside'); store.run('c', () => { const bound = AsyncLocalStorage.bind(() => note('bound')), r = new AsyncResource('x'); store.run('d', () => { bound(); r.runInAsyncScope(() => note('resource')); }); });
+}); console.log(seen.sort().join(' '), store.getStore());

@@ -1,7 +1,7 @@
 // node:module
 const { requireFrom, requireCache, requireBuiltin, Module } = globalThis.__bao_internal;
 const { fileURLToPath } = require('url');
-const names = ['assert', 'assert/strict', 'buffer', 'crypto', 'events', 'fs', 'fs/promises', 'module', 'os', 'path', 'path/posix', 'perf_hooks', 'process', 'querystring', 'stream',
+const names = ['assert', 'assert/strict', 'async_hooks', 'buffer', 'crypto', 'events', 'fs', 'fs/promises', 'module', 'os', 'path', 'path/posix', 'perf_hooks', 'process', 'querystring', 'stream',
   'stream/promises', 'string_decoder', 'timers', 'timers/promises', 'tty', 'url', 'util', 'util/types'];
 module.exports = Object.assign(Module, {
   Module, builtinModules: names, isBuiltin: (name) => names.includes(name.replace(/^node:/, '')),

@@ -109,7 +109,8 @@ const process = {
   getBuiltinModule(name) {
     let found;
     try { found = requireBuiltin(__bao_resolve(`node:${name.replace(/^node:/, '')}`, '/_')); } catch { return undefined; }
-    return missing.has(found) ? undefined : found;
+    // Those who probe for this one have a fallback that serves them better than a partial one.
+    return missing.has(found) || name.endsWith('async_hooks') ? undefined : found;
   },
   config: { variables: {} }, features: { typescript: 'transform' }, allowedNodeEnvironmentFlags: new Set(), report: {},
   emitWarning(warning) { __bao_write(2, `(bao) ${warning instanceof Error ? warning : `Warning: ${warning}`}\n`); },

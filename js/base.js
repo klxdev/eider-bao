@@ -31,7 +31,17 @@ const codeOf = (message) => {
 };
 
 // What the node: modules use of the prelude.
-const internal = { operation, codeOf, FILE };
+// What node:async_hooks keeps, for callbacks that run later.
+const context = { now: undefined };
+const bindContext = (callback) => {
+  const stores = context.now;
+  if (!stores) return callback;
+  return function (...args) {
+    context.now = stores;
+    try { return callback.apply(this, args); } finally { context.now = undefined; }
+  };
+};
+const internal = { operation, codeOf, FILE, context };
 expose({ __bao_internal: internal });
 
 // Explicit resource management, which the engine does not have yet: core/typescript.ei turns
@@ -98,7 +108,7 @@ class Timeout {
   #ref = true; #cleared = false;
 
   constructor(callback, delay, repeat, args) {
-    this.#callback = callback;
+    this.#callback = bindContext(callback);
     this.#delay = delay;
     this.#repeat = repeat;
     this.#args = args;
@@ -131,7 +141,7 @@ class Timeout {
 class Immediate {
   #id = ++lastId; #callback; #args;
   constructor(callback, args) {
-    this.#callback = callback;
+    this.#callback = bindContext(callback);
     this.#args = args;
     waiting.set(this.#id, this);
     queueImmediate(this.#id);
@@ -173,8 +183,10 @@ globalThis.clearImmediate = (immediate) => {
 };
 
 const settled = Promise.resolve(), then = Function.prototype.call.bind(Promise.prototype.then);
+context.later = (run) => then(settled, run);
 globalThis.queueMicrotask = (callback) => {
   callable('queueMicrotask', callback);
+  callback = bindContext(callback);
   then(settled, () => {
     try { callback(); } catch (error) { uncaught(error); }
   });
