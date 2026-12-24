@@ -31,6 +31,8 @@
 #include <wtf/URL.h>
 #include <wtf/text/StringToIntegerConversion.h>
 #include <cstdio>
+#include <unicode/ucnv.h>
+#include <unicode/ucnv_cb.h>
 #include <csignal>
 #include <ctime>
 #include <algorithm>
@@ -1000,6 +1002,103 @@ JSC_DEFINE_HOST_FUNCTION(encode, (JSGlobalObject* globalObject, CallFrame* callF
     RELEASE_AND_RETURN(scope, JSValue::encode(bytesValue(globalObject, bytes)));
 }
 
+// Instead of ICU's own, which writes U+001A for some bytes, and takes an ASCII byte along with
+// one before it that makes no character with it.
+static void U_CALLCONV replaceInvalid(const void*, UConverterToUnicodeArgs* args, const char* units, int32_t length, UConverterCallbackReason reason, UErrorCode* error)
+{
+    if (reason > UCNV_IRREGULAR)
+        return;
+    *error = U_ZERO_ERROR;
+    char16_t text[2] = { 0xfffd };
+    int32_t n = 1;
+    if (reason == UCNV_UNASSIGNED && length == 2 && !(units[1] & 0x80))
+        text[n++] = static_cast<unsigned char>(units[1]);
+    ucnv_cbToUWriteUChars(args, text, n, 0, error);
+}
+
+// __bao_converter(encoding, fatal): a converter from an encoding with several bytes for a character
+struct Converter {
+    UConverter* icu;
+    bool fatal, big5, japanese;
+};
+static std::vector<Converter> converters(1);
+JSC_DEFINE_HOST_FUNCTION(openConverter, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    std::string name = bytesOf(globalObject, callFrame->argument(0));
+    RETURN_IF_EXCEPTION(scope, { });
+    bool fatal = callFrame->argument(1).toBoolean(globalObject);
+    static constexpr std::pair<const char*, const char*> names[] = {
+        { "gbk", "gb18030" }, { "gb18030", "gb18030" }, { "big5", "Big5-HKSCS" }, { "euc-jp", "EUC-JP" },
+        { "iso-2022-jp", "ISO-2022-JP" }, { "shift_jis", "ibm-943_P15A-2003" }, { "euc-kr", "windows-949-2000" },
+    };
+    for (auto& [key, icu] : names) {
+        if (name != key)
+            continue;
+        UErrorCode error = U_ZERO_ERROR;
+        UConverter* converter = ucnv_open(icu, &error);
+        if (U_FAILURE(error))
+            break;
+        ucnv_setToUCallBack(converter, fatal ? UCNV_TO_U_CALLBACK_STOP : replaceInvalid, nullptr, nullptr, nullptr, &error);
+        converters.push_back({ converter, fatal, name == "big5", name == "shift_jis" });
+        return JSValue::encode(jsNumber(converters.size() - 1));
+    }
+    throwException(globalObject, scope, createRangeError(globalObject, fromUTF8("TextDecoder: the encoding " + name + " is not supported")));
+    return { };
+}
+// __bao_convert(converter, bytes, last): the text, or null for bytes that are not valid
+JSC_DEFINE_HOST_FUNCTION(convert, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(1));
+    size_t which = static_cast<size_t>(callFrame->argument(0).asNumber());
+    auto [converter, fatal, big5, japanese] = converters[which];
+    auto bytes = view->span();
+    const char* from = reinterpret_cast<const char*>(bytes.data());
+    const char* end = from + bytes.size();
+    const char* start = from;
+    bool last = callFrame->argument(2).toBoolean(globalObject);
+    std::u16string out;
+    UErrorCode error;
+    do {
+        char16_t buffer[4096];
+        char16_t* to = buffer;
+        int32_t places[4096];
+        const char* before = from;
+        error = U_ZERO_ERROR;
+        ucnv_toUnicode(converter, &to, buffer + 4096, &from, end, big5 ? places : nullptr, last, &error);
+        for (char16_t* c = buffer; c < to; c++) {
+            if (japanese && (*c == 0x1a || *c == 0x1c || *c == 0x7f))
+                *c = *c == 0x1a ? 0x7f : *c == 0x1c ? 0x1a : 0x1c; // IBM's table has them in another order
+            if (!big5 || *c < 0xe000 || *c > 0xf8ff) {
+                out += *c;
+                continue;
+            }
+            // ICU has private characters where the web's table has nothing.
+            if (fatal) {
+                ucnv_resetToUnicode(converter);
+                return JSValue::encode(jsNull());
+            }
+            out += static_cast<char16_t>(0xfffd);
+            const char* trail = before + places[c - buffer] + 1;
+            if (trail >= start && trail < end && !(*trail & 0x80))
+                out += static_cast<char16_t>(*trail);
+        }
+    } while (error == U_BUFFER_OVERFLOW_ERROR);
+    if (U_FAILURE(error) || last)
+        ucnv_resetToUnicode(converter);
+    if (U_FAILURE(error))
+        return JSValue::encode(jsNull());
+    return JSValue::encode(jsString(vm, String(std::span<const char16_t>(out.data(), out.size()))));
+}
+JSC_DEFINE_HOST_FUNCTION(endConverter, (JSGlobalObject*, CallFrame* callFrame))
+{
+    auto& entry = converters[static_cast<size_t>(callFrame->argument(0).asNumber())];
+    if (entry.icu)
+        ucnv_close(std::exchange(entry.icu, nullptr));
+    return JSValue::encode(jsUndefined());
+}
+
 // __bao_decode(bytes, fatal): the text of UTF-8 bytes; null if `fatal` and they are not valid
 JSC_DEFINE_HOST_FUNCTION(decode, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -1137,6 +1236,9 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_url"_s, parseURL, 2);
     add("__bao_url_set"_s, setURL, 3);
     add("__bao_encode"_s, encode, 1);
+    add("__bao_converter"_s, openConverter, 2);
+    add("__bao_convert"_s, convert, 3);
+    add("__bao_converter_end"_s, endConverter, 1);
     add("__bao_decode"_s, decode, 2);
     add("__bao_random"_s, randomBytes, 1);
     add("__bao_now"_s, now, 0);

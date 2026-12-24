@@ -7,6 +7,8 @@ const bytesOf = (data, encoding) => {
   if (data instanceof KeyObject) return data.export();
   return viewOf(data);
 };
+// `slice` of a Buffer shares its bytes.
+const copyOf = (data, encoding) => new Uint8Array(bytesOf(data, encoding));
 const buffer = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const encode = (bytes, encoding) => (encoding && encoding !== 'buffer' ? buffer(bytes).toString(encoding) : buffer(bytes));
 const SIZES = { md5: [16, 64], sha1: [20, 64], sha256: [32, 64], sha384: [48, 128], sha512: [64, 128], 'sha3-256': [32, 136], 'sha3-384': [48, 104], 'sha3-512': [64, 72] };
@@ -29,7 +31,7 @@ class Digest extends Transform {
   constructor(finish, options) { super(options); this.#finish = finish; }
   update(data, encoding) {
     if (this.#done) throw coded('ERR_CRYPTO_HASH_FINALIZED', 'Digest already called');
-    this.#parts.push(bytesOf(data, encoding).slice());
+    this.#parts.push(copyOf(data, encoding));
     return this;
   }
   digest(encoding) {
@@ -49,7 +51,7 @@ class Digest extends Transform {
 class Hash extends Digest {}
 class Hmac extends Digest {}
 const createHash = (name, options) => { const known = hashName(name); return new Hash((data) => cryptoNow(['hash', known], data), options); };
-const createHmac = (name, key, options) => { const known = hashName(name), secret = bytesOf(key).slice(); return new Hmac((data) => cryptoNow(['hmac', known], secret, data), options); };
+const createHmac = (name, key, options) => { const known = hashName(name), secret = copyOf(key); return new Hmac((data) => cryptoNow(['hmac', known], secret, data), options); };
 const hash = (name, data, encoding = 'hex') => encode(cryptoNow(['hash', hashName(name)], bytesOf(data)), encoding);
 
 const randomBytes = (size, callback) => {
@@ -110,8 +112,9 @@ const hkdfSync = (name, key, salt, info, length) => {
 };
 
 // ---- Keys. The data is what js/crypto.js uses: n and e (and pkcs1) for RSA, else point and secret.
-const KINDS = { 'P-256': 'ec', 'P-384': 'ec', Ed25519: 'ed25519', X25519: 'x25519' }, CURVE_NAMES = { 'P-256': 'prime256v1', 'P-384': 'secp384r1' };
-const curveNamed = (name) => ({ prime256v1: 'P-256', secp256r1: 'P-256', 'p-256': 'P-256', secp384r1: 'P-384', 'p-384': 'P-384' })[String(name).toLowerCase()];
+const KINDS = { 'P-256': 'ec', 'P-384': 'ec', 'P-521': 'ec', secp256k1: 'ec', Ed25519: 'ed25519', X25519: 'x25519' }, CURVE_NAMES = { 'P-256': 'prime256v1', 'P-384': 'secp384r1', 'P-521': 'secp521r1', secp256k1: 'secp256k1' };
+const curveNamed = (name) => ({ prime256v1: 'P-256', secp256r1: 'P-256', 'p-256': 'P-256', secp384r1: 'P-384', 'p-384': 'P-384', secp521r1: 'P-521', 'p-521': 'P-521', secp256k1: 'secp256k1' })[String(name).toLowerCase()];
+const publicPoint = (curve, secret) => cryptoNow([keys.isOther(curve) ? '@ec-public' : 'public', curve], secret);
 class KeyObject {
   #type; #data; #curve;
   constructor(type, data, curve) { this.#type = type; this.#data = data; this.#curve = curve; }
@@ -142,7 +145,7 @@ class KeyObject {
 }
 const partsOf = KeyObject.parts;
 Reflect.deleteProperty(KeyObject, 'parts');
-const createSecretKey = (key, encoding) => new KeyObject('secret', bytesOf(key, encoding).slice());
+const createSecretKey = (key, encoding) => new KeyObject('secret', copyOf(key, encoding));
 
 const unsupported = (why) => coded('ERR_OSSL_UNSUPPORTED', `error:1E08010C:DECODER routines::unsupported${why ? ` (${why})` : ''}`);
 const readKey = (input) => {
@@ -165,7 +168,7 @@ const readKey = (input) => {
       bytes = Buffer.from(pem[2], 'base64');
     }
     const { data, curve, type: found } = keys.readAnyKey(bytes, label);
-    if (data.secret && !data.point) data.point = cryptoNow(['public', curve], data.secret);
+    if (data.secret && !data.point) data.point = publicPoint(curve, data.secret);
     return new KeyObject(found, data, curve);
   } catch (error) { throw error.code && typeof error.code === 'string' ? error : unsupported(error.message); }
 };
@@ -184,22 +187,17 @@ const createPublicKey = (input) => {
 
 // ---- Signatures
 const constants = { RSA_PKCS1_PADDING: 1, RSA_NO_PADDING: 3, RSA_PKCS1_OAEP_PADDING: 4, RSA_PKCS1_PSS_PADDING: 6, RSA_PSS_SALTLEN_DIGEST: -1, RSA_PSS_SALTLEN_MAX_SIGN: -2, RSA_PSS_SALTLEN_AUTO: -2 };
-const strongName = (name) => {
-  const known = hashName(name ?? 'sha256');
-  if (!['sha256', 'sha384', 'sha512'].includes(known)) throw coded('ERR_CRYPTO_INVALID_DIGEST', `bao does not support signatures with ${known}`);
-  return known;
-};
 const signatureOf = (op, name, key, options) => {
   const { data, curve } = partsOf(key);
   if (curve === 'Ed25519') return [op, curve];
   if (curve === 'X25519') throw coded('ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE', 'operation not supported for this keytype');
-  const known = strongName(name);
-  if (curve) return [op, curve, known];
-  if ((options.padding ?? 1) === 1) return [op, 'RSA', known];
+  const known = hashName(name ?? 'sha256');
+  if (curve) return [keys.isOther(curve) || !['sha256', 'sha384', 'sha512'].includes(known) ? `@ec-${op}` : op, curve, known];
+  if ((options.padding ?? 1) === 1) return [`@rsa-${op}`, known, -1];
   let salt = options.saltLength ?? (op === 'sign' ? -2 : SIZES[known][0]);
   if (salt === -1) salt = SIZES[known][0];
   if (salt === -2) salt = op === 'sign' ? data.n.length - SIZES[known][0] - 2 : SIZES[known][0];
-  return [op, 'PSS', known, salt];
+  return [`@rsa-${op}`, known, salt];
 };
 const sign = (name, data, input, callback) => {
   if (callback) return deferred(sign)(name, data, input, callback);
@@ -213,12 +211,12 @@ const verify = (name, data, input, signature, callback) => {
   signature = bytesOf(signature);
   if (key.asymmetricKeyType === 'ec' && options.dsaEncoding !== 'ieee-p1363') signature = keys.ecFromDER(signature, curve);
   if (!signature || (curve === 'Ed25519' && signature.length !== 64)) return false;
-  return cryptoNow(signatureOf('verify', name, key, options), parts.n ?? parts.point, bytesOf(data), signature, parts.e ?? new Uint8Array(0))[0] === 1;
+  return cryptoNow(signatureOf('verify', name, key, options), parts.n ? keys.rsaPublicOf(parts) : parts.point, bytesOf(data), signature)[0] === 1;
 };
 class Signer extends Writable {
   #name; #parts = [];
-  constructor(name) { super(); this.#name = strongName(name); }
-  update(data, encoding) { this.#parts.push(bytesOf(data, encoding).slice()); return this; }
+  constructor(name) { super(); this.#name = hashName(name); }
+  update(data, encoding) { this.#parts.push(copyOf(data, encoding)); return this; }
   _write(chunk, encoding, callback) { this.update(chunk, encoding); callback(); }
   get signed() { return [this.#name, Buffer.concat(this.#parts)]; }
 }
@@ -226,10 +224,19 @@ class Sign extends Signer { sign(key, encoding) { return encode(sign(...this.sig
 class Verify extends Signer { verify(key, signature, encoding) { return verify(...this.signed, key, bytesOf(signature, encoding)); } }
 
 const generateKeyPairSync = (kind, options = {}) => {
+  const given = (publicKey, privateKey) => ({ publicKey: options.publicKeyEncoding ? publicKey.export(options.publicKeyEncoding) : publicKey, privateKey: options.privateKeyEncoding ? privateKey.export(options.privateKeyEncoding) : privateKey });
+  if (kind === 'rsa' || kind === 'rsa-pss') {
+    const { modulusLength, publicExponent = 65537 } = options;
+    if (!Number.isInteger(modulusLength)) throw coded('ERR_INVALID_ARG_TYPE', 'The "options.modulusLength" property must be of type number.', TypeError);
+    const e = Buffer.alloc(4);
+    e.writeUInt32BE(publicExponent);
+    const privateKey = new KeyObject('private', keys.rsaPrivateOf(cryptoNow(['@rsa-generate', '', modulusLength], e)), null);
+    return given(createPublicKey(privateKey), privateKey);
+  }
   const curve = { ec: curveNamed(options.namedCurve), ed25519: 'Ed25519', x25519: 'X25519' }[kind];
   if (!curve) throw coded('ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', `bao cannot make ${kind} keys${kind === 'ec' ? ` on ${options.namedCurve}` : ''} yet`);
-  const secret = cryptoNow(['generate', curve]), privateKey = new KeyObject('private', { secret, point: cryptoNow(['public', curve], secret) }, curve), publicKey = createPublicKey(privateKey);
-  return { publicKey: options.publicKeyEncoding ? publicKey.export(options.publicKeyEncoding) : publicKey, privateKey: options.privateKeyEncoding ? privateKey.export(options.privateKeyEncoding) : privateKey };
+  const secret = cryptoNow([keys.isOther(curve) ? '@ec-generate' : 'generate', curve]), privateKey = new KeyObject('private', { secret, point: publicPoint(curve, secret) }, curve);
+  return given(createPublicKey(privateKey), privateKey);
 };
 const generateKeyPair = (kind, options, callback) => {
   if (typeof options === 'function') [options, callback] = [{}, options];
@@ -237,50 +244,124 @@ const generateKeyPair = (kind, options, callback) => {
 };
 generateKeyPair[Symbol.for('nodejs.util.promisify.custom')] = async (kind, options) => generateKeyPairSync(kind, options);
 const generateKeySync = (kind, { length }) => createSecretKey(randomBytes(length / 8));
-const diffieHellman = ({ privateKey, publicKey }) => buffer(cryptoNow(['agree', partsOf(privateKey).curve], partsOf(privateKey).data.secret, partsOf(publicKey).data.point));
+const diffieHellman = ({ privateKey, publicKey }) => buffer(cryptoNow([keys.isOther(partsOf(privateKey).curve) ? '@ec-agree' : 'agree', partsOf(privateKey).curve], partsOf(privateKey).data.secret, partsOf(publicKey).data.point));
 
 // ---- AES-GCM. Its result is only known to be right at the end, so `final` gives all of it.
 class Gcm extends Transform {
-  #op; #key; #iv; #extra = []; #parts = []; #tag; #done = false;
+  #op; #key; #iv; #extra = []; #parts = []; #tag; #size; #done = false;
   constructor(op, name, key, iv, options) {
     super(options);
-    const bits = { 'aes-128-gcm': 128, 'aes-256-gcm': 256, 'id-aes128-gcm': 128, 'id-aes256-gcm': 256 }[String(name).toLowerCase()];
-    if (!bits) throw coded('ERR_CRYPTO_UNKNOWN_CIPHER', `Unknown cipher (bao has aes-128-gcm and aes-256-gcm, not ${name})`);
+    const bits = Number(/\d{3}/.exec(name)[0]);
     this.#op = op;
-    this.#key = bytesOf(key).slice();
-    this.#iv = bytesOf(iv).slice();
+    this.#key = copyOf(key);
+    this.#iv = copyOf(iv);
     if (this.#key.length * 8 !== bits) throw coded('ERR_CRYPTO_INVALID_KEYLEN', 'Invalid key length', RangeError);
-    if (this.#iv.length !== 12) throw coded('ERR_CRYPTO_INVALID_IV', 'Invalid initialization vector (bao needs 12 bytes)', TypeError);
+    if (!this.#iv.length) throw coded('ERR_CRYPTO_INVALID_IV', 'Invalid initialization vector', TypeError);
+    this.#size = options?.authTagLength ?? 16;
   }
-  setAAD(data, options) { this.#extra.push(bytesOf(data, options?.encoding).slice()); return this; }
+  setAAD(data, options) { this.#extra.push(copyOf(data, options?.encoding)); return this; }
   setAutoPadding() { return this; }
-  setAuthTag(tag, encoding) { this.#tag = bytesOf(tag, encoding).slice(); return this; }
+  setAuthTag(tag, encoding) { this.#tag = copyOf(tag, encoding); return this; }
   getAuthTag() {
     if (!this.#done) throw coded('ERR_CRYPTO_INVALID_STATE', 'Invalid state for operation getAuthTag');
     return buffer(this.#tag);
   }
-  update(data, from, to) { this.#parts.push(bytesOf(data, from).slice()); return encode(new Uint8Array(0), to); }
+  update(data, from, to) { this.#parts.push(copyOf(data, from)); return encode(new Uint8Array(0), to); }
   final(encoding) {
     if (this.#done) throw coded('ERR_CRYPTO_INVALID_STATE', 'Unsupported state');
     this.#done = true;
-    if (this.#op === 'open' && this.#tag?.length !== 16) throw coded('ERR_CRYPTO_INVALID_AUTH_TAG', 'Unsupported state or unable to authenticate data');
+    if (this.#op === 'open' && ![4, 8, 12, 13, 14, 15, 16].includes(this.#tag?.length)) throw coded('ERR_CRYPTO_INVALID_AUTH_TAG', 'Unsupported state or unable to authenticate data');
     const data = Buffer.concat(this.#op === 'open' ? [...this.#parts, this.#tag] : this.#parts);
     let out;
-    try { out = cryptoNow([this.#op, 'gcm'], this.#key, this.#iv, Buffer.concat(this.#extra), data); } catch { throw new Error('Unsupported state or unable to authenticate data'); }
-    if (this.#op === 'seal') { this.#tag = out.slice(-16); out = out.subarray(0, -16); }
+    try { out = cryptoNow([`@${this.#op}`, 'gcm', this.#op === 'open' ? this.#tag.length : this.#size], this.#key, this.#iv, Buffer.concat(this.#extra), data); } catch { throw new Error('Unsupported state or unable to authenticate data'); }
+    if (this.#op === 'seal') { this.#tag = out.slice(-this.#size); out = out.subarray(0, -this.#size); }
     return encode(out, encoding);
   }
   _transform(chunk, encoding, callback) { this.update(chunk, encoding); callback(); }
   _flush(callback) { try { this.push(this.final()); callback(); } catch (error) { callback(error); } }
 }
 
+// ---- AES-CBC, -CTR and -ECB. Whole blocks go to the host as they come; `#iv` is what the next
+// ones need.
+class Blocks extends Transform {
+  #encrypt; #name; #mode; #key; #iv; #left = Buffer.alloc(0); #padding = true; #done = false;
+  constructor(encrypt, name, key, iv, options) {
+    super(options);
+    this.#encrypt = encrypt;
+    this.#name = name;
+    this.#mode = name.slice(-3);
+    this.#key = copyOf(key);
+    this.#iv = iv === null || iv === undefined ? new Uint8Array(0) : copyOf(iv);
+    if (this.#key.length * 8 !== Number(/\d{3}/.exec(name)[0])) throw coded('ERR_CRYPTO_INVALID_KEYLEN', 'Invalid key length', RangeError);
+    if (this.#iv.length !== (this.#mode === 'ecb' ? 0 : 16)) throw coded('ERR_CRYPTO_INVALID_IV', 'Invalid initialization vector', TypeError);
+  }
+  setAutoPadding(on = true) { this.#padding = !!on; return this; }
+  #run(data, padding) {
+    try { return buffer(cryptoNow(['@cipher', this.#name, this.#encrypt ? 1 : 0, padding ? 1 : 0], this.#key, this.#iv, data)); } catch {
+      throw this.#encrypt || data.length % 16 ? coded('ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH', 'error:1C80006B:Provider routines::wrong final block length') : coded('ERR_OSSL_BAD_DECRYPT', 'error:1C800064:Provider routines::bad decrypt');
+    }
+  }
+  update(data, from, to) {
+    if (this.#done) throw coded('ERR_CRYPTO_INVALID_STATE', 'Unsupported state');
+    data = buffer(bytesOf(data, from));
+    let out;
+    if (this.#mode === 'ctr') {
+      // `#left` is as long as what the last block has used.
+      const used = this.#left.length, all = Buffer.concat([this.#left, data]);
+      out = this.#run(all, false).subarray(used);
+      let blocks = Math.floor(all.length / 16);
+      for (let i = 15; i >= 0 && blocks; i--) { blocks += this.#iv[i]; this.#iv[i] = blocks; blocks = Math.floor(blocks / 256); }
+      this.#left = Buffer.alloc(all.length % 16);
+    } else {
+      const all = Buffer.concat([this.#left, data]);
+      let whole = all.length - (all.length % 16);
+      if (whole === all.length && whole && !this.#encrypt && this.#padding) whole -= 16; // it may have the padding
+      const blocks = all.subarray(0, whole);
+      out = whole ? this.#run(blocks, false) : Buffer.alloc(0);
+      if (whole && this.#mode === 'cbc') this.#iv = new Uint8Array((this.#encrypt ? out : blocks).subarray(-16));
+      this.#left = Buffer.from(all.subarray(whole));
+    }
+    return encode(out, to);
+  }
+  final(encoding) {
+    if (this.#done) throw coded('ERR_CRYPTO_INVALID_STATE', 'Unsupported state');
+    this.#done = true;
+    return encode(this.#mode === 'ctr' || (!this.#padding && !this.#left.length) ? Buffer.alloc(0) : this.#run(this.#left, this.#padding), encoding);
+  }
+  _transform(chunk, encoding, callback) { try { callback(null, this.update(chunk, encoding)); } catch (error) { callback(error); } }
+  _flush(callback) { try { this.push(this.final()); callback(); } catch (error) { callback(error); } }
+}
+const CIPHERS = ['cbc', 'ctr', 'ecb', 'gcm'].flatMap((mode) => [128, 192, 256].map((bits) => `aes-${bits}-${mode}`));
+const cipher = (encrypt) => (name, key, iv, options) => {
+  const known = String(name).toLowerCase().replace(/^id-aes(\d+)-/, 'aes-$1-').replace(/^aes(\d+)$/, 'aes-$1-cbc');
+  if (!CIPHERS.includes(known)) throw coded('ERR_CRYPTO_UNKNOWN_CIPHER', 'Unknown cipher');
+  return known.endsWith('gcm') ? new Gcm(encrypt ? 'seal' : 'open', known, key, iv, options) : new Blocks(encrypt, known, key, iv, options);
+};
+const getCipherInfo = (name) => {
+  const known = String(name).toLowerCase(), [, bits, mode] = /^aes-(\d+)-(\w+)$/.exec(CIPHERS.includes(known) ? known : '') ?? [];
+  return bits && { name: known, mode, keyLength: bits / 8, ...(mode === 'ecb' ? {} : { ivLength: mode === 'gcm' ? 12 : 16 }), ...(mode === 'cbc' || mode === 'ecb' ? { blockSize: 16 } : {}) };
+};
+
+// ---- RSA encryption
+const rsaCipher = (op, readIt, padding) => (input, data) => {
+  const key = readIt(input), options = isPlain(input) ? input : {}, parts = partsOf(key).data;
+  if (key.asymmetricKeyType !== 'rsa') throw coded('ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE', 'operation not supported for this keytype');
+  const hash = hashName(options.oaepHash ?? 'sha1'), label = options.oaepLabel ? bytesOf(options.oaepLabel) : new Uint8Array(0);
+  try { return buffer(cryptoNow([op, hash, options.padding ?? padding], op === '@rsa-encrypt' ? keys.rsaPublicOf(parts) : parts.pkcs1, bytesOf(data), label)); } catch {
+    throw coded('ERR_OSSL_RSA_OAEP_DECODING_ERROR', op === '@rsa-encrypt' ? 'error:0200006E:rsa routines::data too large for key size' : 'error:02000079:rsa routines::oaep decoding error');
+  }
+};
+const isPlain = (input) => typeof input === 'object' && !(input instanceof KeyObject) && !(input instanceof CryptoKey) && !ArrayBuffer.isView(input);
+const publicEncrypt = rsaCipher('@rsa-encrypt', createPublicKey, 4), privateDecrypt = rsaCipher('@rsa-decrypt', createPrivateKey, 4);
+
 module.exports = {
-  createHash, createHmac, hash, getHashes: () => ['md5', 'sha1', 'sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-384', 'sha3-512'], getCiphers: () => ['aes-128-gcm', 'aes-256-gcm'],
+  publicEncrypt, privateDecrypt, getCipherInfo,
+  createHash, createHmac, hash, getHashes: () => ['md5', 'sha1', 'sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-384', 'sha3-512'], getCiphers: () => [...CIPHERS],
   getCurves: () => Object.values(CURVE_NAMES), randomBytes, pseudoRandomBytes: randomBytes, randomFillSync,
   randomFill(target, ...rest) { const callback = rest.pop(); deferred(() => randomFillSync(target, ...rest))(callback); },
   randomInt, randomUUID: () => crypto.randomUUID(), timingSafeEqual, pbkdf2Sync, pbkdf2: deferred(pbkdf2Sync), hkdfSync, hkdf: deferred(hkdfSync),
   scryptSync, scrypt: (password, salt, length, options, callback) => (callback ? deferred(scryptSync)(password, salt, length, options, callback) : deferred(scryptSync)(password, salt, length, options)),
   KeyObject, createSecretKey, createPrivateKey, createPublicKey, sign, verify, createSign: (name) => new Sign(name), createVerify: (name) => new Verify(name), Sign, Verify, Hash, Hmac,
-  generateKeyPairSync, generateKeyPair, generateKeySync, diffieHellman, createCipheriv: (...args) => new Gcm('seal', ...args), createDecipheriv: (...args) => new Gcm('open', ...args),
+  generateKeyPairSync, generateKeyPair, generateKeySync, diffieHellman, createCipheriv: cipher(true), createDecipheriv: cipher(false),
   constants, webcrypto: crypto, subtle: crypto.subtle, getRandomValues: (view) => crypto.getRandomValues(view), getFips: () => 0,
 };

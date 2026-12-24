@@ -9,6 +9,16 @@ extern "c" fn bao_posix(call: i32, path: List[u8], data: List[u8]) -> i64
 extern "c" fn bao_posix_size() -> i64
 extern "c" fn bao_posix_take(inout out: List[u8])
 
+/// Call 200, which host/files.cpp gives to host/cipher.cpp. For core/crypto.ei.
+pub fn cipher(head: List[u8], body: List[u8]) -> Result[List[u8], String] uses ffi {
+    let n = unsafe { bao_posix(200, head, body) }
+    if n < 0 { return Err(String.from("the data, the key or the parameters are not valid")) }
+    let size = unsafe { bao_posix_size() }
+    let mut out = serve.zeros(size as usize)
+    if size > 0 { unsafe { bao_posix_take(inout out) } }
+    Ok(out)
+}
+
 const READ: i32 = 1
 const WRITE: i32 = 2 // data: the new content
 const APPEND: i32 = 3

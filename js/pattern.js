@@ -280,13 +280,13 @@ class URLPattern {
 
 // Messages between two ports in one program. A port that listens does not keep it alive.
 class MessageEvent extends Event {
-  #init;
-  constructor(type, init = {}) { super(type, init); this.#init = init; }
+  #init; #ports;
+  constructor(type, init) { super(type, init); this.#init = init ?? {}; this.#ports = Object.freeze([...(init?.ports ?? [])]); }
   get data() { return this.#init.data ?? null; }
   get origin() { return this.#init.origin ?? ''; }
   get lastEventId() { return this.#init.lastEventId ?? ''; }
   get source() { return this.#init.source ?? null; }
-  get ports() { return this.#init.ports ?? []; }
+  get ports() { return this.#ports; }
 }
 class ErrorEvent extends Event {
   #init;
@@ -297,43 +297,61 @@ class ErrorEvent extends Event {
   get colno() { return this.#init.colno ?? 0; }
   get error() { return this.#init.error; }
 }
-let makingPort = false;
+// A port is a handle of an end, which has the messages: transferring the port gives the end to a
+// new one, and the old one has none from then on. An end that was closed has no `other`.
+let makingPort = null;
+const deliver = (end) => {
+  if (end.closed || !end.started || !end.queue.length) return;
+  end.port.dispatchEvent(trustedEvent(new MessageEvent('message', end.queue.shift())));
+};
 class MessagePort extends EventTarget {
-  #other; #queue = []; #started = false; #closed = false; #handler = null;
+  #end; #handler = null;
   constructor() {
-    if (!makingPort) throw new TypeError('MessagePort: use a MessageChannel');
+    if (!makingPort) throw new TypeError('Illegal constructor: use a MessageChannel');
     super();
+    this.#end = makingPort;
+    makingPort.port = this;
+    makingPort = null;
   }
   static pair() {
-    makingPort = true;
-    try {
-      const a = new MessagePort(), b = new MessagePort();
-      a.#other = b;
-      b.#other = a;
-      return [a, b];
-    } finally { makingPort = false; }
+    const [a, b] = [0, 1].map(() => ({ queue: [], started: false, closed: false }));
+    a.other = b;
+    b.other = a;
+    return [a, b].map((end) => { makingPort = end; return new MessagePort(); });
   }
-  static take(port) { return port.#queue.shift(); }
+  static take(port) { return port.#end?.queue.shift(); }
+  static usable(port) { return !!port.#end; }
+  static move(port) {
+    makingPort = port.#end;
+    port.#end = null;
+    makingPort.started = false;
+    return new MessagePort();
+  }
   postMessage(message, options) {
-    const data = structuredClone(message, Array.isArray(options) ? { transfer: options } : options), other = this.#other;
-    if (this.#closed || other.#closed) return;
-    other.#queue.push({ data });
-    if (other.#started) setImmediate(() => other.#deliver());
-  }
-  #deliver() {
-    if (this.#closed || !this.#started || !this.#queue.length) return;
-    this.dispatchEvent(new MessageEvent('message', this.#queue.shift()));
+    if (!arguments.length) throw new TypeError('MessagePort: a message is needed');
+    const transfer = [...(typeof options?.[Symbol.iterator] === 'function' ? options : options?.transfer ?? [])], end = this.#end, other = end?.other;
+    if (transfer.includes(this)) throw new DOMException('A port cannot be sent through itself', 'DataCloneError');
+    const sent = cloneWith(message, transfer);
+    if (!other || other.closed) return;
+    other.queue.push(sent);
+    if (other.started) setImmediate(() => deliver(other));
   }
   start() {
-    if (this.#started) return;
-    this.#started = true;
-    for (const _ of this.#queue) setImmediate(() => this.#deliver());
+    const end = this.#end;
+    if (!end || end.started) return;
+    end.started = true;
+    for (const _ of end.queue) setImmediate(() => deliver(end));
   }
+  // Both ends hear of it, as in Node. What was sent before still arrives at the other one.
   close() {
-    if (this.#closed) return;
-    const other = this.#other;
-    this.#closed = other.#closed = true;
-    setImmediate(() => { for (const port of [this, other]) port.dispatchEvent(new Event('close')); });
+    const end = this.#end, other = end?.other;
+    if (!end) return;
+    this.#end = null;
+    end.closed = true;
+    setImmediate(() => this.dispatchEvent(trustedEvent(new Event('close'))));
+    if (!other) return;
+    end.other = other.other = undefined;
+    setImmediate(() => other.port.dispatchEvent(trustedEvent(new Event('close'))));
   }
   get onmessage() { return this.#handler; }
   set onmessage(handler) {
@@ -356,10 +374,10 @@ class MessagePort extends EventTarget {
   }
   get [Symbol.toStringTag]() { return 'MessagePort'; }
 }
-const portPair = MessagePort.pair;
+for (const type of ['messageerror', 'close']) eventAttribute(MessagePort, type);
+const { pair: portPair, usable: portUsable, move: movePort } = MessagePort;
 internal.takeMessage = MessagePort.take;
-Reflect.deleteProperty(MessagePort, 'pair');
-Reflect.deleteProperty(MessagePort, 'take');
+for (const name of ['pair', 'take', 'usable', 'move']) Reflect.deleteProperty(MessagePort, name);
 class MessageChannel {
   constructor() { [this.port1, this.port2] = portPair(); }
 }
@@ -367,21 +385,23 @@ const channels = new Map();
 class BroadcastChannel extends EventTarget {
   #name; #closed = false;
   constructor(name) {
+    if (!arguments.length) throw new TypeError('BroadcastChannel: a name is needed');
     super();
-    this.#name = String(name);
+    this.#name = `${name}`;
     if (!channels.has(this.#name)) channels.set(this.#name, new Set());
     channels.get(this.#name).add(this);
   }
   get name() { return this.#name; }
   postMessage(message) {
+    if (!arguments.length) throw new TypeError('BroadcastChannel: a message is needed');
     if (this.#closed) throw new DOMException('The channel is closed', 'InvalidStateError');
     for (const other of channels.get(this.#name)) {
       if (other === this) continue;
-      const data = structuredClone(message);
-      setImmediate(() => { if (!other.#closed) other.dispatchEvent(new MessageEvent('message', { data })); });
+      const data = structuredClone(message), origin = globalThis.location?.origin;
+      setImmediate(() => { if (!other.#closed) other.dispatchEvent(trustedEvent(new MessageEvent('message', { data, origin }))); });
     }
   }
   close() { this.#closed = true; channels.get(this.#name).delete(this); }
 }
-eventAttribute(BroadcastChannel, 'message');
+for (const type of ['message', 'messageerror']) eventAttribute(BroadcastChannel, type);
 expose({ URLPattern, MessageEvent, ErrorEvent, MessagePort, MessageChannel, BroadcastChannel, reportError: (error) => uncaught(error) });

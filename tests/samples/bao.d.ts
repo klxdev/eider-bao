@@ -51,7 +51,7 @@ declare module 'bao:test' {
   type Body = (done: (error?: unknown) => void) => Awaitable;
   type Options = number | { timeout?: number; retry?: number; repeats?: number };
   interface Each {
-    <T extends readonly unknown[]>(table: readonly T[]): (name: string, body: (...args: T) => Awaitable, options?: Options) => void;
+    <T extends readonly unknown[] | readonly [unknown]>(table: readonly T[]): (name: string, body: (...args: T) => Awaitable, options?: Options) => void;
     <T>(table: readonly T[]): (name: string, body: (value: T) => Awaitable, options?: Options) => void;
     (names: TemplateStringsArray, ...values: unknown[]): (name: string, body: (row: any) => Awaitable, options?: Options) => void;
   }

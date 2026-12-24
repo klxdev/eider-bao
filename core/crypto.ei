@@ -4,6 +4,7 @@
 import core.sys
 import std.bytes
 import crypto
+import bao_core.files
 
 fn word(b: List[u8], i: usize, little: bool) -> u64 {
     let (a, c, d, e) = (b[i] as u64, b[i + 1] as u64, b[i + 2] as u64, b[i + 3] as u64)
@@ -167,7 +168,8 @@ fn verdict(ok: bool) -> Result[List[u8], String] { Ok(List[if ok { 1 as u8 } els
 
 /// `head` is the operation, its algorithm and up to three numbers, each ended by a NUL; `body` has
 /// the byte arguments, each after its length in four bytes, the lowest first.
-pub fn run(head: List[u8], body: List[u8]) -> Result[List[u8], String] uses io {
+pub fn run(head: List[u8], body: List[u8]) -> Result[List[u8], String] uses io, ffi {
+    if head.len() > 0 && head[0] == 64 { return files.cipher(head, body) } // @: what the crypto package does not have
     let words = bytes.split(head, 0)
     let (op, name) = (words[0], words[1])
     let number = |i: usize| -> u64 { if i < words.len() { bytes.parse_u64(words[i]).unwrap_or(0) } else { 0 } }

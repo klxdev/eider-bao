@@ -16,6 +16,8 @@
 
 static thread_local std::string answer;
 
+namespace bao { int64_t cipherCall(const std::string& head, const std::string& body, std::string& out); }
+
 // js/node/fs.js has the same list.
 enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
@@ -52,6 +54,8 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
 {
     answer.clear();
     std::string path(reinterpret_cast<const char*>(p), pn), data(reinterpret_cast<const char*>(d), dn);
+    if (call == 200) // for core/crypto.ei: host/cipher.cpp
+        return bao::cipherCall(path, data, answer);
     auto number = [&](int which) {
         const char* at = data.c_str();
         char* end = nullptr;

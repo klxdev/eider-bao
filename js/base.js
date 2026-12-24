@@ -3,8 +3,11 @@ const printError = __bao_error, startTimer = __bao_timer, stopTimer = __bao_time
 const queueImmediate = __bao_immediate, uncaught = __bao_uncaught;
 
 // Puts names on the global object as the web platform's own are: not enumerable.
+// The prototypes are kept for structuredClone, which refuses objects of the platform.
+const platform = new WeakSet();
 const expose = (names) => {
   for (const [name, value] of Object.entries(names)) {
+    if (typeof value === 'function' && value.prototype) platform.add(value.prototype);
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
   }
 };

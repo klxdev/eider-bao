@@ -2,6 +2,7 @@
 const PART = { href: 0, origin: 1, protocol: 2, username: 3, password: 4, host: 5, hostname: 6, port: 7, pathname: 8, search: 9, hash: 10 };
 const isObject = (value) => (typeof value === 'object' && value !== null) || typeof value === 'function';
 
+const usv = (value) => `${value}`.toWellFormed();
 const decodeForm = (text) => {
   text = text.replaceAll('+', ' ');
   if (!text.includes('%')) return text;
@@ -28,15 +29,18 @@ class URLSearchParams {
         for (const pair of init) {
           const entry = [...pair];
           if (entry.length !== 2) throw new TypeError('URLSearchParams: each entry must have a name and a value');
-          this.#list.push(entry.map(String));
+          this.#list.push(entry.map(usv));
         }
       } else {
         for (const key of Reflect.ownKeys(init)) {
-          if (Object.getOwnPropertyDescriptor(init, key)?.enumerable) this.#list.push([String(key), String(init[key])]);
+          if (!Object.getOwnPropertyDescriptor(init, key)?.enumerable) continue;
+          const name = usv(key), value = usv(init[key]), known = this.#list.find(([n]) => n === name);
+          if (known) known[1] = value;
+          else this.#list.push([name, value]);
         }
       }
     } else {
-      this.#parse(String(init));
+      this.#parse(usv(init));
     }
   }
   #parse(text) {
@@ -55,21 +59,21 @@ class URLSearchParams {
   #changed() { this.#url?.(this.toString()); }
 
   get size() { return this.#list.length; }
-  append(name, value) { this.#list.push([String(name), String(value)]); this.#changed(); }
+  append(name, value) { this.#list.push([usv(name), usv(value)]); this.#changed(); }
   delete(name, value) {
-    this.#list = this.#list.filter(([n, v]) => n !== String(name) || (value !== undefined && v !== String(value)));
+    this.#list = this.#list.filter(([n, v]) => n !== usv(name) || (value !== undefined && v !== usv(value)));
     this.#changed();
   }
-  get(name) { return this.#list.find(([n]) => n === String(name))?.[1] ?? null; }
-  getAll(name) { return this.#list.filter(([n]) => n === String(name)).map(([, v]) => v); }
-  has(name, value) { return this.#list.some(([n, v]) => n === String(name) && (value === undefined || v === String(value))); }
+  get(name) { return this.#list.find(([n]) => n === usv(name))?.[1] ?? null; }
+  getAll(name) { return this.#list.filter(([n]) => n === usv(name)).map(([, v]) => v); }
+  has(name, value) { return this.#list.some(([n, v]) => n === usv(name) && (value === undefined || v === usv(value))); }
   set(name, value) {
-    const first = this.#list.find(([n]) => n === String(name));
+    const first = this.#list.find(([n]) => n === usv(name));
     if (first) {
-      first[1] = String(value);
-      this.#list = this.#list.filter((entry) => entry === first || entry[0] !== String(name));
+      first[1] = usv(value);
+      this.#list = this.#list.filter((entry) => entry === first || entry[0] !== usv(name));
     } else {
-      this.#list.push([String(name), String(value)]);
+      this.#list.push([usv(name), usv(value)]);
     }
     this.#changed();
   }
@@ -102,7 +106,14 @@ class URL {
         get() { return this.#parts[i]; },
         set: name === 'origin' ? undefined : function (value) {
           if (name === 'href') this.#parts = new URL(value).#parts;
-          else this.#parts = __bao_url_set(this.#parts[0], i, String(value));
+          else {
+            value = `${value}`;
+            if (name === 'port') {
+              value = value.replace(/[\t\n\r]/g, '');
+              if (parseInt(value, 10) > 65535) return;
+            } else if (name.startsWith('host') && value.includes('\\') && !/^(?:https?|wss?|ftp|file):/.test(this.#parts[0])) return;
+            this.#parts = __bao_url_set(this.#parts[0], i, value);
+          }
           if (this.#params && (name === 'href' || name === 'search')) this.#attach();
         },
       });

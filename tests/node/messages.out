@@ -1,0 +1,23 @@
+{ bytes: Uint8Array(3) [ 1, 2, 3 ], when: 1970-01-01T00:00:00.000Z } 1 true
+0 sent before the move
+DataCloneError 25
+DataCloneError 25
+DataCloneError 25
+DataCloneError 25
+[ 'a/b', 'text' ]
+[ 'RangeError', 'bad', { deep: 1n }, true ]
+[ 200, 'text/plain;charset=utf-8', 'héllo' ]
+from a blob
+TypeError undefined
+gzip 6000
+deflate 6000
+deflate-raw 6000
+undefined
+TypeError undefined
+TypeError undefined
+from a to b 7 2 true
+AES-CBC 9febbdd36c1a257580980a501306afea a message
+AES-CTR 9d57410363e3c5aaac a message
+AES-GCM 242a1d21bea3d4003eccc95da823200a9a93e19963 a message
+256 true
+132 true

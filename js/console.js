@@ -200,8 +200,7 @@ const table = (data, columns) => {
   const [head, ...body] = cells.map((row) => `│${row.map((cell, i) => ` ${cell}`.padEnd(widths[i])).join('│')}│`);
   print(1, [rule('┌', '┬', '┐'), head, rule('├', '┼', '┤'), ...body, rule('└', '┴', '┘')].join('\n'));
 };
-expose({
-  console: {
+const consoleObject = Object.assign(Object.create({}), {
     log: log(1), info: log(1), debug: log(1), warn: log(2), error: log(2),
     trace(...args) { print(2, `Trace${args.length ? `: ${format(...args)}` : ''}\n${new Error().stack.split('\n').slice(1).map((l) => `    at ${l}`).join('\n')}`); },
     assert(condition, ...args) { if (!condition) print(2, `Assertion failed${args.length ? `: ${format(...args)}` : ''}`); },
@@ -209,12 +208,14 @@ expose({
     table,
     group(...args) { if (args.length) print(1, format(...args)); indent += '  '; },
     groupCollapsed(...args) { this.group(...args); },
+    clear() { if (process.stdout.isTTY) process.stdout.write('\x1b[1;1H\x1b[0J'); },
     groupEnd() { indent = indent.slice(2); },
-    count(label = 'default') { counts.set(label, (counts.get(label) ?? 0) + 1); print(1, `${label}: ${counts.get(label)}`); },
-    countReset(label = 'default') { counts.delete(label); },
-    time(label = 'default') { clocks.set(label, __bao_now()); },
-    timeLog(label = 'default', ...args) { const text = duration(label); if (text) print(1, format(text, ...args)); },
-    timeEnd(label = 'default') { const text = duration(label); if (text) print(1, text); clocks.delete(label); },
-  },
+    count(label = 'default') { label = `${label}`; counts.set(label, (counts.get(label) ?? 0) + 1); print(1, `${label}: ${counts.get(label)}`); },
+    countReset(label = 'default') { label = `${label}`; if (!counts.delete(label)) print(2, `Count for '${label}' does not exist`); },
+    time(label = 'default') { label = `${label}`; clocks.set(label, __bao_now()); },
+    timeLog(label = 'default', ...args) { const text = duration(`${label}`); if (text) print(1, format(text, ...args)); },
+    timeEnd(label = 'default') { label = `${label}`; const text = duration(label); if (text) print(1, text); clocks.delete(label); },
 });
+Object.defineProperty(consoleObject, Symbol.toStringTag, { value: 'console', configurable: true });
+expose({ console: consoleObject });
 Object.assign(internal, { inspect, format });

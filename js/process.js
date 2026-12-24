@@ -1,10 +1,54 @@
 // process and performance.
 const started = __bao_now(), timeOrigin = Date.now();
-const performance = {
-  timeOrigin,
-  now: () => __bao_now() - started,
-  toJSON() { return { timeOrigin }; },
-};
+class PerformanceEntry {
+  #values;
+  constructor(token, values) { if (token !== started) throw new TypeError('Illegal constructor'); this.#values = values; }
+  get name() { return this.#values.name; }
+  get entryType() { return this.#values.entryType; }
+  get startTime() { return this.#values.startTime; }
+  get duration() { return this.#values.duration; }
+  get detail() { return this.#values.detail; }
+  toJSON() { return { ...this.#values }; }
+}
+class PerformanceMark extends PerformanceEntry {
+  constructor(name, { startTime = performance.now(), detail = null } = {}) {
+    if (!(Number(startTime) >= 0)) throw new TypeError('PerformanceMark: startTime must be 0 or more');
+    super(started, { name: `${name}`, entryType: 'mark', startTime: Number(startTime), duration: 0, detail: structuredClone(detail) });
+  }
+}
+class PerformanceMeasure extends PerformanceEntry {}
+class Performance extends EventTarget {
+  #entries = [];
+  get timeOrigin() { return timeOrigin; }
+  now() { return __bao_now() - started; }
+  toJSON() { return { timeOrigin }; }
+  mark(name, options) { const mark = new PerformanceMark(name, options ?? undefined); this.#entries.push(mark); return mark; }
+  #at(place) {
+    if (typeof place === 'number') return place;
+    const mark = this.#entries.findLast(({ name, entryType }) => entryType === 'mark' && name === `${place}`);
+    if (!mark) throw new DOMException(`The mark ${place} does not exist`, 'SyntaxError');
+    return mark.startTime;
+  }
+  measure(name, from, to) {
+    let detail = null, duration;
+    if (isObject(from)) ({ start: from, end: to, duration, detail = null } = from);
+    const end = to !== undefined ? this.#at(to) : duration !== undefined && from !== undefined ? this.#at(from) + duration : this.now();
+    const start = from !== undefined ? this.#at(from) : duration !== undefined ? end - duration : 0;
+    const measure = new PerformanceMeasure(started, { name: `${name}`, entryType: 'measure', startTime: start, duration: end - start, detail: structuredClone(detail) });
+    this.#entries.push(measure);
+    return measure;
+  }
+  #clear(type, name) { this.#entries = this.#entries.filter((entry) => entry.entryType !== type || (name !== undefined && entry.name !== `${name}`)); }
+  clearMarks(name) { this.#clear('mark', name); }
+  clearMeasures(name) { this.#clear('measure', name); }
+  getEntries() { return this.#entries.toSorted((a, b) => a.startTime - b.startTime); }
+  getEntriesByType(type) { return this.getEntries().filter(({ entryType }) => entryType === type); }
+  getEntriesByName(name, type) { return this.getEntries().filter((entry) => entry.name === `${name}` && (type === undefined || entry.entryType === type)); }
+  timerify(run) { return run; }
+  eventLoopUtilization() { return { idle: 0, active: 0, utilization: 0 }; }
+  get [Symbol.toStringTag]() { return 'Performance'; }
+}
+const performance = new Performance();
 
 const VERSIONS = { bao: '0.0.1', node: '24.0.0' }; // the Node version whose behaviour is followed
 const env = Object.fromEntries(__bao_env().map((entry) => {
@@ -139,7 +183,7 @@ __bao_at_exit(() => {
   exiting = true;
   process.emit('exit', checkCode(exitCode));
 });
-expose({ performance, process, global: globalThis });
+expose({ Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, performance, process, global: globalThis });
 internal.SIGNALS = SIGNALS;
 
 // What packages that look at their callers use: V8's CallSite objects, from the engine's text.

@@ -42,12 +42,14 @@ run on the server and in the browser.
 - **CommonJS.** `require`, `module` and `exports`, from the same resolver; ES modules can import
   CommonJS ones with their named exports, and `require` loads ES modules that have no top-level
   `await`. Native addons (`.node`) do not load.
-- **Web APIs.** `fetch`, `Request`, `Response`, `Headers`, `FormData`, `Blob`, `File`, `URL`,
-  `URLSearchParams`, `ReadableStream`, `TextEncoder`, `TextDecoder`, `AbortController`, events,
-  `structuredClone`, `performance`, timers, `console`, `URLPattern`, `MessageChannel`,
-  `BroadcastChannel`, `WebSocket`, `reportError` and `crypto`. The body of a `fetch` response is read as it
-  comes; that of a request is sent whole. `crypto.subtle` lacks AES-CBC and AES-CTR, RSA
-  encryption, making RSA keys, and P-521. There is no `WritableStream`.
+- **Web APIs.** `fetch` (also of `data:` and `blob:` URLs), `Request`, `Response`, `Headers`,
+  `FormData`, `Blob`, `File`, `URL`, `URLSearchParams`, `URLPattern`, the streams with their byte
+  streams, `CompressionStream`, `TextEncoder`, `TextDecoder` with all encodings of the web,
+  `AbortController`, events, `structuredClone`, `performance`, timers, `console`, `MessageChannel`,
+  `BroadcastChannel`, `WebSocket`, `reportError` and `crypto` with `crypto.subtle`. The body of a
+  `fetch` response is read as it comes; that of a request is sent whole. `tests/wpt/run.sh` runs
+  the web platform tests: 95% pass, and `tests/wpt/expected.json` lists the rest, such as Brotli
+  and the curves X448 and Ed448.
 - **`Bao.serve({ port, hostname, unix, tls, fetch, error, websocket })`**, on 127.0.0.1 unless told
   otherwise. Streams are sent as they come. WebSockets have topics (`subscribe`, `publish`), as in
   Bun.
