@@ -607,6 +607,21 @@ JSC_DEFINE_HOST_FUNCTION(mockModule, (JSGlobalObject* globalObject, CallFrame* c
     return JSValue::encode(jsUndefined());
 }
 
+// __bao_context(), __bao_set_context(value): the value that the engine carries over promise
+// reactions and `await` (engine/patches/async-context.patch)
+JSC_DEFINE_HOST_FUNCTION(asyncContext, (JSGlobalObject* globalObject, CallFrame*))
+{
+    JSValue value = globalObject->vm().asyncContext();
+    return JSValue::encode(value ? value : jsUndefined());
+}
+
+JSC_DEFINE_HOST_FUNCTION(setAsyncContext, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    JSValue value = callFrame->argument(0);
+    globalObject->vm().setAsyncContext(value.isUndefined() ? JSValue() : value);
+    return JSValue::encode(jsUndefined());
+}
+
 // __bao_names(array): its own keys that are not indexes; nothing for a proxy
 JSC_DEFINE_HOST_FUNCTION(names, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -1285,6 +1300,8 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_mock"_s, mockModule, 1);
     add("__bao_coverage"_s, coverage, 0);
     add("__bao_names"_s, names, 1);
+    add("__bao_context"_s, asyncContext, 0);
+    add("__bao_set_context"_s, setAsyncContext, 1);
     add("__bao_require_module"_s, requireModule, 1);
     add("__bao_on_timer"_s, onTimer, 1);
     add("__bao_timer"_s, timer, 2);

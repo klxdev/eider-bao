@@ -34,14 +34,19 @@ const codeOf = (message) => {
 };
 
 // What the node: modules use of the prelude.
-// What node:async_hooks keeps, for callbacks that run later.
-const context = { now: undefined };
+// What node:async_hooks keeps, for callbacks that run later. The engine holds it, and carries it over
+// promise reactions and `await` (engine/patches/async-context.patch).
+const context = {
+  get now() { return __bao_context(); },
+  set now(stores) { __bao_set_context(stores); },
+};
 const bindContext = (callback) => {
   const stores = context.now;
   if (!stores) return callback;
   return function (...args) {
+    const before = context.now;
     context.now = stores;
-    try { return callback.apply(this, args); } finally { context.now = undefined; }
+    try { return callback.apply(this, args); } finally { context.now = before; }
   };
 };
 const internal = { operation, codeOf, FILE, context };
@@ -186,10 +191,8 @@ globalThis.clearImmediate = (immediate) => {
 };
 
 const settled = Promise.resolve(), then = Function.prototype.call.bind(Promise.prototype.then);
-context.later = (run) => then(settled, run);
 globalThis.queueMicrotask = (callback) => {
   callable('queueMicrotask', callback);
-  callback = bindContext(callback);
   then(settled, () => {
     try { callback(); } catch (error) { uncaught(error); }
   });

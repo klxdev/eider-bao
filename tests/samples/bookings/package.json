@@ -1,0 +1,7 @@
+{
+  "name": "sample-bookings",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "bao main.ts --serve" },
+  "dependencies": { "@electric-sql/pglite": "^0.6.4", "drizzle-orm": "^0.44.0", "fastify": "^5.6.0", "pino": "^10.0.0" }
+}

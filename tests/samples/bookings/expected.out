@@ -1,0 +1,13 @@
+r1 201 {"show":"Hamlet","seats":[1,2,3],"total":7500}
+r2 409 {"error":"seat 3 is taken"}
+  r2 = Bo: begin, Bo: reserved 4, Bo: rollback, Bo: seat 3 is taken, Bo: POST /shows/1/bookings
+r3 422 {"error":"no more than 6 seats each"}
+r4 401 {"error":"who are you?"}
+r5 422 {"error":"there is no seat 41"}
+r6 400 {"error":"body/seats/0 must be integer"}
+r7 404 {"error":"no such show"}
+r8 200 {"id":1,"title":"Hamlet","seats":40,"price":2500,"bookings":[{"seat":1,"user":"Ada"},{"seat":2,"user":"Ada"},{"seat":3,"user":"Ada"}]}
+sold: 12 refused: 18
+lines with the wrong user: 0
+stories that are whole: 30
+r9 200 [{"title":"The Seagull","sold":12,"free":0,"income":21600},{"title":"Hamlet","sold":3,"free":37,"income":7500}]

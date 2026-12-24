@@ -20,3 +20,9 @@ on 1
 on 2
 old 5 true
 YWJjZGU= true
+generator last [ 'a', 'b' ]
+yielded 2
+yielded 4
+done undefined
+in the generator
+at the source

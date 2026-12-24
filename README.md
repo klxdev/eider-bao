@@ -69,8 +69,8 @@ run on the server and in the browser.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
   `readline`, `dns` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. Missing: Brotli, `http2`, `dgram`,
-  sending sockets to a forked program, a TLS server on an open socket, and dictionaries in `zlib`. The store of an
-  `AsyncLocalStorage` is lost after an `await`.
+  sending sockets to a forked program, a TLS server on an open socket, and dictionaries in `zlib`.
+  `AsyncLocalStorage` follows promises and `await`.
 - **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
   the `uncaughtException` and `unhandledRejection` events.
 - **The end of a program.** It ends when no timer, operation or server is left, and with exit
@@ -81,7 +81,7 @@ run on the server and in the browser.
 
 | Directory | Language | What it does |
 |---|---|---|
-| `engine/` | shell | Builds JavaScriptCore from a pinned WebKit release |
+| `engine/` | shell | Builds JavaScriptCore from a pinned WebKit release and the patches in `engine/patches` |
 | `host/` | C++ | `main`, the module loader, the bridge to Eider |
 | `core/` | Eider | The TypeScript compiler, module resolution, the package installer, the event loop, HTTP |
 | `js/` | JavaScript | The APIs scripts see |

@@ -48,3 +48,12 @@ try { e.emit('error', new Error('unheard')); } catch (error) { console.log(error
 setTimeout(() => { e.emit('n', 1); e.emit('n', 2); }, 1); for await (const [n] of on(e, 'n')) { console.log('on', n); if (n === 2) break; }
 function Old() { EventEmitter.call(this); } Object.setPrototypeOf(Old.prototype, EventEmitter.prototype); const old = new Old(); old.on('y', function (v) { console.log('old', v, this === old); }); old.emit('y', 5);
 const decoder = new StringDecoder('base64'); console.log(decoder.write(Buffer.from('ab')) + decoder.write(Buffer.from('cde')) + decoder.end(), new StringDecoder('utf16le').write(Buffer.from([0x61, 0, 0x62])) === 'a');
+
+// Pipelines that end in a generator, which nothing reads.
+const seenLast = [];
+await promises.pipeline(Readable.from(['a', 'b']), async function* (source) { for await (const x of source) seenLast.push(x); });
+console.log('generator last', seenLast);
+const doubled = pipeline(Readable.from([1, 2]), async function* (source) { for await (const x of source) yield x * 2; }, (error) => console.log('done', error?.message));
+for await (const x of doubled) console.log('yielded', x);
+try { await promises.pipeline(Readable.from(['a']), async function* (source) { for await (const x of source) throw new Error('in the generator'); }); } catch (error) { console.log(error.message); }
+try { await promises.pipeline(Readable.from((async function* () { yield 1; throw new Error('at the source'); })()), async function* (source) { for await (const x of source) yield x; }); } catch (error) { console.log(error.message); }

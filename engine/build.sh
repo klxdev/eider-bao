@@ -3,6 +3,8 @@
 #
 #   engine/build.sh            does nothing when engine/out already matches this script and the pin
 #
+# The patches in engine/patches are applied to the sources in the order of their names.
+#
 # BAO_ENGINE_WORK  where the sources and the build tree go (default engine/work; about 1 GB)
 # BAO_JOBS         compile jobs (default: the CPU count)
 #
@@ -13,7 +15,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=${BAO_ENGINE_WORK:-$here/work}
 jobs=${BAO_JOBS:-$(nproc)}
 out=$here/out
-stamp=$(cat "$here/pin.sh" "$here/build.sh" | sha256sum | cut -c1-16)
+stamp=$(cat "$here/pin.sh" "$here/build.sh" "$here"/patches/*.patch | sha256sum | cut -c1-16)
 
 if [ "$(cat "$out/STAMP" 2>/dev/null)" = "$stamp" ]; then
   echo "engine: up to date ($WEBKIT_TAG)"
@@ -27,10 +29,27 @@ if [ ! -d "$work/src/.git" ]; then
     Source/ThirdParty/unifdef Source/ThirdParty/capstone Source/ThirdParty/simdutf Source/ThirdParty/gtest \
     Tools/Scripts Tools/cmake Tools/TestWebKitAPI
 fi
-got=$(git -C "$work/src" rev-parse HEAD)
-if [ "$got" != "$WEBKIT_COMMIT" ]; then
-  echo "engine: $work/src is at $got, the pin is $WEBKIT_COMMIT ($WEBKIT_TAG)" >&2
-  exit 1
+# The patches that are in the sources now are kept in $work/applied.patch. Any other change there is
+# somebody's own work: leave it alone.
+cat "$here"/patches/*.patch > "$work/wanted.patch"
+source_commit() { git -C "$work/src" rev-parse HEAD; }
+if [ "$(source_commit)" != "$WEBKIT_COMMIT" ] || ! cmp -s "$work/wanted.patch" "$work/applied.patch"; then
+  if [ -s "$work/applied.patch" ]; then git -C "$work/src" apply --reverse "$work/applied.patch"; fi
+  rm -f "$work/applied.patch"
+  if [ -n "$(git -C "$work/src" status --porcelain --untracked-files=no)" ]; then
+    echo "engine: $work/src has changes that are not from engine/patches" >&2
+    exit 1
+  fi
+  if [ "$(source_commit)" != "$WEBKIT_COMMIT" ]; then
+    git -C "$work/src" fetch --depth 1 --filter=blob:none origin tag "$WEBKIT_TAG"
+    git -C "$work/src" checkout -q "$WEBKIT_TAG"
+  fi
+  if [ "$(source_commit)" != "$WEBKIT_COMMIT" ]; then
+    echo "engine: $WEBKIT_TAG is $(source_commit), the pin is $WEBKIT_COMMIT" >&2
+    exit 1
+  fi
+  git -C "$work/src" apply "$work/wanted.patch"
+  cp "$work/wanted.patch" "$work/applied.patch"
 fi
 
 cmake -S "$work/src" -B "$work/build" -G Ninja -DPORT=JSCOnly -DCMAKE_BUILD_TYPE=Release \

@@ -1,0 +1,25 @@
+# Opens an issue when WebKitGTK has a newer stable release than engine/pin.sh.
+name: Engine release
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare with the pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest=$(engine/newer.sh)
+          [ -n "$newest" ] || { echo "the pin is the newest release"; exit 0; }
+          title="Move the engine to $newest"
+          found=$(gh issue list --state all --limit 500 --json title --jq '.[].title' | grep -cxF "$title" || true)
+          [ "$found" = 0 ] || { echo "there is an issue already: $title"; exit 0; }
+          . engine/pin.sh
+          gh issue create --title "$title" --body "The pin is \`$WEBKIT_TAG\`. Releases of WebKitGTK bring security fixes (https://webkitgtk.org/security.html). How to move it: \`engine/README.md\`."

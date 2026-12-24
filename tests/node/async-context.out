@@ -1,0 +1,42 @@
+await a value: a/undefined
+await a settled promise: a/undefined
+await a rejected promise: a/undefined
+await a pending promise: a/undefined
+await a thenable: a/undefined a/undefined
+await a slow thenable: a/undefined
+await a promise of another context: a/undefined
+await a promise settled in another context: a/undefined
+await a rejection from another context: a/undefined
+await a subclass: a/undefined
+then on a settled promise: a/undefined
+then on a pending promise: a/undefined
+then with both handlers: a/undefined
+catch: a/undefined
+catch skipped: a/undefined
+finally: a/undefined a/undefined
+finally with a promise: a/undefined a/undefined
+several on one promise: a/undefined b/undefined undefined/undefined a/undefined c/undefined
+all, allSettled, race, any: a/undefined a/undefined a/undefined a/undefined
+async generator: a/undefined a/undefined a/undefined a/undefined end a/undefined
+for await over promises: a/undefined a/undefined
+yield*: a/undefined
+nested: inner/undefined inner/undefined inner/y a/undefined
+deep: a/undefined
+exit: undefined/undefined a/undefined
+enterWith: entered/undefined a/undefined
+setTimeout: a/undefined
+setInterval: a/undefined a/undefined
+setImmediate: a/undefined
+nextTick: a/undefined
+queueMicrotask: a/undefined
+timers/promises: a/undefined
+fs promise: a/undefined
+fs callback: a/undefined
+promisify: a/undefined
+events.once: a/undefined
+stream pipeline: a/undefined a/undefined a/undefined
+dynamic import: a/undefined
+snapshot and bind: a/undefined a/undefined a/undefined elsewhere/undefined
+a throw inside run: a/undefined
+outside: undefined/undefined
+hot: wrong 0 | after: undefined/undefined

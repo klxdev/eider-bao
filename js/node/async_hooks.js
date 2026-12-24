@@ -1,6 +1,5 @@
-// node:async_hooks. The store follows `run`, timers, immediates, process.nextTick and
-// queueMicrotask. The engine cannot carry it over an `await` or a promise's `then`: after one,
-// `getStore()` is undefined, and never the store of something else.
+// node:async_hooks. The store follows `run`, promises and `await` (the engine does that), timers,
+// immediates, process.nextTick and queueMicrotask.
 const { context } = globalThis.__bao_internal; // context.now: a Map of AsyncLocalStorage to store, or undefined
 const within = (stores, run, self, args) => {
   const before = context.now;
@@ -18,11 +17,8 @@ class AsyncLocalStorage {
     stores.set(this, undefined);
     return within(stores, callback, undefined, args);
   }
-  // Until this turn's code is over: what runs next may belong to something else.
-  enterWith(store) {
-    const before = context.now, stores = context.now = new Map(before).set(this, store);
-    context.later(() => { if (context.now === stores) context.now = undefined; });
-  }
+  // Until the job that runs now is over, and in all that it starts.
+  enterWith(store) { context.now = new Map(context.now).set(this, store); }
   disable() { if (context.now?.has(this)) { context.now = new Map(context.now); context.now.delete(this); } }
   static bind(callback) { const stores = context.now; return function (...args) { return within(stores, callback, this, args); }; }
   static snapshot() { const stores = context.now; return (callback, ...args) => within(stores, callback, undefined, args); }

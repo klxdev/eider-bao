@@ -705,18 +705,23 @@ const pipeline = (...steps) => {
   if (steps.length < 2) throw coded('ERR_MISSING_ARGS', 'The "streams" argument must be specified', TypeError);
   let options = {};
   if (!isStream(steps.at(-1)) && typeof steps.at(-1) !== 'function' && !steps.at(-1)?.[Symbol.asyncIterator]) options = steps.pop();
-  const streams = [];
+  const streams = [], generated = new Set();
   let failure, waiting = 0, value;
-  const settle = (error) => {
+  const settle = (error, from) => {
     if (error && (!failure || failure.code === 'ERR_STREAM_PREMATURE_CLOSE')) failure = error;
-    if (error) for (const stream of streams) if (!stream.destroyed) stream.destroy(stream === streams.at(-1) ? error : undefined);
+    if (error) {
+      // A generator that throws closes its source first: what it threw is still to come.
+      let end = error.code === 'ERR_STREAM_PREMATURE_CLOSE' && from ? streams.findIndex((stream, i) => i > streams.indexOf(from) && generated.has(stream)) : -1;
+      if (end < 0) end = streams.length;
+      for (const stream of streams.slice(0, end)) if (!stream.destroyed) stream.destroy(stream === streams.at(-1) ? error : undefined);
+    }
     if (--waiting === 0) callback(failure, value);
   };
   const watch = (stream, first, last) => {
     waiting++;
     streams.push(stream);
     stream.on('error', () => {}); // the callback gets it
-    finished(stream, { readable: !last, writable: !first }, (error) => settle(error));
+    finished(stream, { readable: !last, writable: !first }, (error) => settle(error, stream));
   };
   // Functions take an iterable of what came before, and answer one, or a promise if they are last.
   let current;
@@ -730,7 +735,13 @@ const pipeline = (...steps) => {
         return;
       }
       current = Readable.from(answer);
-      watch(current, true, last);
+      generated.add(current);
+      watch(current, true, false);
+      if (last) { // something has to run the generator; what it yields waits here for the caller
+        const rest = new PassThrough({ objectMode: true });
+        watch(rest, false, true);
+        current = current.pipe(rest);
+      }
       return;
     }
     if (!isStream(step)) step = Readable.from(step);

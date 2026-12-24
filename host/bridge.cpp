@@ -83,6 +83,7 @@ template<typename Work> static void turn(const Work& work)
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     vm.finalizeSynchronousJSExecution(); // what a WeakRef kept alive for the last turn
     work(vm, global());
+    vm.setAsyncContext(JSValue()); // what `enterWith` left
     // A worker that is told to stop: whatever it was doing ends with this exception.
     auto stopped = [&] {
         if (!vm.hasPendingTerminationException())

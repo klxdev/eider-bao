@@ -53,7 +53,7 @@ crypto=("$toolchain"/lib/crypto/*/libeider_crypto.a)
 # Linked twice: the first bao writes the prelude's bytecode, which the second one has inside. The
 # engine takes bytecode only from a program with the same build id, so both get one made of what
 # decides the bytecode.
-id=$(cat "$root/engine/pin.sh" "$root/engine/build.sh" "$out/prelude.h" "$root/host/main.cpp" | sha1sum | cut -c1-40)
+id=$(cat "$root/engine/pin.sh" "$root/engine/build.sh" "$root"/engine/patches/*.patch "$out/prelude.h" "$root/host/main.cpp" | sha1sum | cut -c1-40)
 link() { # program bytecode
   printf '.section .rodata\n.balign 16\n.globl bao_bytecode, bao_bytecode_end\nbao_bytecode:\n.incbin "%s"\nbao_bytecode_end:\n.byte 0\n.section .note.GNU-stack,"",%%progbits\n' "$2" > "$out/bytecode.s"
   clang++ -c "$out/bytecode.s" -o "$out/bytecode.o"

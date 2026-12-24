@@ -1,0 +1,432 @@
+diff --git a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
+index 7cb4f8e0..b1eeea9b 100644
+--- a/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
++++ b/Source/JavaScriptCore/dfg/DFGSpeculativeJIT.cpp
+@@ -18948,8 +18948,11 @@ void SpeculativeJIT::compilePerformPromiseThenOneHandler(Node* node)
+     constexpr uint64_t flagMask = static_cast<uint64_t>(JSPromise::stateMask | JSPromise::inlineReactionKindMask) << pointerBits;
+     constexpr uint64_t mask = pointerMask | flagMask;
+ 
++    JumpList slowPath;
++    load64(vm().addressOfAsyncContext(), packedGPR);
++    slowPath.append(branchTest64(NonZero, packedGPR));
+     load64(Address(inputPromiseGPR, JSPromise::offsetOfPacked()), packedGPR);
+-    Jump slowPath = branchTest64(NonZero, packedGPR, TrustedImm64(mask));
++    slowPath.append(branchTest64(NonZero, packedGPR, TrustedImm64(mask)));
+ 
+     uint64_t orBits = static_cast<uint64_t>(JSPromise::isHandledFlag | (static_cast<uint16_t>(kind) << JSPromise::inlineReactionKindShift)) << pointerBits;
+     or64(TrustedImm64(orBits), packedGPR);
+diff --git a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
+index 2ee9ef7c..6e3bd02c 100644
+--- a/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
++++ b/Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp
+@@ -22076,14 +22076,18 @@ IGNORE_CLANG_WARNINGS_END
+         constexpr uint64_t mask = pointerMask | flagMask;
+         uint64_t orBits = static_cast<uint64_t>(JSPromise::isHandledFlag | (static_cast<uint16_t>(kind) << JSPromise::inlineReactionKindShift)) << pointerBits;
+ 
++        LBasicBlock noAsyncContext = m_out.newBlock();
+         LBasicBlock fastPath = m_out.newBlock();
+         LBasicBlock slowPath = m_out.newBlock();
+         LBasicBlock continuation = m_out.newBlock();
+ 
++        m_out.branch(m_out.notZero64(m_out.load64(m_out.absolute(vm().addressOfAsyncContext()))), rarely(slowPath), usually(noAsyncContext));
++
++        LBasicBlock lastNext = m_out.appendTo(noAsyncContext, fastPath);
+         LValue packed = m_out.load64(inputPromise, m_heaps.JSPromise_packed);
+         m_out.branch(m_out.notZero64(m_out.bitAnd(packed, m_out.constInt64(mask))), rarely(slowPath), usually(fastPath));
+ 
+-        LBasicBlock lastNext = m_out.appendTo(fastPath, slowPath);
++        m_out.appendTo(fastPath, slowPath);
+         LValue newPacked = m_out.bitOr(m_out.bitOr(packed, m_out.constInt64(orBits)), resultPromise);
+         m_out.store64(handler, inputPromise, m_heaps.JSPromise_slot);
+         m_out.store64(newPacked, inputPromise, m_heaps.JSPromise_packed);
+diff --git a/Source/JavaScriptCore/heap/Heap.cpp b/Source/JavaScriptCore/heap/Heap.cpp
+index 62215a84..5ce025df 100644
+--- a/Source/JavaScriptCore/heap/Heap.cpp
++++ b/Source/JavaScriptCore/heap/Heap.cpp
+@@ -3119,6 +3119,8 @@ void Heap::addCoreConstraints()
+                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::VMExceptions);
+                 visitor.appendUnbarriered(vm.exception());
+                 visitor.appendUnbarriered(vm.lastException());
++                if (JSValue asyncContext = vm.asyncContext())
++                    visitor.appendUnbarriered(asyncContext);
+ 
+                 // We're going to m_terminationException directly instead of going through
+                 // the exception() getter because we want to assert in the getter that the
+diff --git a/Source/JavaScriptCore/runtime/JSGlobalObject.cpp b/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
+index 0adbf603..1b8b307a 100644
+--- a/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
++++ b/Source/JavaScriptCore/runtime/JSGlobalObject.cpp
+@@ -3675,6 +3675,16 @@ static bool incumbentRealmIs(VM& vm, JSGlobalObject* target)
+     return result;
+ }
+ 
++void JSGlobalObject::queueMicrotaskWithAsyncContext(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
++{
++    if (!internalMicrotaskNeedsAsyncContext(job)) {
++        queueMicrotaskWithoutAsyncContext(vm, job, payload, argument0, argument1, argument2);
++        return;
++    }
++    auto* cell = JSFullPromiseReaction::createWithAsyncContext(vm, job, argument0, argument1, argument2, vm.asyncContext(), nullptr);
++    queueMicrotaskWithoutAsyncContext(vm, InternalMicrotask::AsyncContextJob, payload, cell, jsUndefined(), jsUndefined());
++}
++
+ void JSGlobalObject::queueMicrotaskSlow(VM& vm, QueuedTask&& task)
+ {
+     ([&] ALWAYS_INLINE_LAMBDA {
+diff --git a/Source/JavaScriptCore/runtime/JSGlobalObject.h b/Source/JavaScriptCore/runtime/JSGlobalObject.h
+index 47b6c7f3..5b27e380 100644
+--- a/Source/JavaScriptCore/runtime/JSGlobalObject.h
++++ b/Source/JavaScriptCore/runtime/JSGlobalObject.h
+@@ -1236,6 +1236,10 @@ public:
+ 
+     void queueMicrotask(VM&, QueuedTask&&);
+     void queueMicrotask(VM&, InternalMicrotask, uint8_t, JSValue, JSValue, JSValue);
++    // bao: `queueMicrotask` keeps the async context for the job; this is for jobs that were registered
++    // earlier, maybe in another one.
++    void queueMicrotaskWithoutAsyncContext(VM&, InternalMicrotask, uint8_t, JSValue, JSValue, JSValue);
++    JS_EXPORT_PRIVATE void queueMicrotaskWithAsyncContext(VM&, InternalMicrotask, uint8_t, JSValue, JSValue, JSValue);
+     void queueMicrotaskSlow(VM&, QueuedTask&&);
+ 
+ #if ASSERT_ENABLED
+diff --git a/Source/JavaScriptCore/runtime/JSMicrotask.cpp b/Source/JavaScriptCore/runtime/JSMicrotask.cpp
+index 0236320a..39f50997 100644
+--- a/Source/JavaScriptCore/runtime/JSMicrotask.cpp
++++ b/Source/JavaScriptCore/runtime/JSMicrotask.cpp
+@@ -42,6 +42,7 @@
+ #include "JSAsyncFunctionGenerator.h"
+ #include "JSAsyncGenerator.h"
+ #include "JSAsyncGeneratorInlines.h"
++#include "MicrotaskQueueInlines.h"
+ #include "JSFunction.h"
+ #include "JSGenerator.h"
+ #include "JSGlobalObject.h"
+@@ -1749,6 +1750,13 @@ void runInternalMicrotask(JSGlobalObject* globalObject, VM& vm, InternalMicrotas
+         break;
+     }
+ 
++    case InternalMicrotask::AsyncContextJob: {
++        auto* cell = uncheckedDowncast<JSFullPromiseReaction>(arguments[0]);
++        AsyncContextScope asyncContextScope(vm, cell->context());
++        std::array<JSValue, maxMicrotaskArguments> own { { cell->promise(), cell->onFulfilled(), cell->onRejected() } };
++        RELEASE_AND_RETURN(scope, runInternalMicrotask(globalObject, vm, cell->internalMicrotask(), payload, own, microtaskCallCache));
++    }
++
+     case InternalMicrotask::PromiseResolveThenableJobFast: {
+         auto* promise = uncheckedDowncast<JSPromise>(arguments[0]);
+         auto* promiseToResolve = uncheckedDowncast<JSPromise>(arguments[1]);
+diff --git a/Source/JavaScriptCore/runtime/JSPromise.cpp b/Source/JavaScriptCore/runtime/JSPromise.cpp
+index 6ba9b038..652b8a53 100644
+--- a/Source/JavaScriptCore/runtime/JSPromise.cpp
++++ b/Source/JavaScriptCore/runtime/JSPromise.cpp
+@@ -336,6 +336,12 @@ void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue
+     case JSPromise::Status::Pending: {
+         bool onlyFulfill = fulfilledCallable && !rejectedCallable;
+         bool onlyReject = !fulfilledCallable && rejectedCallable;
++        if (vm.asyncContext() && (fulfilledCallable || rejectedCallable)) [[unlikely]] {
++            JSPromiseReaction* existing = reactionHead(vm);
++            auto* reaction = JSFullPromiseReaction::createWithAsyncContext(vm, InternalMicrotask::None, promiseOrCapability, fulfilledCallable ? onFulfilled : jsUndefined(), rejectedCallable ? onRejected : jsUndefined(), vm.asyncContext(), existing);
++            setPackedCell(vm, flags() | isHandledFlag, reaction);
++            break;
++        }
+         if (inlineReactionKind() == InlineReactionKind::None && !payloadCell()) {
+             if ((onlyFulfill || onlyReject) && promiseOrCapability.inherits<JSPromise>()) [[likely]] {
+                 auto* resultPromise = uncheckedDowncast<JSPromise>(promiseOrCapability);
+@@ -384,6 +390,12 @@ void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotas
+     JSValue cellValue = cell ? JSValue(cell) : jsUndefined();
+     switch (status()) {
+     case JSPromise::Status::Pending: {
++        if (vm.asyncContext() && internalMicrotaskNeedsAsyncContext(task)) [[unlikely]] {
++            JSPromiseReaction* existing = reactionHead(vm);
++            auto* reaction = JSFullPromiseReaction::createWithAsyncContext(vm, task, cellValue, context, jsUndefined(), vm.asyncContext(), existing);
++            setPackedCell(vm, flags() | isHandledFlag, reaction);
++            break;
++        }
+         if (inlineReactionKind() == InlineReactionKind::None && !payloadCell()) [[likely]] {
+             setInlineMicrotaskReaction(vm, task, cell, context);
+             break;
+@@ -471,7 +483,7 @@ ALWAYS_INLINE void JSPromise::settleInlineInternalMicrotask(VM& vm, JSGlobalObje
+     uint16_t settledFlags = (flagsSnapshot & ~(inlineReactionKindMask | inlineReactionMicrotaskMask)) | static_cast<uint16_t>(newStatus);
+     setSlot(vm, argument);
+     setPackedCell(vm, settledFlags, nullptr);
+-    globalObject->queueMicrotask(vm, task, static_cast<uint8_t>(newStatus), cellValue, argument, context);
++    globalObject->queueMicrotaskWithoutAsyncContext(vm, task, static_cast<uint8_t>(newStatus), cellValue, argument, context);
+ }
+ 
+ ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* globalObject, Status newStatus, JSValue argument, uint16_t flagsSnapshot)
+@@ -487,9 +499,9 @@ ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* global
+     setSlot(vm, argument);
+     setPackedCell(vm, settledFlags, nullptr);
+     if (settledIsFulfilled == handlerIsFulfill)
+-        globalObject->queueMicrotask(vm, InternalMicrotask::PromiseReactionJob, static_cast<uint8_t>(newStatus), resultPromise, handler, argument);
++        globalObject->queueMicrotaskWithoutAsyncContext(vm, InternalMicrotask::PromiseReactionJob, static_cast<uint8_t>(newStatus), resultPromise, handler, argument);
+     else
+-        globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(newStatus), resultPromise, argument, jsUndefined());
++        globalObject->queueMicrotaskWithoutAsyncContext(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(newStatus), resultPromise, argument, jsUndefined());
+ }
+ 
+ void JSPromise::rejectPromise(VM& vm, JSValue argument)
+@@ -664,6 +676,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionResolveWithInternalMicrotask, (
+ 
+     auto* contextCell = uncheckedDowncast<JSSlimPromiseReaction>(callee->getField(JSFunctionWithFields::Field::ResolvingWithInternalMicrotaskContext));
+     JSValue argument = callFrame->argument(0);
++    AsyncContextScope asyncContextScope(vm, contextCell->promise().isUndefined() ? JSValue() : contextCell->promise());
+     JSPromise::resolveWithInternalMicrotask(globalObject, vm, argument, contextCell->internalMicrotask(), contextCell->handlerOrContext());
+     return JSValue::encode(jsUndefined());
+ }
+@@ -682,6 +695,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseResolvingFunctionRejectWithInternalMicrotask, (J
+ 
+     auto* contextCell = uncheckedDowncast<JSSlimPromiseReaction>(callee->getField(JSFunctionWithFields::Field::ResolvingWithInternalMicrotaskContext));
+     JSValue argument = callFrame->argument(0);
++    AsyncContextScope asyncContextScope(vm, contextCell->promise().isUndefined() ? JSValue() : contextCell->promise());
+     JSPromise::rejectWithInternalMicrotask(vm, globalObject, argument, contextCell->internalMicrotask(), contextCell->handlerOrContext());
+     return JSValue::encode(jsUndefined());
+ }
+@@ -744,7 +758,7 @@ std::tuple<JSFunction*, JSFunction*> JSPromise::createResolvingFunctionsWithInte
+     auto* resolve = JSFunctionWithFields::create(vm, globalObject, vm.promiseResolvingFunctionResolveWithInternalMicrotaskExecutable());
+     auto* reject = JSFunctionWithFields::create(vm, globalObject, vm.promiseResolvingFunctionRejectWithInternalMicrotaskExecutable());
+ 
+-    auto* contextCell = JSSlimPromiseReaction::create(vm, jsUndefined(), task, context, /* next */ nullptr);
++    auto* contextCell = JSSlimPromiseReaction::create(vm, vm.asyncContext() ? vm.asyncContext() : jsUndefined(), task, context, /* next */ nullptr);
+ 
+     resolve->setField(vm, JSFunctionWithFields::Field::ResolvingWithInternalMicrotaskContext, contextCell);
+     resolve->setField(vm, JSFunctionWithFields::Field::ResolvingWithInternalMicrotaskOther, reject);
+@@ -783,15 +797,35 @@ void JSPromise::triggerPromiseReactions(VM& vm, JSGlobalObject* globalObject, St
+         }
+         case JSFullPromiseReactionType: {
+             auto* fullReaction = uncheckedDowncast<JSFullPromiseReaction>(reaction);
++            JSValue asyncContext = fullReaction->context();
++            if (!asyncContext.isUndefined()) [[unlikely]] {
++                if (auto internalTask = fullReaction->internalMicrotask(); internalTask != InternalMicrotask::None) {
++                    task = internalTask;
++                    handler = argument;
++                    arg = fullReaction->onFulfilled();
++                } else {
++                    handler = isResolved ? fullReaction->onFulfilled() : fullReaction->onRejected();
++                    if (handler.isUndefined()) {
++                        task = InternalMicrotask::PromiseResolveWithoutHandlerJob;
++                        handler = argument;
++                        arg = jsUndefined();
++                    }
++                }
++                fullReaction->becomeAsyncContextJob(vm, task, promise, handler, arg);
++                task = InternalMicrotask::AsyncContextJob;
++                promise = fullReaction;
++                handler = jsUndefined();
++                arg = jsUndefined();
++                break;
++            }
+             handler = isResolved ? fullReaction->onFulfilled() : fullReaction->onRejected();
+-            ASSERT(fullReaction->context().isUndefinedOrNull());
+             break;
+         }
+         default:
+             RELEASE_ASSERT_NOT_REACHED();
+         }
+ 
+-        globalObject->queueMicrotask(vm, task, static_cast<uint8_t>(status), promise, handler, arg);
++        globalObject->queueMicrotaskWithoutAsyncContext(vm, task, static_cast<uint8_t>(status), promise, handler, arg);
+     };
+ 
+     ASSERT(head);
+diff --git a/Source/JavaScriptCore/runtime/JSPromiseReaction.cpp b/Source/JavaScriptCore/runtime/JSPromiseReaction.cpp
+index 3e9117bd..2b80b19b 100644
+--- a/Source/JavaScriptCore/runtime/JSPromiseReaction.cpp
++++ b/Source/JavaScriptCore/runtime/JSPromiseReaction.cpp
+@@ -56,8 +56,11 @@ JSValue JSPromiseReaction::tryGetContext(JSValue reactionsValue)
+         }
+         return { };
+     }
+-    if (auto* full = dynamicDowncast<JSFullPromiseReaction>(reactionsValue))
+-        return full->context();
++    if (auto* full = dynamicDowncast<JSFullPromiseReaction>(reactionsValue)) {
++        InternalMicrotask task = full->internalMicrotask();
++        if (task != InternalMicrotask::None)
++            return full->onFulfilled();
++    }
+     return { };
+ }
+ 
+@@ -114,6 +117,13 @@ JSFullPromiseReaction* JSFullPromiseReaction::create(VM& vm, JSValue promise, JS
+     return result;
+ }
+ 
++JSFullPromiseReaction* JSFullPromiseReaction::createWithAsyncContext(VM& vm, InternalMicrotask task, JSValue promise, JSValue onFulfilled, JSValue onRejected, JSValue asyncContext, JSPromiseReaction* next)
++{
++    JSFullPromiseReaction* result = new (NotNull, allocateCell<JSFullPromiseReaction>(vm)) JSFullPromiseReaction(vm, vm.fullPromiseReactionStructure.get(), promise, onFulfilled, onRejected, asyncContext, next, task);
++    result->finishCreation(vm);
++    return result;
++}
++
+ template<typename Visitor>
+ void JSFullPromiseReaction::visitChildrenImpl(JSCell* cell, Visitor& visitor)
+ {
+diff --git a/Source/JavaScriptCore/runtime/JSPromiseReaction.h b/Source/JavaScriptCore/runtime/JSPromiseReaction.h
+index ebd95df4..a3193df2 100644
+--- a/Source/JavaScriptCore/runtime/JSPromiseReaction.h
++++ b/Source/JavaScriptCore/runtime/JSPromiseReaction.h
+@@ -123,6 +123,18 @@ public:
+ 
+     static JSFullPromiseReaction* create(VM&, JSValue promise, JSValue onFulfilled, JSValue onRejected, JSValue context, JSPromiseReaction* next);
+ 
++    // bao: a reaction with an async context, which is `context`. With a task other than None,
++    // `onFulfilled` is that task's own context.
++    static JSFullPromiseReaction* createWithAsyncContext(VM&, InternalMicrotask, JSValue promise, JSValue onFulfilled, JSValue onRejected, JSValue asyncContext, JSPromiseReaction* next);
++    // The same cell as the argument of an AsyncContextJob: a task and its three arguments.
++    void becomeAsyncContextJob(VM& vm, InternalMicrotask task, JSValue argument0, JSValue argument1, JSValue argument2)
++    {
++        m_next = CompactPointerTuple<JSPromiseReaction*, uint8_t>(nullptr, static_cast<uint8_t>(task));
++        setPromise(vm, argument0);
++        setOnFulfilled(vm, argument1);
++        setOnRejected(vm, argument2);
++    }
++
+     JSValue onFulfilled() const { return m_onFulfilled.get(); }
+     JSValue onRejected() const { return m_onRejected.get(); }
+     JSValue context() const { return m_context.get(); }
+@@ -133,8 +145,8 @@ public:
+ 
+ 
+ private:
+-    JSFullPromiseReaction(VM& vm, Structure* structure, JSValue promise, JSValue onFulfilled, JSValue onRejected, JSValue context, JSPromiseReaction* next)
+-        : Base(vm, structure, promise, next, static_cast<uint8_t>(InternalMicrotask::None))
++    JSFullPromiseReaction(VM& vm, Structure* structure, JSValue promise, JSValue onFulfilled, JSValue onRejected, JSValue context, JSPromiseReaction* next, InternalMicrotask task = InternalMicrotask::None)
++        : Base(vm, structure, promise, next, static_cast<uint8_t>(task))
+         , m_onFulfilled(onFulfilled, WriteBarrierEarlyInit)
+         , m_onRejected(onRejected, WriteBarrierEarlyInit)
+         , m_context(context, WriteBarrierEarlyInit)
+diff --git a/Source/JavaScriptCore/runtime/Microtask.h b/Source/JavaScriptCore/runtime/Microtask.h
+index 1a60c63b..2276dd71 100644
+--- a/Source/JavaScriptCore/runtime/Microtask.h
++++ b/Source/JavaScriptCore/runtime/Microtask.h
+@@ -87,6 +87,7 @@ enum class InternalMicrotask : uint8_t {
+     WebAssemblyCompileStreaming,
+     WebAssemblyInstantiateStreaming,
+ #endif
++    AsyncContextJob, // bao: another job, with the async context that it was made in.
+     Opaque, // Dispatch must handle everything.
+ };
+ 
+@@ -101,6 +102,31 @@ constexpr bool promiseReactionPacksGlobalContextAndIndex(InternalMicrotask task)
+     return task >= InternalMicrotask::PromiseAllResolveJob && task <= InternalMicrotask::PromiseAnyResolveJob;
+ }
+ 
++// bao: jobs that can run code of the program, which must find the async context (VM::asyncContext) of
++// the time when it was registered. The others only settle promises or load modules.
++constexpr bool internalMicrotaskNeedsAsyncContext(InternalMicrotask task)
++{
++    switch (task) {
++    case InternalMicrotask::PromiseResolveThenableJob:
++    case InternalMicrotask::PromiseResolveThenableJobWithInternalMicrotask:
++    case InternalMicrotask::PromiseResolveThenableJobWithInternalMicrotaskFast:
++    case InternalMicrotask::PromiseFinallyReactionJob:
++    case InternalMicrotask::PromiseReactionJob:
++    case InternalMicrotask::AsyncFunctionResume:
++    case InternalMicrotask::AsyncFromSyncIteratorContinue:
++    case InternalMicrotask::AsyncFromSyncIteratorDone:
++    case InternalMicrotask::AsyncGeneratorYieldAwaited:
++    case InternalMicrotask::AsyncGeneratorBodyCallNormal:
++    case InternalMicrotask::AsyncGeneratorBodyCallReturn:
++    case InternalMicrotask::AsyncGeneratorAwaitReturn:
++    case InternalMicrotask::AsyncGeneratorDriverResume:
++    case InternalMicrotask::AsyncModuleExecutionResume:
++        return true;
++    default:
++        return false;
++    }
++}
++
+ enum class QueuedTaskResult : uint8_t {
+     Executed,
+     Discard,
+diff --git a/Source/JavaScriptCore/runtime/MicrotaskQueue.cpp b/Source/JavaScriptCore/runtime/MicrotaskQueue.cpp
+index 73d18b54..367611b2 100644
+--- a/Source/JavaScriptCore/runtime/MicrotaskQueue.cpp
++++ b/Source/JavaScriptCore/runtime/MicrotaskQueue.cpp
+@@ -58,6 +58,9 @@ bool QueuedTask::isRunnable() const
+ static bool runMicrotask(JSGlobalObject* globalObject, TopExceptionScope& catchScope, VM& vm, QueuedTask& task, MicrotaskCallCache* microtaskCallCache)
+ {
+     runInternalMicrotask(globalObject, vm, task.job(), task.payload(), task.arguments(), microtaskCallCache);
++    // bao: what a job sets is not for the next one.
++    if (vm.asyncContext()) [[unlikely]]
++        vm.setAsyncContext(JSValue());
+     if (auto* exception = catchScope.exception()) [[unlikely]] {
+         if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
+             return false;
+diff --git a/Source/JavaScriptCore/runtime/MicrotaskQueueInlines.h b/Source/JavaScriptCore/runtime/MicrotaskQueueInlines.h
+index 470fa03e..32408894 100644
+--- a/Source/JavaScriptCore/runtime/MicrotaskQueueInlines.h
++++ b/Source/JavaScriptCore/runtime/MicrotaskQueueInlines.h
+@@ -36,6 +36,23 @@
+ 
+ namespace JSC {
+ 
++// bao
++class AsyncContextScope {
++    WTF_MAKE_NONCOPYABLE(AsyncContextScope);
++public:
++    AsyncContextScope(VM& vm, JSValue asyncContext)
++        : m_vm(vm)
++        , m_before(vm.asyncContext())
++    {
++        vm.setAsyncContext(asyncContext);
++    }
++    ~AsyncContextScope() { m_vm.setAsyncContext(m_before); }
++
++private:
++    VM& m_vm;
++    JSValue m_before; // on the stack, where the collector finds it
++};
++
+ inline JSCell* QueuedTask::dispatcher() const
+ {
+     return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(m_dispatcher.pointer()) & ~isJSMicrotaskDispatcherFlag);
+@@ -89,6 +106,15 @@ inline void JSGlobalObject::queueMicrotask(VM& vm, QueuedTask&& task)
+ }
+ 
+ inline void JSGlobalObject::queueMicrotask(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
++{
++    if (vm.asyncContext()) [[unlikely]] {
++        queueMicrotaskWithAsyncContext(vm, job, payload, argument0, argument1, argument2);
++        return;
++    }
++    queueMicrotaskWithoutAsyncContext(vm, job, payload, argument0, argument1, argument2);
++}
++
++inline void JSGlobalObject::queueMicrotaskWithoutAsyncContext(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
+ {
+     queueMicrotask(vm, QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
+ }
+@@ -97,6 +123,7 @@ template<bool useCallOnEachMicrotask>
+ inline void MicrotaskQueue::performMicrotaskCheckpoint(VM& vm, NOESCAPE const Invocable<void(JSGlobalObject*, JSGlobalObject*)> auto& globalObjectSwitchCallback)
+ {
+     SetForScope inCheckpoint(m_isPerformingMicrotaskCheckpoint, true);
++    AsyncContextScope asyncContextScope(vm, JSValue());
+     auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+     if (vm.executionForbidden()) [[unlikely]]
+         clear();
+diff --git a/Source/JavaScriptCore/runtime/VM.h b/Source/JavaScriptCore/runtime/VM.h
+index 27cb0c2f..0aeb1f1a 100644
+--- a/Source/JavaScriptCore/runtime/VM.h
++++ b/Source/JavaScriptCore/runtime/VM.h
+@@ -384,6 +384,8 @@ private:
+     Exception* m_exception { nullptr };
+     Exception* m_terminationException { nullptr };
+     Exception* m_lastException { nullptr };
++
++    JSValue m_asyncContext; // bao: empty when there is none
+ public:
+     // NOTE: When throwing an exception while rolling back the call frame, this may be equal to
+     // topEntryFrame.
+@@ -817,6 +819,12 @@ public:
+ 
+     ALWAYS_INLINE VMThreadContext* threadContext() { return &m_threadContext; }
+ 
++    // bao: a value that follows the program over promise reactions and `await`: one that is registered
++    // keeps the value of that moment, and has it again when it runs.
++    JSValue asyncContext() const { return m_asyncContext; }
++    void setAsyncContext(JSValue value) { m_asyncContext = value; }
++    JSValue* addressOfAsyncContext() { return &m_asyncContext; }
++
+     void clearLastException() { m_lastException = nullptr; }
+ 
+     CallFrame** addressOfCallFrameForCatch() { return &callFrameForCatch; }

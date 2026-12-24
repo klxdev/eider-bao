@@ -23,6 +23,7 @@ $ bao main.ts
 | `build-server` | Runs jobs, streams their logs, serves what they made | Routes, `Bao.spawn`, `Bao.file`, server-sent events, ranges |
 | `monorepo` | A delivery planner in four packages: an API, and routes planned on several threads | `workspaces`, `node:worker_threads`, `await using`; Hono, Zod |
 | `help-desk` | A ticket API with roles, validation and a database | Decorators with type metadata, CommonJS packages, WebAssembly; NestJS, TypeORM, sql.js |
+| `bookings` | Seats for a theatre, with 30 people after the same ones | `AsyncLocalStorage` for each request's id and transaction, PostgreSQL in WebAssembly; Fastify, Drizzle, PGlite, pino |
 
 `run.sh` runs them and compares the output with `expected.out`. `passing` lists those that work;
 CI fails when one of them breaks, and when another starts to work and is not on the list.
@@ -36,4 +37,4 @@ Where `package.json` has a `test` script, `bao run test` must pass as well.
 A sample's `args` file has its command line, `exit` its exit code if that is not 0, and
 `bao-only` says that Node cannot run it.
 
-`bao main.ts --serve` in `todo-solid`, `library-api`, `live-chat`, `build-server`, `monorepo` or `help-desk` keeps the app running on port 3000, to try in a browser.
+`bao main.ts --serve` in `todo-solid`, `library-api`, `live-chat`, `build-server`, `monorepo`, `help-desk` or `bookings` keeps the app running on port 3000, to try in a browser.
