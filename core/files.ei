@@ -2,6 +2,12 @@
 import core.sys
 import std.bytes
 import std.fs
+import bao_core.serve
+
+/// The operations from 20 on are system calls: host/files.cpp has them.
+extern "c" fn bao_posix(call: i32, path: List[u8], data: List[u8]) -> i64
+extern "c" fn bao_posix_size() -> i64
+extern "c" fn bao_posix_take(inout out: List[u8])
 
 const READ: i32 = 1
 const WRITE: i32 = 2 // data: the new content
@@ -17,8 +23,17 @@ const REALPATH: i32 = 11
 const SYMLINK: i32 = 12 // data: what it points to
 const CHMOD: i32 = 13 // data: the mode, in decimal
 
-pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs {
+pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, ffi {
     let nothing: List[u8] = List.new()
+    if op >= 20 {
+        let n = unsafe { bao_posix(op, path, data) }
+        if n < 0 { return Err("errno {-n}") }
+        let size = unsafe { bao_posix_size() }
+        if size == 0 { return Ok(if op == 22 { nothing } else { bytes.from_i64(n) }) }
+        let mut out = serve.zeros(size as usize)
+        unsafe { bao_posix_take(inout out) }
+        return Ok(out)
+    }
     if op == READ {
         // The system lets a directory be opened, and then says only "input/output error".
         if fs.is_dir(path) { return Err(String.from("Is a directory")) }

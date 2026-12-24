@@ -144,8 +144,8 @@ const announce = (stream) => {
     state.readableScheduled = false;
     if (state.destroyed || state.errored) return;
     if (state.length || state.ended) stream.emit('readable');
+    // Without a reader there is no `end`, not even for an empty stream.
     if (state.flowing) flow(stream);
-    else if (state.ended && !state.length) finishReading(stream);
   });
 };
 const finishReading = (stream) => {
@@ -512,6 +512,7 @@ const advance = (stream) => {
   }
 };
 const writableMembers = {
+  _advance() { advance(this); },
   _write(chunk, encoding, callback) { callback(coded('ERR_METHOD_NOT_IMPLEMENTED', 'The _write() method is not implemented')); },
   write(chunk, encoding, callback) {
     const state = this._writableState;

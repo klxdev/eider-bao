@@ -21,7 +21,7 @@ const CODES = {
   'Permission denied': 'EACCES', 'Operation not permitted': 'EPERM', 'Directory not empty': 'ENOTEMPTY',
   'Too many open files': 'EMFILE', 'No space left on device': 'ENOSPC', 'Read-only file system': 'EROFS',
   'Too many levels of symbolic links': 'ELOOP', 'File name too long': 'ENAMETOOLONG', 'Invalid cross-device link': 'EXDEV',
-  'Connection refused': 'ECONNREFUSED', 'Connection reset by peer': 'ECONNRESET', 'Address already in use': 'EADDRINUSE',
+  'Connection refused': 'ECONNREFUSED', 'Connection reset by peer': 'ECONNRESET', 'Broken pipe': 'EPIPE', 'Connection timed out': 'ETIMEDOUT', 'Address already in use': 'EADDRINUSE',
   'Cannot assign requested address': 'EADDRNOTAVAIL', 'Network is unreachable': 'ENETUNREACH', 'No route to host': 'EHOSTUNREACH',
 };
 const codeOf = (message) => {

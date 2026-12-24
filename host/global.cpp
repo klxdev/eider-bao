@@ -149,7 +149,7 @@ static bool isNodeModule(const std::string& name)
 {
     static const std::unordered_set<std::string> names {
         "assert", "assert/strict", "async_hooks", "child_process", "cluster", "console", "constants", "crypto", "dgram",
-        "diagnostics_channel", "dns", "dns/promises", "domain", "events", "http", "http2", "https", "inspector", "module", "net",
+        "diagnostics_channel", "dns", "dns/promises", "domain", "events", "http", "http2", "https", "inspector", "sqlite", "module", "net",
         "os", "path/posix", "perf_hooks", "punycode", "querystring", "readline", "readline/promises", "repl", "stream",
         "stream/consumers", "stream/promises", "stream/web", "string_decoder", "sys", "tls", "trace_events", "tty", "util",
         "util/types", "v8", "vm", "wasi", "worker_threads", "zlib",
@@ -686,7 +686,7 @@ JSC_DEFINE_HOST_FUNCTION(onEvent, (JSGlobalObject* globalObject, CallFrame* call
     return JSValue::encode(jsUndefined());
 }
 
-// __bao_listen(id, host, port): the real port; connections come as events of `id`
+// __bao_listen(id, host, port, tls): the real port; connections come as events of `id`
 JSC_DEFINE_HOST_FUNCTION(listenRaw, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -697,7 +697,9 @@ JSC_DEFINE_HOST_FUNCTION(listenRaw, (JSGlobalObject* globalObject, CallFrame* ca
         throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
         return { };
     }
-    queue({ .kind = Op::Listen, .id = callFrame->argument(0).asAnyInt(), .number = listening });
+    std::string tls = bytesOf(globalObject, callFrame->argument(3));
+    RETURN_IF_EXCEPTION(scope, { });
+    queue({ .kind = Op::Listen, .id = callFrame->argument(0).asAnyInt(), .number = listening, .first = std::move(tls) });
     return JSValue::encode(jsNumber(listening % 65536));
 }
 
@@ -773,7 +775,7 @@ JSC_DEFINE_HOST_FUNCTION(transpile, (JSGlobalObject* globalObject, CallFrame* ca
     return JSValue::encode(jsString(globalObject->vm(), fromUTF8(state().result)));
 }
 
-// __bao_serve(id, host, port, dispatch): the real port. `dispatch(request, server, method,
+// __bao_serve(id, host, port, dispatch, tls): the real port. `dispatch(request, server, method,
 // target, headers, body)` runs for each request; there is one for all servers.
 JSC_DEFINE_HOST_FUNCTION(serve, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -786,8 +788,10 @@ JSC_DEFINE_HOST_FUNCTION(serve, (JSGlobalObject* globalObject, CallFrame* callFr
         throwException(globalObject, scope, createError(globalObject, fromUTF8(state().result)));
         return { };
     }
+    std::string tls = bytesOf(globalObject, callFrame->argument(4));
+    RETURN_IF_EXCEPTION(scope, { });
     state().dispatch.set(vm, asObject(callFrame->argument(3)));
-    queue({ .kind = Op::Serve, .id = callFrame->argument(0).asAnyInt(), .number = listening });
+    queue({ .kind = Op::Serve, .id = callFrame->argument(0).asAnyInt(), .number = listening, .first = std::move(tls) });
     return JSValue::encode(jsNumber(listening % 65536));
 }
 
@@ -1053,7 +1057,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_op"_s, operation, 5);
     add("__bao_queue"_s, queueOnly, 5);
     add("__bao_on_event"_s, onEvent, 1);
-    add("__bao_listen"_s, listenRaw, 3);
+    add("__bao_listen"_s, listenRaw, 4);
     add("__bao_abort"_s, abort, 1);
     add("__bao_file"_s, file, 3);
     add("__bao_url"_s, parseURL, 2);
@@ -1074,7 +1078,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_signal"_s, signalWanted, 2);
     add("__bao_kill"_s, killProcess, 2);
     add("__bao_transpile"_s, transpile, 2);
-    add("__bao_serve"_s, serve, 4);
+    add("__bao_serve"_s, serve, 5);
     add("__bao_respond"_s, respond, 4);
 }
 

@@ -1,0 +1,3 @@
+// node:v8, for those who ask about memory or copy values. The engine is JavaScriptCore.
+const heap = () => { const used = process.memoryUsage().rss; return { total_heap_size: used, used_heap_size: used, heap_size_limit: 4345298944, total_available_size: 4345298944, total_physical_size: used, malloced_memory: 0, peak_malloced_memory: 0, number_of_native_contexts: 1, number_of_detached_contexts: 0 }; };
+module.exports = { getHeapStatistics: heap, getHeapSpaceStatistics: () => [], getHeapCodeStatistics: () => ({}), setFlagsFromString() {}, cachedDataVersionTag: () => 0, startupSnapshot: { isBuildingSnapshot: () => false } };

@@ -1,0 +1,194 @@
+// Work for the node: modules that is not about files: compression, looking up names and child
+// processes. As for files.ei, JavaScript waits for it or has it done in a task.
+import core.sys
+import std.bytes
+import std.chan
+import std.child
+import std.net
+import std.proc
+import std.time
+import http.client
+import compression
+import compression.codec
+import compression.zlib
+import bao_core.sockets
+
+const CODEC: i32 = 100 // path: how (`coder_for`)
+const LOOKUP: i32 = 101 // path: a name; an address on each line
+const SPAWN: i32 = 102 // path: what to start (`child_for`); "pid stdin stdout stderr", -1 for no pipe
+const WAIT: i32 = 103 // path: a process; "code signal"
+const RUN: i32 = 104 // path: what to start, after a time limit in ms, data: its input; the code, a NUL, how much it wrote, a NUL, its output, its errors
+
+pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock {
+    let parts = bytes.split(path, 0)
+    if op == CODEC {
+        let mut c = coder_for(parts)?
+        let mut out: List[u8] = List.new()
+        c.feed(data, inout out)?
+        c.finish(inout out)?
+        return Ok(out)
+    }
+    if op == LOOKUP {
+        let mut out: List[u8] = List.new()
+        for a in client.resolve(parts[0], 80, time.after(time.seconds(30)))? {
+            let text = net.text(a)
+            bytes.append(inout out, text)
+            out.push(10)
+        }
+        return Ok(out)
+    }
+    if op == SPAWN {
+        let (argv, how) = child_for(parts, 0)
+        let c = child.start_with(argv, how)?
+        return Ok("{c.pid} {c.stdin} {c.stdout} {c.stderr}".bytes())
+    }
+    if op == WAIT {
+        let e = child.wait(int(parts[0]))?
+        return Ok("{e.code} {e.signal}".bytes())
+    }
+    if op == RUN {
+        let (argv, how) = child_for(parts, 1)
+        let mut out_too = false
+        let mut errors_too = false
+        match how.stdout {
+            child.Pipe => { out_too = true }
+            _ => {}
+        }
+        match how.stderr {
+            child.Pipe => { errors_too = true }
+            _ => {}
+        }
+        let mut spec = proc.spec()
+        spec.spawn = how
+        match how.stdin {
+            child.Pipe => {
+                spec.spawn = how.with_stdin(child.Inherit)
+                spec = spec.with_stdin(data)
+            }
+            _ => {}
+        }
+        // The library makes the pipes for what it captures itself.
+        spec.spawn = spec.spawn.with_stdout(plain(how.stdout)).with_stderr(plain(how.stderr))
+        let o = proc.run_spec(argv, proc.Options(out_too, errors_too, int(parts[0]) as i64), spec)?
+        let mut out = bytes.from_i64(if o.timed_out { -1 } else { o.code as i64 })
+        out.push(0)
+        bytes.append(inout out, bytes.from_i64(o.out.len() as i64))
+        out.push(0)
+        bytes.append(inout out, o.out)
+        bytes.append(inout out, o.err)
+        return Ok(out)
+    }
+    Err(String.from("no such operation"))
+}
+
+fn plain(s: child.Stdio) -> child.Stdio {
+    match s {
+        child.Pipe => child.Inherit
+        _ => s
+    }
+}
+
+fn int(b: List[u8]) -> i32 {
+    if b.len() > 0 && b[0] == 45 { return -int(bytes.slice(b, 1, b.len())) }
+    bytes.parse_u64(b).unwrap_or(0) as i32
+}
+
+// From `at`: stdin, stdout, stderr ("pipe", "inherit", "ignore" or a descriptor), "1" to detach,
+// the directory or nothing, how many variables, the variables as NAME=value, the arguments.
+fn child_for(parts: List[List[u8]], at: usize) -> (List[List[u8]], child.Spawn) {
+    let mut o = child.options().clear_env()
+    o.stdin = stdio(parts[at])
+    o.stdout = stdio(parts[at + 1])
+    o.stderr = stdio(parts[at + 2])
+    o.new_session = parts[at + 3].len() > 0
+    if parts[at + 4].len() > 0 { o = o.with_cwd(parts[at + 4]) }
+    let n = int(parts[at + 5]) as usize
+    let mut i = at + 6
+    while i < at + 6 + n {
+        let v = parts[i]
+        let mut eq: usize = 0
+        while eq < v.len() && v[eq] != 61 { eq += 1 }
+        if eq < v.len() { o.env.push(child.Var(bytes.slice(v, 0, eq), bytes.slice(v, eq + 1, v.len()))) }
+        i += 1
+    }
+    let mut argv: List[List[u8]] = List.new()
+    while i + 1 < parts.len() { // the last one is empty: every part ends with a NUL
+        argv.push(parts[i])
+        i += 1
+    }
+    (argv, o)
+}
+
+fn stdio(b: List[u8]) -> child.Stdio {
+    if bytes.eq(b, "pipe".bytes()) { return child.Pipe }
+    if bytes.eq(b, "inherit".bytes()) { return child.Inherit }
+    if bytes.eq(b, "ignore".bytes()) { return child.Null }
+    child.Fd(int(b))
+}
+
+type Coder = { encode: List[codec.Encoder], decode: List[codec.Decoder], partial: bool, fed: bool }
+
+// The format, "1" to decode, the level, and "1" if input that ends early is not an error.
+fn coder_for(parts: List[List[u8]]) -> Result[Coder, String] {
+    let f = parts[0]
+    let format = if bytes.eq(f, "gzip".bytes()) { codec.Gzip } else if bytes.eq(f, "zlib".bytes()) { codec.Zlib }
+        else if bytes.eq(f, "raw".bytes()) { codec.Raw } else if bytes.eq(f, "zstd".bytes()) { codec.Zstd } else { codec.Auto }
+    let mut c = Coder(List.new(), List.new(), parts[3].len() > 0, false)
+    if parts[1].len() > 0 { c.decode.push(codec.decoder(format, compression.unlimited())) } else { c.encode.push(codec.encoder(format, int(parts[2]))) }
+    Ok(c)
+}
+
+fn why[T](r: Result[T, compression.Error]) -> Result[(), String] {
+    match r {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+    }
+}
+
+impl Coder {
+    fn feed(inout self, data: List[u8], inout out: List[u8]) -> Result[(), String] {
+        if data.len() > 0 { self.fed = true }
+        if self.decode.len() > 0 { why(self.decode[0].feed(data, inout out)) } else { why(self.encode[0].write(data, inout out)) }
+    }
+
+    fn flush(inout self, inout out: List[u8]) -> Result[(), String] {
+        if self.encode.len() > 0 { why(self.encode[0].flush(inout out)) } else { Ok(()) }
+    }
+
+    fn finish(inout self, inout out: List[u8]) -> Result[(), String] {
+        if self.encode.len() > 0 { return why(self.encode[0].finish(inout out)) }
+        if !self.fed { return Ok(()) }
+        let r = why(self.decode[0].finish())
+        if self.partial { Ok(()) } else { r }
+    }
+}
+
+/// A stream that is compressed or decompressed: pieces go in, and what they make is told before
+/// they are settled. A `TEXT` piece asks for a flush.
+pub fn code(id: i64, how: List[u8], l: sockets.Line, tell: sockets.Tell, settle: sockets.Settle) uses io, clock {
+    let mut c = match coder_for(bytes.split(how, 0)) {
+        Ok(c) => c
+        Err(e) => {
+            tell(id, sockets.FAILED, e.bytes())
+            return
+        }
+    }
+    while true {
+        match l.pieces.recv(time.never()) {
+            chan.Value(p) => {
+                if p.kind == sockets.KILL { break }
+                let mut out: List[u8] = List.new()
+                let r = if p.kind == sockets.END { c.finish(inout out) } else if p.kind == sockets.TEXT { c.flush(inout out) } else { c.feed(p.data, inout out) }
+                if out.len() > 0 { tell(id, sockets.GOT_BINARY, out) }
+                match r {
+                    Ok(_) => { settle(p.op, Ok(List.new())) }
+                    Err(e) => { settle(p.op, Err(e)) }
+                }
+                if p.kind == sockets.END { break }
+            }
+            _ => { break }
+        }
+    }
+    sockets.give_up(l, settle)
+    tell(id, sockets.CLOSED, List.new())
+}

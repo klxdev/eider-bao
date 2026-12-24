@@ -76,19 +76,27 @@ const receive = (id, server, method, target, headers, body) => {
     } catch (error) { fail(id, error); }
   };
   let response;
-  try { response = options.fetch(makeRequest(method, target, headers, body, object.url.host, id), object); } catch (error) { return recover(error); }
+  try { response = options.fetch(makeRequest(method, target, headers, body, object, id), object); } catch (error) { return recover(error); }
   if (response instanceof Response) return answer(id, response, headOnly);
   Promise.resolve(response).then((response) => answer(id, response, headOnly), recover);
 };
 
+// Certificates and key for the host, each PEM text or bytes.
+const tlsText = ({ cert, key }) => {
+  if (!cert || !key) throw new TypeError('tls: both `cert` and `key` are needed, as PEM');
+  const text = (value) => [value].flat().map((v) => (typeof v === 'string' ? v : v instanceof Blob ? __bao_decode(blobBytes(v), false) : __bao_decode(viewOf(v), false))).join('\n');
+  return `${text(cert)}\0${text(key)}\0`;
+};
+
 class Server {
-  #id; #port; #hostname; #stopped; #topics = new Map();
-  constructor(id, hostname, port) { this.#id = id; this.#hostname = hostname; this.#port = port; }
+  #id; #port; #hostname; #stopped; #secure; #topics = new Map();
+  constructor(id, hostname, port, secure) { this.#secure = secure; this.#id = id; this.#hostname = hostname; this.#port = port; }
+  get scheme() { return this.#secure ? 'https://' : 'http://'; }
   get port() { return this.#port; }
   get hostname() { return this.#hostname; }
   get url() {
     const host = this.#hostname === '0.0.0.0' || this.#hostname === '::' ? 'localhost' : this.#hostname;
-    return new URL(`http://${host.includes(':') ? `[${host}]` : host}:${this.#port}/`);
+    return new URL(`${this.#secure ? 'https' : 'http'}://${host.includes(':') ? `[${host}]` : host}:${this.#port}/`);
   }
   // Makes a WebSocket of the connection that the request came on; false if it did not ask.
   upgrade(request, { headers, data } = {}) {
@@ -136,19 +144,19 @@ expose({
     version: VERSIONS.bao,
     argv: process.argv, env,
     serve(options) {
-      const { port = env.PORT || 3000, hostname = '127.0.0.1', fetch } = options ?? {};
+      const { port = env.PORT || 3000, hostname = '127.0.0.1', fetch, tls } = options ?? {};
       if (typeof fetch !== 'function') throw new TypeError('Bao.serve: fetch must be a function');
       const number = Number(port);
       if (!Number.isInteger(number) || number < 0 || number > 65535) throw new TypeError('Bao.serve: port must be an integer from 0 to 65535');
       const id = ++lastServer, host = hostname === 'localhost' ? '127.0.0.1' : String(hostname);
       let real;
-      try { real = __bao_serve(id, host, number, receive); } catch (error) {
+      try { real = __bao_serve(id, host, number, receive, tls ? tlsText(tls) : undefined); } catch (error) {
         throw Object.assign(new Error(`cannot listen on port ${number}: ${error.message}`), { code: codeOf(error.message) });
       }
-      const object = new Server(id, String(hostname), real);
+      const object = new Server(id, String(hostname), real, !!tls);
       servers.set(id, { object, options });
       return object;
     },
   },
 });
-internal.http = { servers, lastServer: () => ++lastServer, receive, STREAMED, RAW };
+internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, STREAMED, RAW, stop: (id) => operation(STOP, id, '') };

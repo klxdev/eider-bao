@@ -143,7 +143,7 @@ class BufferClass extends Uint8Array {
     else super(value, encoding, length);
   }
   static from(value, encoding, length) {
-    if (typeof value === 'string') return asBuffer(fromText(value, encoding));
+    if (typeof value === 'string') return asBuffer(fromText(value, encoding ?? undefined));
     if (isArrayBuffer(value)) return asBuffer(new Uint8Array(value, encoding, length));
     if (value?.type === 'Buffer' && Array.isArray(value.data)) value = value.data;
     if (!isObject(value)) throw new TypeError('Buffer.from: expected a string, an array or a buffer');
@@ -205,6 +205,13 @@ function Buffer(value, encoding, length) { return Reflect.construct(BufferClass,
 Buffer.poolSize = 8192;
 Buffer.allocUnsafeSlow = (size) => Buffer.alloc(size);
 // readUInt32BE and its relatives.
+// The names of Node's native methods, which some packages call.
+for (const name of ['latin1', 'utf8', 'ascii', 'hex', 'base64', 'base64url', 'ucs2']) {
+  Object.defineProperties(BufferClass.prototype, {
+    [`${name}Slice`]: { value(start, end) { return this.toString(name, start, end); }, writable: true, configurable: true },
+    [`${name}Write`]: { value(text, at, length) { return this.write(text, at ?? 0, length ?? this.length - (at ?? 0), name); }, writable: true, configurable: true },
+  });
+}
 for (const [name, get, size] of [['Int8', 'Int8', 1], ['UInt8', 'Uint8', 1], ['Int16', 'Int16', 2], ['UInt16', 'Uint16', 2], ['Int32', 'Int32', 4], ['UInt32', 'Uint32', 4],
   ['Float', 'Float32', 4], ['Double', 'Float64', 8], ['BigInt64', 'BigInt64', 8], ['BigUInt64', 'BigUint64', 8]]) {
   for (const end of size === 1 ? [''] : ['LE', 'BE']) {

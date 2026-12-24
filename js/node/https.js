@@ -1,0 +1,31 @@
+// node:https: node:http over TLS.
+const http = require('http');
+const tls = require('tls');
+const { http: host } = globalThis.__bao_internal;
+
+class Agent extends http.Agent {
+  constructor(options) {
+    super(options);
+    this.defaultPort = 443;
+    this.protocol = 'https:';
+  }
+  createConnection(options, callback) { return tls.connect(options, callback); }
+}
+class Server extends http.Server {
+  _tls(options) {
+    if (options.pfx) throw Object.assign(new Error('https: bao reads `cert` and `key` in PEM, not `pfx`'), { code: 'ERR_METHOD_NOT_IMPLEMENTED' });
+    return host.tlsText(options);
+  }
+}
+const globalAgent = new Agent({ keepAlive: true, timeout: 5000 });
+const request = (input, options, callback) => {
+  if (typeof input === 'string' || input instanceof URL) {
+    if (typeof options === 'function') [options, callback] = [undefined, options];
+    return new http.ClientRequest(input, { _agent: globalAgent, ...options }, callback);
+  }
+  return new http.ClientRequest({ _agent: globalAgent, ...input }, options, callback);
+};
+module.exports = {
+  Agent, Server, globalAgent, request, createServer: (options, listener) => new Server(options, listener),
+  get(...args) { const sent = request(...args); sent.end(); return sent; },
+};

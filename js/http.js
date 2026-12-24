@@ -147,13 +147,12 @@ class Headers {
     if (name === 'set-cookie') this.#cookies = [value];
     else this.#map.set(name, value);
   }
-  forEach(callback, self) { for (const [name, value] of this) callback.call(self, value, name, this); }
-  *entries() {
-    const all = [...this.#map, ...this.#cookies.map((value) => ['set-cookie', value])];
-    yield* all.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  }
-  *keys() { for (const [name] of this.entries()) yield name; }
-  *values() { for (const [, value] of this.entries()) yield value; }
+  forEach(callback, self) { for (const [name, value] of this.#sorted()) callback.call(self, value, name, this); }
+  // Subclasses replace these one by one, so none of them calls another.
+  #sorted() { return [...this.#map, ...this.#cookies.map((value) => ['set-cookie', value])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)); }
+  *entries() { yield* this.#sorted(); }
+  *keys() { for (const [name] of this.#sorted()) yield name; }
+  *values() { for (const [, value] of this.#sorted()) yield value; }
   get [Symbol.toStringTag]() { return 'Headers'; }
 }
 Object.defineProperty(Headers.prototype, Symbol.iterator, { value: Headers.prototype.entries, writable: true, configurable: true });
@@ -266,7 +265,7 @@ const PLAIN_TARGET = /^(?:\/(?!\.)[\w.~-]*)+(?:\?[\w.~&=+-]*)?$/;
 let lastHost, lastOrigin;
 const originOf = (host) => {
   if (host !== lastHost) {
-    lastOrigin = __bao_url(`http://${host}/`)?.[1] ?? 'http://localhost';
+    lastOrigin = __bao_url(`${host}/`)?.[1] ?? 'http://localhost';
     lastHost = host;
   }
   return lastOrigin;
@@ -324,11 +323,12 @@ class Request extends Body {
   get url() {
     if (this.#host !== undefined) {
       const target = this.#url, raw = this.#raw;
-      const host = raw.startsWith('host\0') ? raw.slice(5, raw.indexOf('\0', 5)) : this.#host;
+      const server = this.#host, scheme = server.scheme;
+      const host = scheme + (raw.startsWith('host\0') ? raw.slice(5, raw.indexOf('\0', 5)) : server.url.host);
       this.#host = undefined;
       if (PLAIN_TARGET.test(target)) this.#url = originOf(host) + target;
       else {
-        const parts = target.startsWith('/') ? __bao_url(`http://${host}${target}`) : __bao_url(target);
+        const parts = target.startsWith('/') ? __bao_url(host + target) : __bao_url(target);
         this.#url = parts?.[0] ?? `http://localhost${target}`;
       }
     }
@@ -357,9 +357,18 @@ class Request extends Body {
 const parsePeer = (text) => {
   const at = text.lastIndexOf(':');
   if (at < 0) return null;
-  const address = text.slice(0, at).replace(/^\[|\]$/g, '');
-  return { address, port: Number(text.slice(at + 1)), family: address.includes(':') ? 'IPv6' : 'IPv4' };
+  let address = text.slice(0, at).replace(/^\[|\]$/g, '');
+  const family = address.includes(':') ? 'IPv6' : 'IPv4';
+  if (family === 'IPv6') {
+    const mapped = /^0:0:0:0:0:ffff:([\da-f]+):([\da-f]+)$/.exec(address);
+    if (mapped) {
+      const [high, low] = [parseInt(mapped[1], 16), parseInt(mapped[2], 16)];
+      address = `::ffff:${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+    } else if (!address.includes('%')) address = __bao_url(`http://[${address}]/`)?.[2] ? new URL(`http://[${address}]/`).hostname.slice(1, -1) : address;
+  }
+  return { address, port: Number(text.slice(at + 1)), family };
 };
+internal.splitAddress = (text) => parsePeer(text) ?? { address: text, port: undefined, family: undefined };
 const makeRequest = Request.make, requestId = Request.id, peerOf = Request.peer;
 for (const name of ['make', 'id', 'peer']) delete Request[name];
 

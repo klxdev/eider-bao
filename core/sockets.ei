@@ -4,6 +4,7 @@
 import core.sys
 import std.bytes
 import std.chan
+import std.fd
 import std.net
 import std.stream
 import std.sync
@@ -63,7 +64,11 @@ fn write_all(l: Line, settle: Settle, quiet: time.Duration, write: fn(Piece) -> 
             chan.Value(p) => {
                 let op = p.op
                 match broken {
-                    Some(why) => { settle(op, Err(why)) }
+                    Some(why) => {
+                        // A connection that cannot be written to can still be waiting to read.
+                        if p.kind == KILL { let done = write(p) }
+                        settle(op, Err(why))
+                    }
                     None => {
                         match write(p) {
                             Ok(goes_on) => {
@@ -100,7 +105,7 @@ impl Drop for Guard {
 }
 
 /// Takes no more pieces, and fails those that are waiting.
-fn give_up(l: Line, settle: Settle) uses io, clock {
+pub fn give_up(l: Line, settle: Settle) uses io, clock {
     l.pieces.close()
     while true {
         match l.pieces.try_recv() {
@@ -160,11 +165,11 @@ pub fn answer(id: i64, l: Line, tell: Tell, settle: Settle) -> fn(http.Duplex) -
 }
 
 /// `d`, whose reads end soon after `gone` is set.
-fn watched(d: http.Duplex, gone: sync.Lock[bool]) -> http.Duplex uses clock {
+fn watched(d: http.Duplex, gone: sync.Lock[bool], look: i64) -> http.Duplex uses clock {
     http.Duplex(|max: usize, dl: time.Deadline| -> Result[List[u8], stream.Error] {
         while true {
             if gone.get() { return Err(stream.error(stream.BrokenPipe, "closed")) }
-            match d.read_by(max, time.after_ms(LOOK).earlier(dl)) {
+            match d.read_by(max, time.after_ms(look).earlier(dl)) {
                 Ok(b) => { return Ok(b) }
                 Err(e) => { if e.kind != stream.TimedOut || dl.expired() { return Err(e) } }
             }
@@ -182,7 +187,7 @@ pub fn upgrade(id: i64, q: http.Request, headers: List[http.Header], protocol: L
     match r.stream {
         Some(s) => {
             let run = s.run
-            r.stream = Some(http.Stream(guarded(id, l, tell, settle, |d: http.Duplex| -> () { run(watched(d, gone)) }), true))
+            r.stream = Some(http.Stream(guarded(id, l, tell, settle, |d: http.Duplex| -> () { run(watched(d, gone, LOOK)) }), true))
             for h in headers { r.headers.push(h) }
         }
         None => { tell(id, CLOSED, code_and(1006, "the handshake failed".bytes())) }
@@ -234,11 +239,11 @@ pub fn raw_upgrade(id: i64, status: i32, headers: List[http.Header], l: Line, te
     r.headers = headers
     r.stream = Some(http.Stream(guarded(id, l, tell, settle, |plain: http.Duplex| -> () {
         let gone = sync.lock(false)
-        let d = watched(plain, gone)
+        let d = watched(plain, gone, LOOK / 20)
         carry(id, l, tell, settle, || -> Result[List[u8], String] {
             match d.read_by(65536, time.never()) {
                 Ok(b) => Ok(b)
-                Err(e) => Err(e.message)
+                Err(e) => if gone.get() { Ok(List.new()) } else { Err(e.message) }
             }
         }, |b: List[u8]| -> Result[(), String] {
             match d.write(b) {
@@ -322,6 +327,62 @@ pub fn socket(id: i64, t: transport.Transport, l: Line, tell: Tell, settle: Sett
         quietly(net.shutdown(t.fd, net.SHUT_WRITE))
     }, || { quietly(net.shutdown(t.fd, net.SHUT_BOTH)) })
     t.close_now()
+}
+
+/// One end of a pipe, to a child process for example.
+pub fn pipe(id: i64, f: i32, writes: bool, l: Line, tell: Tell, settle: Settle) uses io, clock, threads {
+    quietly(fd.set_nonblocking(f, true))
+    let gone = sync.lock(false)
+    let open = sync.lock(true)
+    let close = || -> () {
+        if open.modify(|inout o: bool| -> bool {
+            let was = o
+            o = false
+            was
+        }) { quietly(fd.close(f)) }
+    }
+    carry(id, l, tell, settle, || -> Result[List[u8], String] {
+        if writes { return Ok(List.new()) }
+        while !gone.get() {
+            // The descriptor cannot be closed under a read, so a read looks up now and then.
+            match fd.read_by(f, 65536, time.after_ms(100))? {
+                Some(b) => { return Ok(b) }
+                None => {}
+            }
+        }
+        Ok(List.new())
+    }, |b: List[u8]| -> Result[(), String] {
+        let mut at: usize = 0
+        while at < b.len() {
+            if gone.get() { return Err(String.from("Broken pipe")) }
+            if !fd.wait_ready(f, fd.READY_WRITE, time.after_ms(1000))? { continue }
+            let end = if at + 65536 < b.len() { at + 65536 } else { b.len() }
+            match fd.write(f, bytes.slice(b, at, end)) {
+                Ok(n) => { at += n as usize }
+                Err(e) => { return Err(e) }
+            }
+        }
+        Ok(())
+    }, || { if writes { close() } }, || { gone.reset(true) })
+    close()
+}
+
+/// A socket that a listener accepted; with `tls`, after the handshake.
+pub fn accepted(id: i64, s: i32, tls: Option[transport.Acceptor], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+    match tls {
+        None => { socket(id, transport.plain(s), l, tell, settle) }
+        Some(a) => {
+            let accept = a.accept
+            match accept(s) {
+                Ok(t) => { socket(id, t, l, tell, settle) }
+                Err(e) => {
+                    give_up(l, settle)
+                    quietly(fd.close(s))
+                    tell(id, FAILED, e.bytes())
+                }
+            }
+        }
+    }
 }
 
 fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {

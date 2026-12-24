@@ -19,6 +19,7 @@ import http.transport
 import bao_core.crypto as primitives
 import bao_core.fetch
 import bao_core.files
+import bao_core.jobs
 import bao_core.serve
 import bao_core.sockets
 
@@ -58,7 +59,7 @@ extern "c" fn bao_exit()
 const TIMER_START: i32 = 1 // id, number: when, on the monotonic clock
 const TIMER_STOP: i32 = 2 // id
 const TIMER_REF: i32 = 3 // id, number: 1 if the timer keeps the program alive
-const SERVE: i32 = 4 // id, number: what serve.listen answered
+const SERVE: i32 = 4 // id, number: what serve.listen answered, text: certificates, NUL, key (PEM), for https
 const RESPOND: i32 = 5 // id, number: status, texts: headers and body
 const FILE: i32 = 6 // id, number: which operation (files.ei), texts: path and data
 const IMMEDIATE: i32 = 7 // id
@@ -68,15 +69,17 @@ const STOP: i32 = 10 // id, number: server, text: "now" to leave its requests un
 
 const CRYPTO: i32 = 11 // id, texts: head and arguments (crypto.ei)
 const READ: i32 = 12 // id, number: a file descriptor; answers no bytes at its end
-const HOLD: i32 = 13 // id of a READ, number: 1 if it keeps the program alive
+const HOLD: i32 = 13 // id of a READ, a connection or a LISTEN, number: 1 if it keeps the program alive
 const PULL: i32 = 15 // id, number: a FETCH whose body this asks more of; answers no bytes at its end
 const SIGNAL: i32 = 14 // id: which signal, number: 1 to be told of it, 0 to let it do what it does
 
 const WRITE: i32 = 16 // id, number: connection, texts: the kind of piece (a digit), the piece
 const CONNECT: i32 = 17 // id, number: port, or -1 for a WebSocket, text: where to (sockets.ei)
-const LISTEN: i32 = 18 // id, number: what serve.listen answered
+const LISTEN: i32 = 18 // id, number: what serve.listen answered, text: as for SERVE
 const UNLISTEN: i32 = 19 // id of a LISTEN
 const MORE: i32 = 20 // id of a socket that is ready for its next piece
+const CODER: i32 = 21 // id, text: what a stream of pieces is to become (jobs.ei)
+const ADOPT: i32 = 22 // id, number: a pipe's descriptor times 2, plus 1 if it is for writing
 
 const NEVER: i64 = 9223372036854775807
 
@@ -106,6 +109,8 @@ type Loop = {
     watcher: List[Task[()]],
     lines: Map[i64, Line], // connections, until they are closed
     listeners: Map[i64, serve.Server],
+    acceptors: Map[i64, transport.Acceptor], // of the listeners that speak TLS
+    loose: Map[i64, bool], // lines and listeners that do not keep the program alive
 }
 
 fn failed() -> bool uses ffi { unsafe { bao_failed() } }
@@ -118,6 +123,10 @@ pub fn text(which: i32) -> List[u8] uses ffi {
     let mut out = serve.zeros(n as usize)
     unsafe { bao_op_text(which, inout out) }
     out
+}
+
+pub fn work(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock, ffi {
+    if op >= 100 { jobs.run(op, path, data) } else { files.run(op, path, data) }
 }
 
 impl Loop {
@@ -145,6 +154,7 @@ impl Loop {
             }
             None => {}
         }
+        if op == 0 { return } // nobody waits for it
         let settle = self.settler()
         self.work.insert(op, spawn(|| -> () { settle(op, Err(String.from("the connection is closed"))) }))
     }
@@ -185,7 +195,7 @@ impl Loop {
                 }
             } else if kind == SERVE {
                 let events = self.events
-                match serve.start(id, number, |c: serve.Call| {
+                match serve.start(id, number, text(0), |c: serve.Call| {
                     let sent = events.send(Request(c), time.never())
                 }, self.tell(), self.settler()) {
                     Ok(server) => { self.servers.insert(id, server) }
@@ -221,10 +231,23 @@ impl Loop {
                 self.lines.insert(id, Line(l, List[spawn(|| -> () {
                     if number < 0 { sockets.dial(id, to, l, tell, settle) } else { sockets.connect(id, number as i32, to, l, tell, settle) }
                 })]))
+            } else if kind == CODER || kind == ADOPT {
+                let (l, how) = (sockets.line(), text(0))
+                let (tell, settle) = (self.tell(), self.settler())
+                self.lines.insert(id, Line(l, List[spawn(|| -> () {
+                    if kind == CODER { jobs.code(id, how, l, tell, settle) } else { sockets.pipe(id, (number / 2) as i32, number % 2 == 1, l, tell, settle) }
+                })]))
             } else if kind == LISTEN {
                 let stop = task.root()
                 let events = self.events
                 let socket = (number / 65536) as i32
+                let tls = text(0)
+                if tls.len() > 0 {
+                    match serve.acceptor(tls) {
+                        Ok(a) => { self.acceptors.insert(id, a) }
+                        Err(e) => { unsafe { bao_fail("cannot start the server: {e}".bytes()) } }
+                    }
+                }
                 self.listeners.insert(id, serve.Server(spawn(|| -> () {
                     sockets.accept(socket, stop, |s: i32, peer: List[u8]| -> () { let sent = events.send(Accepted(id, s, peer), time.never()) })
                     let closed = fd.close(socket)
@@ -233,6 +256,8 @@ impl Loop {
                 match self.listeners.get(id) {
                     Some(server) => {
                         self.listeners.remove(id)
+                        self.loose.remove(id)
+                        self.acceptors.remove(id)
                         server.stop.cancel()
                     }
                     None => {}
@@ -243,7 +268,7 @@ impl Loop {
                 let events = self.events
                 let (path, data) = (text(0), text(1))
                 self.work.insert(id, spawn(|| -> () {
-                    let sent = events.send(Done(id, files.run(number as i32, path, data)), time.never())
+                    let sent = events.send(Done(id, work(number as i32, path, data)), time.never())
                 }))
             } else if kind == FETCH {
                 if self.client.len() == 0 { self.client.push(fetch.client()) }
@@ -278,7 +303,9 @@ impl Loop {
                     let sent = events.send(Done(id, fd.read(number as i32, 65536)), time.never())
                 }))
             } else if kind == HOLD {
-                if number == 1 { self.idle.remove(id) } else if self.work.get(id).is_some() { self.idle.insert(id, true) }
+                if self.lines.get(id).is_some() || self.listeners.get(id).is_some() {
+                    if number == 1 { self.loose.remove(id) } else { self.loose.insert(id, true) }
+                } else if number == 1 { self.idle.remove(id) } else if self.work.get(id).is_some() { self.idle.insert(id, true) }
             } else if kind == SIGNAL {
                 let set = if number == 1 { signal.watch(id as i32) } else { signal.reset(id as i32) }
                 if number == 1 { self.pass_signals() }
@@ -371,7 +398,10 @@ impl Loop {
             Fetched(id) => { self.fetches.remove(id) }
             Signal(n) => { unsafe { bao_fire(-n) } }
             Told(id, kind, data) => {
-                if kind == sockets.CLOSED || kind == sockets.FAILED { self.lines.remove(id) }
+                if kind == sockets.CLOSED || kind == sockets.FAILED {
+                    self.lines.remove(id)
+                    self.loose.remove(id)
+                }
                 unsafe { bao_event(id, kind, data) }
             }
             Accepted(id, s, peer) => {
@@ -379,7 +409,8 @@ impl Loop {
                 let line = -self.requests
                 let l = sockets.line()
                 let (tell, settle) = (self.tell(), self.settler())
-                self.lines.insert(line, Line(l, List[spawn(|| -> () { sockets.socket(line, transport.plain(s), l, tell, settle) })]))
+                let secure = self.acceptors.get(id)
+                self.lines.insert(line, Line(l, List[spawn(|| -> () { sockets.accepted(line, s, secure, l, tell, settle) })]))
                 let mut who = bytes.from_i64(line)
                 who.push(0)
                 bytes.append(inout who, peer)
@@ -390,7 +421,7 @@ impl Loop {
     }
 
     fn alive(self) -> bool uses ffi {
-        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > self.idle.len() || self.asked.len() > 0 || self.servers.len() > 0 || self.lines.len() > 0 || self.listeners.len() > 0 || engine_pending()
+        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > self.idle.len() || self.asked.len() > 0 || self.servers.len() > 0 || self.lines.len() + self.listeners.len() > self.loose.len() || engine_pending()
     }
 
     // Signals do not keep the program alive.
@@ -442,7 +473,7 @@ impl Loop {
 /// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
 /// may still be waiting, and returning would wait for them.
 pub fn run() uses io, fs, net, clock, threads, ffi {
-    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new())
+    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), List.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new())
     while !failed() {
         l.collect()
         let now = time.mono_ns()

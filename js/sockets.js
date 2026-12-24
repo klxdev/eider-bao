@@ -198,4 +198,4 @@ const publishTo = (topics, topic, data, except) => {
   return sent ? bytes.length : 0;
 };
 expose({ CloseEvent, WebSocket });
-Object.assign(internal, { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, readClose });
+Object.assign(internal, { connections, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, readClose, nextId: () => ++lastOperation });
