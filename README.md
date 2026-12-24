@@ -55,7 +55,8 @@ run on the server and in the browser.
   and the curves X448 and Ed448.
 - **`Bao.serve({ port, hostname, unix, tls, routes, fetch, error, websocket })`**, on 127.0.0.1 unless
   told otherwise. Routes have `:name` parts, `*`, and a handler for each method, or are a fixed
-  response or file. With `tls` it speaks HTTP/2 too. `maxRequestBodySize` (128 MB) and
+  response or file. With `tls` it speaks HTTP/2 too. `requestCert` with `ca` admits only clients with a
+  certificate from those authorities. `maxRequestBodySize` (128 MB) and
   `idleTimeout` (10 s) are the limits. On SIGTERM a program that does not listen for it stops
   accepting, answers what it has begun, and ends. Streams are sent as they come. WebSockets have topics (`subscribe`, `publish`), as in
   Bun.
