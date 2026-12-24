@@ -141,3 +141,7 @@ __bao_on_module((key, names, entry) => {
 });
 Object.defineProperty(globalThis, '__bao_import', { value: (key) => loadCommonJS(key) });
 Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module });
+
+// Code that is not in a file is a module, and has `require` too, as in Node.
+const evaluated = __bao_system('eval');
+if (evaluated) Object.defineProperty(globalThis, 'require', { value: requireFrom(evaluated), writable: true, configurable: true });

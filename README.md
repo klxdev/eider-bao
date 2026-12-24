@@ -59,9 +59,13 @@ run on the server and in the browser.
 - **Files and processes.** `Bao.file(path)` is a `Blob` that is read when it is needed; as a
   response it is sent without passing through JavaScript, with ranges. `Bao.write`, `Bao.spawn`,
   `Bao.spawnSync`, `Bao.which` and `Bao.sleep` are as in Bun.
+- **Threads.** `Worker` and `node:worker_threads` run TypeScript in a thread with an engine of its
+  own. Buffers and ports can be transferred, `SharedArrayBuffer` and `Atomics` work, and
+  `terminate` also stops one that is busy. What a worker prints goes straight to the process's
+  output: `stdout: true` and `resourceLimits` have no effect.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
   `readline`, `dns` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
-  and undici give the same results as on Node. Missing: Brotli, `http2`, `worker_threads`, `dgram`,
+  and undici give the same results as on Node. Missing: Brotli, `http2`, `dgram`,
   `child_process.fork`, a TLS server on an open socket, and dictionaries in `zlib`. The store of an
   `AsyncLocalStorage` is lost after an `await`.
 - **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and

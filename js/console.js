@@ -1,10 +1,11 @@
 // console, with values written the way Node writes them.
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
-const quote = (text) => {
+const quoteText = (text) => {
   const mark = !text.includes("'") ? "'" : !text.includes('"') ? '"' : !text.includes('`') && !text.includes('${') ? '`' : "'";
   const escapes = { '\n': '\\n', '\t': '\\t', '\r': '\\r', '\b': '\\b', '\f': '\\f', '\v': '\\v', '\\': '\\\\', [mark]: `\\${mark}` };
   return mark + text.replace(/[\0-\x1f\x7f\\'"`]/g, (c) => escapes[c] ?? (c < ' ' || c === '\x7f' ? `\\x${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}` : c)) + mark;
 };
+const quote = (text) => { const quoted = quoteText(text); return quoted.isWellFormed() ? quoted : quoted.replace(/\p{Surrogate}/gu, (c) => `\\u${c.charCodeAt().toString(16)}`); };
 const className = (value) => {
   for (let proto = value; proto !== null; proto = Object.getPrototypeOf(proto)) {
     const constructor = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value;

@@ -381,7 +381,7 @@ void GlobalObject::trackRejection(JSGlobalObject* globalObject, JSPromise* promi
 // From work the engine ran on its own run loop, such as a FinalizationRegistry callback.
 void GlobalObject::uncaughtException(JSGlobalObject* globalObject, Exception* exception)
 {
-    if (programHandles(globalObject, exception->value()))
+    if (state().stopping || programHandles(globalObject, exception->value()))
         return;
     state().failed = true;
     printError(globalObject, exception->value());
@@ -398,11 +398,20 @@ bool programHandles(JSGlobalObject* globalObject, JSValue value, JSPromise* prom
     arguments.append(value);
     arguments.append(promise ? JSValue(promise) : jsUndefined());
     JSValue answer = call(globalObject, run, arguments, "not a function"_s);
+    if (vm.hasPendingTerminationException()) { // a worker, which has told of the error and stops
+        scope.clearException();
+        state().stopping = true;
+        return true;
+    }
     if (auto* thrown = scope.exception()) { // by the listener itself
         JSValue error = thrown->value();
         scope.clearException();
         state().onError.clear();
         printError(globalObject, error);
+        if (state().worker) {
+            state().failed = true;
+            return true;
+        }
         finish(7);
     }
     return answer.isTrue();
@@ -718,6 +727,8 @@ JSC_DEFINE_HOST_FUNCTION(uncaught, (JSGlobalObject* globalObject, CallFrame* cal
 {
     if (programHandles(globalObject, callFrame->argument(0)))
         return JSValue::encode(jsUndefined());
+    if (state().worker)
+        return JSValue::encode(jsUndefined());
     printError(globalObject, callFrame->argument(0));
     finish(1);
 }
@@ -824,7 +835,8 @@ JSC_DEFINE_HOST_FUNCTION(hold, (JSGlobalObject*, CallFrame* callFrame))
 }
 JSC_DEFINE_HOST_FUNCTION(signalWanted, (JSGlobalObject*, CallFrame* callFrame))
 {
-    queue({ .kind = Op::Signal, .id = callFrame->argument(0).asAnyInt(), .number = callFrame->argument(1).isTrue() });
+    if (!state().worker) // they are the main thread's
+        queue({ .kind = Op::Signal, .id = callFrame->argument(0).asAnyInt(), .number = callFrame->argument(1).isTrue() });
     return JSValue::encode(jsUndefined());
 }
 
@@ -1021,7 +1033,7 @@ struct Converter {
     UConverter* icu;
     bool fatal, big5, japanese;
 };
-static std::vector<Converter> converters(1);
+static thread_local std::vector<Converter> converters(1);
 JSC_DEFINE_HOST_FUNCTION(openConverter, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -1164,6 +1176,8 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
     char path[4096];
     if (name == "cwd"_s)
         return JSValue::encode(jsString(vm, fromUTF8(getcwd(path, sizeof path) ? path : "/")));
+    if (name == "eval"_s) // what the program is called that has no file
+        return JSValue::encode(state().evalPath.empty() ? jsUndefined() : JSValue(jsString(vm, fromUTF8(state().evalPath))));
     if (name == "pid"_s)
         return JSValue::encode(jsNumber(getpid()));
     if (name.startsWith("tty"_s))
@@ -1184,10 +1198,19 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
     return JSValue::encode(jsUndefined());
 }
 
-// __bao_exit(code)
-JSC_DEFINE_HOST_FUNCTION(exitNow, (JSGlobalObject*, CallFrame* callFrame))
+// __bao_exit(code): ends the process, or the worker
+JSC_DEFINE_HOST_FUNCTION(exitNow, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    finish(callFrame->argument(0).asInt32());
+    int code = callFrame->argument(0).asInt32();
+    if (!state().worker)
+        finish(code);
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    state().exitCode = code;
+    state().exited = true;
+    vm.setHasTerminationRequest();
+    vm.throwTerminationException();
+    RELEASE_AND_RETURN(scope, { });
 }
 
 // __bao_exit_code(code): what to end with when nothing is left to do
@@ -1256,6 +1279,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_transpile"_s, transpile, 2);
     add("__bao_serve"_s, serve, 5);
     add("__bao_respond"_s, respond, 4);
+    addWorkerFunctions(vm, this);
 }
 
 GlobalObject* createGlobalObject(VM& vm)

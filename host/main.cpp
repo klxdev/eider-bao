@@ -6,6 +6,7 @@
 #include <JavaScriptCore/Completion.h>
 #include <JavaScriptCore/InitializeThreading.h>
 #include <JavaScriptCore/JSCInlines.h>
+#include <JavaScriptCore/Options.h>
 #include <JavaScriptCore/SourceCode.h>
 #include <wtf/FileHandle.h>
 #include <wtf/MainThread.h>
@@ -20,14 +21,6 @@
 
 using namespace JSC;
 
-namespace bao {
-State& state()
-{
-    static State s;
-    return s;
-}
-}
-
 // The prelude's bytecode, which scripts/build.sh makes with a first bao, so that starting does not
 // parse the prelude. The engine compares it with the source and its own build, and parses if they differ.
 extern "C" const uint8_t bao_bytecode[], bao_bytecode_end[];
@@ -40,22 +33,38 @@ public:
         size_t size = static_cast<size_t>(bao_bytecode_end - bao_bytecode);
         if (!size)
             return nullptr;
-        // Not a copy: it is never freed, because this keeps it.
-        static CachedBytecode* bytecode = &CachedBytecode::create(adoptMallocSpan<uint8_t, VMMalloc>(std::span(const_cast<uint8_t*>(bao_bytecode), size)), { }).leakRef();
+        // Not a copy, so it must never be freed. Each engine has its own, as it fills in a table.
+        if (!bytecode)
+            bytecode = &CachedBytecode::create(adoptMallocSpan<uint8_t, VMMalloc>(std::span(const_cast<uint8_t*>(bao_bytecode), size)), { }).leakRef();
         return bytecode;
     }
 
+    // When this thread's engine is gone.
+    static void forget()
+    {
+        if (bytecode)
+            std::exchange(bytecode, nullptr)->leafExecutables().clear(); // all but a few bytes of it
+    }
+
 private:
+    static thread_local CachedBytecode* bytecode;
     PreludeSource()
         : StringSourceProvider(String::fromUTF8(kPrelude), SourceOrigin { }, SourceTaintedOrigin::Untainted, "bao:prelude"_s, TextPosition(), SourceProviderSourceType::Program)
     {
     }
 };
 
-static int writeBytecode(const std::string& file)
+thread_local CachedBytecode* PreludeSource::bytecode = nullptr;
+
+static void initializeEngine()
 {
     WTF::initializeMainThread();
-    JSC::initialize();
+    JSC::initialize([] { Options::useSharedArrayBuffer() = true; });
+}
+
+static int writeBytecode(const std::string& file)
+{
+    initializeEngine();
     VM& vm = VM::create(HeapType::Large).leakRef();
     JSLockHolder lock(vm);
     BytecodeCacheError error;
@@ -66,12 +75,14 @@ static int writeBytecode(const std::string& file)
     return !ok;
 }
 
-static bool createEngine()
+bool bao::createEngine()
 {
     bao::State& s = bao::state();
     VM& vm = VM::create(HeapType::Large).leakRef();
     s.vm = &vm;
     JSLockHolder lock(vm);
+    if (s.worker)
+        vm.ensureTerminationException(); // which has to be there before it is needed
     if (s.coverage) {
         vm.enableControlFlowProfiler();
         vm.enableTypeProfiler();
@@ -84,6 +95,25 @@ static bool createEngine()
     if (exception)
         bao::printError(global, exception->value());
     return !exception;
+}
+
+void bao::dropEngine()
+{
+    State& s = state();
+    {
+        VM& vm = *s.vm;
+        JSLockHolder lock(vm); // and it goes when this lock does
+        for (auto* function : { &s.fire, &s.dispatch, &s.event, &s.describe, &s.atExit, &s.onError, &s.onMessage })
+            function->clear();
+        s.entry.clear();
+        s.promises.clear();
+        s.rejected.clear();
+        s.covered.clear();
+        gcUnprotect(reinterpret_cast<JSGlobalObject*>(s.global));
+        s.vm = nullptr;
+        vm.derefSuppressingSaferCPPChecking();
+    }
+    PreludeSource::forget();
 }
 
 static constexpr auto kUsage = R"(usage: bao [options] <file.ts|file.tsx|file.js> [arguments]
@@ -111,12 +141,12 @@ Options
 
 [[noreturn]] static void runProgram(const std::string& name, std::vector<std::string> arguments)
 {
-    WTF::initializeMainThread();
-    JSC::initialize();
+    initializeEngine();
     bao::state().file = name;
     bao::state().arguments = std::move(arguments);
     bao::watchEngine();
-    if (!createEngine())
+    bao::registerThread();
+    if (!bao::createEngine())
         bao::finish(1);
     bao::start(name.c_str());
     eider_run_loop(); // ends the process

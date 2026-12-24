@@ -54,6 +54,12 @@ extern "c" fn bao_failed() -> bool
 extern "c" fn bao_fail(message: List[u8])
 /// Ends the process, with the exit code the program earned.
 extern "c" fn bao_exit()
+// A worker (host/workers.cpp): starts it on this thread, answers whether its loop has to run
+extern "c" fn bao_worker_begin(id: i64) -> bool
+// after the loop: the exit code; the engine is gone
+extern "c" fn bao_worker_end() -> i64
+// when no task of the loop is left
+extern "c" fn bao_worker_gone()
 
 // The kinds of operation; host/host.h has the same list.
 const TIMER_START: i32 = 1 // id, number: when, on the monotonic clock
@@ -79,11 +85,12 @@ const LISTEN: i32 = 18 // id, number: what serve.listen answered, text: as for S
 const UNLISTEN: i32 = 19 // id of a LISTEN
 const MORE: i32 = 20 // id of a socket that is ready for its next piece
 const CODER: i32 = 21 // id, text: what a stream of pieces is to become (jobs.ei)
+const WORKER: i32 = 23 // id, number: what __bao_worker answered; settles with its exit code
 const ADOPT: i32 = 22 // id, number: a pipe's descriptor times 2, plus 1 if it is for writing
 
 const NEVER: i64 = 9223372036854775807
 
-type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Told(id: i64, kind: i32, data: List[u8]) | Accepted(id: i64, socket: i32, peer: List[u8]) | Engine
+type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Told(id: i64, kind: i32, data: List[u8]) | Accepted(id: i64, socket: i32, peer: List[u8]) | Engine | Ended(id: i64)
 
 type Timer = { at: i64, keeps: bool }
 
@@ -110,6 +117,7 @@ type Loop = {
     lines: Map[i64, Line], // connections, until they are closed
     listeners: Map[i64, serve.Server],
     acceptors: Map[i64, transport.Acceptor], // of the listeners that speak TLS
+    workers: Map[i64, Task[()]], // their threads, until they have ended
     loose: Map[i64, bool], // lines and listeners that do not keep the program alive
 }
 
@@ -325,6 +333,14 @@ impl Loop {
             } else if kind == SIGNAL {
                 let set = if number == 1 { signal.watch(id as i32) } else { signal.reset(id as i32) }
                 if number == 1 { self.pass_signals() }
+            } else if kind == WORKER {
+                let events = self.events
+                self.work.insert(id, spawn(|| -> () {})) // until the thread says that it is done
+                self.workers.insert(id, task.spawn_thread(|| -> () {
+                    live(number, |code: i64| -> () { let sent = events.send(Done(id, Ok(bytes.from_i64(code))), time.never()) })
+                    unsafe { bao_worker_gone() }
+                    let sent = events.send(Ended(id), time.never())
+                }))
             } else if kind == ABORT {
                 match self.fetches.get(id) {
                     Some(f) => { f.cancel() }
@@ -433,6 +449,7 @@ impl Loop {
                 unsafe { bao_event(id, sockets.ACCEPTED, who) }
             }
             Engine => {}
+            Ended(id) => { self.workers.remove(id) } // joins it, which gives its stack back
         }
     }
 
@@ -463,6 +480,15 @@ impl Loop {
         }))
     }
 
+    /// Has the tasks end that can: nobody waits for them any more.
+    fn leave(inout self) uses io, clock, threads {
+        for (id, s) in self.servers { s.stop.cancel() }
+        for (id, s) in self.listeners { s.stop.cancel() }
+        for (id, f) in self.fetches { f.cancel() }
+        for (id, l) in self.lines { let sent = l.line.pieces.try_send(sockets.Piece(0, sockets.KILL, List.new())) }
+        for (id, a) in self.replies { a.close() }
+    }
+
     /// Lets the engine's other threads wake the loop. Started before the first wait, so a
     /// program that never waits does not pay for it.
     fn watch(inout self) uses io, clock, threads, ffi {
@@ -480,16 +506,41 @@ impl Loop {
                     Ok(b) => {}
                     Err(e) => { return }
                 }
-                let sent = events.send(Engine, time.never())
+                match events.send(Engine, time.never()) {
+                    chan.Rejected(e) => { return }
+                    _ => {}
+                }
             }
         }))
     }
 }
 
-/// Runs until nothing is left that could run JavaScript again, then ends the process: tasks
-/// may still be waiting, and returning would wait for them.
+fn new() -> Loop {
+    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
+}
+
+/// The main thread's loop. It ends the process: tasks may still be waiting, and returning would
+/// wait for them.
 pub fn run() uses io, fs, net, clock, threads, ffi {
-    let mut l = Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new())
+    let mut l = new()
+    go(inout l)
+    unsafe { bao_exit() }
+}
+
+/// A worker's life, on its own thread. `done` is told the exit code as soon as its JavaScript has
+/// ended; this returns when its tasks have, too.
+fn live(id: i64, done: fn(i64) -> ()) uses io, fs, net, clock, threads, ffi {
+    let mut l = new()
+    let ready = unsafe { bao_worker_begin(id) }
+    if ready { go(inout l) }
+    l.events.close() // first, as the next line wakes the task that watches the engine, to see this
+    let code = unsafe { bao_worker_end() }
+    done(code)
+    l.leave()
+}
+
+// Runs until nothing is left that could run JavaScript again.
+fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
     while !failed() {
         l.collect()
         let now = time.mono_ns()
@@ -529,5 +580,4 @@ pub fn run() uses io, fs, net, clock, threads, ffi {
             _ => {}
         }
     }
-    unsafe { bao_exit() }
 }

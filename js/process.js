@@ -176,12 +176,13 @@ __bao_on_error((error, promise) => {
   if (promise && process.listenerCount('unhandledRejection')) return process.emit('unhandledRejection', error, promise);
   const origin = promise ? 'unhandledRejection' : 'uncaughtException';
   process.emit('uncaughtExceptionMonitor', error, origin);
-  return process.emit('uncaughtException', error, origin);
+  if (process.emit('uncaughtException', error, origin)) return true;
+  return internal.worker ? internal.workerFailed(error) ?? true : false;
 });
-__bao_at_exit(() => {
+__bao_at_exit((code) => {
   if (exiting) return;
   exiting = true;
-  process.emit('exit', checkCode(exitCode));
+  process.emit('exit', code);
 });
 expose({ Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, performance, process, global: globalThis });
 internal.SIGNALS = SIGNALS;

@@ -139,7 +139,10 @@ class EventTarget {
     return !state.canceled;
   }
   get [Symbol.toStringTag]() { return 'EventTarget'; }
+  static count(target, type) { return target.#listeners.get(type)?.length ?? 0; }
 }
+const countListeners = EventTarget.count;
+delete EventTarget.count;
 
 // `on<type>` properties.
 const eventAttribute = (target, type) => {

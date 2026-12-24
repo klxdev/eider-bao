@@ -1,16 +1,19 @@
 #pragma once
 #include "config.h"
+#include <cstdint> // the headers of the engine need it first
 
+#include <JavaScriptCore/ArrayBuffer.h>
 #include <JavaScriptCore/JSGlobalObject.h>
 #include <JavaScriptCore/JSPromise.h>
 #include <JavaScriptCore/SourceCode.h>
 #include <JavaScriptCore/Strong.h>
-#include <cstdint>
+#include <atomic>
 #include <deque>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <pthread.h>
 
 namespace bao {
 
@@ -39,6 +42,7 @@ struct Op {
         Listen = 18, // id, number: what eider_listen answered
         Unlisten = 19, // id of a Listen
         More = 20, // id of a socket that is ready for its next piece
+        Worker = 23, // id, number: what __bao_worker answered; its thread runs from now on
         Signal = 14, // id: which signal, number: 1 to be told of it
     };
     Kind kind = None;
@@ -47,7 +51,17 @@ struct Op {
     std::string first, second;
 };
 
-// What the host keeps between turns. Main thread only.
+// What one thread sends to another (host/workers.cpp).
+struct Message {
+    int64_t end = 0;                       // which end of a channel it is for
+    bool close = false;                    // the other end was closed: the last one
+    std::string text;
+    std::vector<JSC::ArrayBufferContents> buffers;
+    std::string channel;                   // of a BroadcastChannel: # and its name
+};
+
+// What the host keeps between turns, for each thread that runs JavaScript: only that thread uses
+// it, but for the members at the end.
 struct State {
     JSC::VM* vm = nullptr;
     GlobalObject* global = nullptr;
@@ -65,7 +79,11 @@ struct State {
     std::unordered_map<int64_t, JSC::Strong<JSC::JSPromise>> promises; // by operation id
     std::vector<JSC::Strong<JSC::JSPromise>> rejected; // in this turn, with no handler yet
     int64_t engineAt = INT64_MAX;          // when the engine's next timer is due
+    JSC::Strong<JSC::JSObject> onMessage;  // the one that hears from other threads
     bool failed = false;                   // an error ended the program
+    bool exited = false;                   // process.exit was called, in a worker
+    int entryCode = 1;                     // to end with when the program's module is never done
+    int64_t worker = 0;                    // which thread this is; 0 is the main one
     int exitCode = 0;                      // process.exitCode
     bool loaded = false;                   // the program's first file has been read
     std::unordered_map<std::string, std::string> commonjs; // JavaScript read but not run yet, by path
@@ -74,9 +92,25 @@ struct State {
     bool coverage = false;                 // whether what runs is counted (bao test --coverage)
     std::vector<std::pair<std::string, JSC::SourceCode>> covered; // the modules that count
     std::string result;                    // bao_result: the last answer from Eider
+    pthread_t thread = pthread_self();
+    int engineFd = -1;                     // wakes the event loop, once engineWoken is set
+    std::atomic<bool> engineWoken { false };
+    std::atomic<bool> stopping { false };  // a worker that runs no more JavaScript
+    std::deque<Message> inbox;             // under the lock of host/workers.cpp
 };
 
-State& state();
+State& state(); // this thread's
+// Makes this thread's engine and runs the prelude in it; and gives its memory back.
+bool createEngine();
+void dropEngine();
+// Lets other threads send to this one.
+void registerThread();
+void addWorkerFunctions(JSC::VM&, JSC::JSGlobalObject*);
+// Runs the next message from another thread; false if there is none.
+bool nextMessage(JSC::JSGlobalObject*);
+size_t waitingMessages();
+// When nothing is left to do: `exit` listeners, and an error if the program is still waiting.
+void lastTurn();
 GlobalObject* createGlobalObject(JSC::VM&);
 // Prints a thrown or rejected value: its stack, or where it is for a syntax error, and the
 // errors it was caused by or holds.

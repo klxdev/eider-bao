@@ -278,7 +278,8 @@ class URLPattern {
   }
 }
 
-// Messages between two ports in one program. A port that listens does not keep it alive.
+// Messages between two ports. A port whose other end is in another thread keeps this one alive
+// while something listens for its messages; one that has both here does not.
 class MessageEvent extends Event {
   #init; #ports;
   constructor(type, init) { super(type, init); this.#init = init ?? {}; this.#ports = Object.freeze([...(init?.ports ?? [])]); }
@@ -298,14 +299,15 @@ class ErrorEvent extends Event {
   get error() { return this.#init.error; }
 }
 // A port is a handle of an end, which has the messages: transferring the port gives the end to a
-// new one, and the old one has none from then on. An end that was closed has no `other`.
+// new one, and the old one has none from then on. An end that was closed has no `other`; one whose
+// other end is in another thread has a number, `remote` (js/workers.js).
 let makingPort = null;
 const deliver = (end) => {
   if (end.closed || !end.started || !end.queue.length) return;
   end.port.dispatchEvent(trustedEvent(new MessageEvent('message', end.queue.shift())));
 };
 class MessagePort extends EventTarget {
-  #end; #handler = null;
+  #end; #handler = null; #run; #kept = 0; #loose = false; #wrapped = new Map();
   constructor() {
     if (!makingPort) throw new TypeError('Illegal constructor: use a MessageChannel');
     super();
@@ -319,19 +321,22 @@ class MessagePort extends EventTarget {
     b.other = a;
     return [a, b].map((end) => { makingPort = end; return new MessagePort(); });
   }
-  static take(port) { return port.#end?.queue.shift(); }
+  static of(end) { makingPort = end; return new MessagePort(); }
+  static end(port) { return port.#end; }
+  static takeEnd(port) { const end = port.#end; port.#end = null; port.#hold(); return end; }
+  static hold(port) { port?.#hold(); }
   static usable(port) { return !!port.#end; }
   static move(port) {
-    makingPort = port.#end;
-    port.#end = null;
-    makingPort.started = false;
-    return new MessagePort();
+    const end = takeEnd(port);
+    end.started = false;
+    return portOf(end);
   }
   postMessage(message, options) {
     if (!arguments.length) throw new TypeError('MessagePort: a message is needed');
     const transfer = [...(typeof options?.[Symbol.iterator] === 'function' ? options : options?.transfer ?? [])], end = this.#end, other = end?.other;
     if (transfer.includes(this)) throw new DOMException('A port cannot be sent through itself', 'DataCloneError');
     const sent = cloneWith(message, transfer);
+    if (end?.remote) { if (!end.closed) __bao_post(end.remote, ...pack(sent)); return; }
     if (!other || other.closed) return;
     other.queue.push(sent);
     if (other.started) setImmediate(() => deliver(other));
@@ -348,42 +353,58 @@ class MessagePort extends EventTarget {
     if (!end) return;
     this.#end = null;
     end.closed = true;
+    this.#hold();
+    if (end.remote) { remotes.delete(end.remote); __bao_post(end.remote); }
     setImmediate(() => this.dispatchEvent(trustedEvent(new Event('close'))));
     if (!other) return;
     end.other = other.other = undefined;
     setImmediate(() => other.port.dispatchEvent(trustedEvent(new Event('close'))));
   }
+  #hold() {
+    const wanted = !!this.#end?.remote && !this.#end.closed && !this.#loose && countListeners(this, 'message') > 0;
+    if (wanted === !!this.#kept) return;
+    // A timer that is never due.
+    if (wanted) __bao_timer(this.#kept = ++lastOperation, 1e12);
+    else { __bao_timer_stop(this.#kept); this.#kept = 0; }
+  }
+  addEventListener(...args) { super.addEventListener(...args); this.#hold(); }
+  removeEventListener(...args) { super.removeEventListener(...args); this.#hold(); }
   get onmessage() { return this.#handler; }
   set onmessage(handler) {
-    if (!this.#handler) this.addEventListener('message', (event) => this.#handler?.call(this, event));
     this.#handler = typeof handler === 'function' ? handler : null;
+    this.#run ??= (event) => this.#handler.call(this, event);
+    if (!this.#handler) return this.removeEventListener('message', this.#run);
+    this.addEventListener('message', this.#run);
     this.start();
   }
-  ref() { return this; }
-  unref() { return this; }
+  ref() { this.#loose = false; this.#hold(); return this; }
+  unref() { this.#loose = true; this.#hold(); return this; }
   // As in Node, whose listeners get the data itself.
-  on(type, listener) {
-    this.addEventListener(type, (event) => listener.call(this, type === 'message' ? event.data : event));
+  #listen(type, listener, options) {
+    const wrapper = (event) => listener.call(this, type === 'message' || type === 'messageerror' ? event.data : event);
+    this.#wrapped.set(listener, wrapper);
+    this.addEventListener(type, wrapper, options);
     if (type === 'message') this.start();
     return this;
   }
-  once(type, listener) {
-    this.addEventListener(type, (event) => listener.call(this, type === 'message' ? event.data : event), { once: true });
-    if (type === 'message') this.start();
-    return this;
-  }
+  on(type, listener) { return this.#listen(type, listener); }
+  once(type, listener) { return this.#listen(type, listener, { once: true }); }
+  off(type, listener) { this.removeEventListener(type, this.#wrapped.get(listener) ?? listener); return this; }
+  addListener(type, listener) { return this.on(type, listener); }
+  removeListener(type, listener) { return this.off(type, listener); }
+  listenerCount(type) { return countListeners(this, type); }
   get [Symbol.toStringTag]() { return 'MessagePort'; }
 }
 for (const type of ['messageerror', 'close']) eventAttribute(MessagePort, type);
-const { pair: portPair, usable: portUsable, move: movePort } = MessagePort;
-internal.takeMessage = MessagePort.take;
-for (const name of ['pair', 'take', 'usable', 'move']) Reflect.deleteProperty(MessagePort, name);
+const { pair: portPair, usable: portUsable, move: movePort, of: portOf, end: endOf, takeEnd, hold: holdPort } = MessagePort;
+for (const name of ['pair', 'usable', 'move', 'of', 'end', 'takeEnd', 'hold']) Reflect.deleteProperty(MessagePort, name);
 class MessageChannel {
   constructor() { [this.port1, this.port2] = portPair(); }
 }
 const channels = new Map();
+let heardBroadcast; // what another thread sent to all, by name
 class BroadcastChannel extends EventTarget {
-  #name; #closed = false;
+  #name; #closed = false; #loose = false; #kept = 0;
   constructor(name) {
     if (!arguments.length) throw new TypeError('BroadcastChannel: a name is needed');
     super();
@@ -395,13 +416,26 @@ class BroadcastChannel extends EventTarget {
   postMessage(message) {
     if (!arguments.length) throw new TypeError('BroadcastChannel: a message is needed');
     if (this.#closed) throw new DOMException('The channel is closed', 'InvalidStateError');
-    for (const other of channels.get(this.#name)) {
-      if (other === this) continue;
-      const data = structuredClone(message), origin = globalThis.location?.origin;
-      setImmediate(() => { if (!other.#closed) other.dispatchEvent(trustedEvent(new MessageEvent('message', { data, origin }))); });
-    }
+    for (const other of channels.get(this.#name)) if (other !== this) other.#hear(structuredClone(message));
+    for (const thread of __bao_threads()) __bao_broadcast(thread, this.#name, ...pack(cloneWith(message, [])));
   }
-  close() { this.#closed = true; channels.get(this.#name).delete(this); }
+  #hear(data) {
+    const origin = globalThis.location?.origin;
+    setImmediate(() => { if (!this.#closed) this.dispatchEvent(trustedEvent(new MessageEvent('message', { data, origin }))); });
+  }
+  static { heardBroadcast = (name, data) => { const all = [...channels.get(name) ?? []]; all.forEach((channel, i) => channel.#hear(i ? structuredClone(data) : data)); }; }
+  // As in Node, one that listens keeps the program alive until it is closed.
+  #hold() {
+    const wanted = !this.#closed && !this.#loose && countListeners(this, 'message') > 0;
+    if (wanted === !!this.#kept) return;
+    if (wanted) __bao_timer(this.#kept = ++lastOperation, 1e12);
+    else { __bao_timer_stop(this.#kept); this.#kept = 0; }
+  }
+  addEventListener(...args) { super.addEventListener(...args); this.#hold(); }
+  removeEventListener(...args) { super.removeEventListener(...args); this.#hold(); }
+  ref() { this.#loose = false; this.#hold(); return this; }
+  unref() { this.#loose = true; this.#hold(); return this; }
+  close() { this.#closed = true; this.#hold(); channels.get(this.#name).delete(this); }
 }
 for (const type of ['message', 'messageerror']) eventAttribute(BroadcastChannel, type);
 expose({ URLPattern, MessageEvent, ErrorEvent, MessagePort, MessageChannel, BroadcastChannel, reportError: (error) => uncaught(error) });

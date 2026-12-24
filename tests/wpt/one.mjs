@@ -8,6 +8,7 @@ const source = fs.readFileSync(file, 'utf8'), base = `http://web-platform.test:8
 globalThis.self = globalThis;
 globalThis.GLOBAL = { isWindow: () => false, isWorker: () => false, isShadowRealm: () => false };
 globalThis.location = new URL(base);
+delete globalThis.Worker; // their scripts would have to come from the server
 // Files of the tests themselves; there is no server.
 const { fetch } = globalThis, read = (url) => fs.readFileSync(path.join(root, decodeURIComponent(new URL(url, base).pathname).replace('/resources/WebIDLParser.js', '/resources/webidl2/lib/webidl2.js')));
 globalThis.fetch = async (input, init) => {

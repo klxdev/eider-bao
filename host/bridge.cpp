@@ -1,4 +1,5 @@
-// The functions the Eider core declares `extern "c"`. Eider calls them on the main thread.
+// The functions the Eider core declares `extern "c"`. Eider calls them on the thread of the event
+// loop, which is the main one or a worker's (host/workers.cpp).
 #include "host.h"
 
 #include <JavaScriptCore/CallData.h>
@@ -49,6 +50,8 @@ static void checkRejections()
 {
     State& s = state();
     for (auto& rejection : std::exchange(s.rejected, { })) {
+        if (s.stopping)
+            return;
         if (rejection->isHandled())
             continue;
         if (programHandles(global(), rejection->result(), rejection.get())) {
@@ -73,11 +76,23 @@ static void checkRejections()
 template<typename Work> static void turn(const Work& work)
 {
     State& s = state();
+    if (s.stopping)
+        return;
     VM& vm = *s.vm;
     JSLockHolder lock(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     vm.finalizeSynchronousJSExecution(); // what a WeakRef kept alive for the last turn
     work(vm, global());
+    // A worker that is told to stop: whatever it was doing ends with this exception.
+    auto stopped = [&] {
+        if (!vm.hasPendingTerminationException())
+            return false;
+        scope.clearException();
+        s.stopping = true;
+        return true;
+    };
+    if (stopped())
+        return;
     if (auto* exception = scope.exception()) {
         JSValue value = exception->value();
         scope.clearException();
@@ -88,6 +103,8 @@ template<typename Work> static void turn(const Work& work)
         }
     }
     vm.drainMicrotasks();
+    if (stopped())
+        return;
     checkRejections();
     fflush(stdout);
 }
@@ -107,28 +124,46 @@ void start(const char* file)
     });
 }
 
+void lastTurn()
+{
+    State& s = state();
+    if (!s.failed && s.entry) {
+        if (s.worker)
+            s.exitCode = s.entryCode;
+        else {
+            fprintf(stderr, "error: %s is still waiting on a promise that nothing will settle\n", s.file.c_str());
+            s.failed = true;
+        }
+    }
+    if (!s.failed && s.atExit) {
+        turn([&](VM&, JSGlobalObject* globalObject) {
+            MarkedArgumentBuffer arguments;
+            arguments.append(jsNumber(s.exitCode));
+            call(globalObject, s.atExit.get(), arguments, "not a function"_s);
+        });
+    }
+}
+
 // ---- The engine's run loop
 //
 // Garbage collection timers, FinalizationRegistry callbacks and finished WebAssembly compiles
 // wait on WTF's run loop for the main thread. Nothing else runs it, so the event loop does:
 // the engine says when it has scheduled something, and `bao_engine` runs what is due.
 
-static std::atomic<bool> engineWoken { false };
-static int engineFd = -1;
-
 void watchEngine()
 {
-    engineFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (engineFd < 0) {
+    State* s = &state();
+    s->engineFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (s->engineFd < 0) {
         perror("bao: eventfd");
         finish(1);
     }
     // Called on any thread, with the run loop's lock held.
-    RunLoop::setWakeUpCallback([] {
-        // The main thread looks at the flag before it waits, so only others need to wake it.
-        if (!engineWoken.exchange(true) && !isMainThread()) {
+    RunLoop::setWakeUpCallback([s] {
+        // This thread looks at the flag before it waits, so only others need to wake it.
+        if (!s->engineWoken.exchange(true) && !pthread_equal(s->thread, pthread_self())) {
             uint64_t one = 1;
-            [[maybe_unused]] auto n = write(engineFd, &one, sizeof one);
+            [[maybe_unused]] auto n = write(s->engineFd, &one, sizeof one);
         }
     });
 }
@@ -270,7 +305,14 @@ void bao_event(int64_t id, int32_t kind, const uint8_t* p, uint64_t n)
 int64_t bao_engine(int64_t now)
 {
     bao::State& s = state();
-    if (bao::engineWoken.exchange(false) || s.engineAt <= now) {
+    if (s.stopping)
+        return s.engineAt;
+    if (s.engineWoken.exchange(false) || s.engineAt <= now) {
+        // Those that are here now; what they lead to waits for the next round.
+        for (size_t n = bao::waitingMessages(); n && !s.stopping && !s.failed; n--)
+            bao::turn([&](VM&, JSGlobalObject* globalObject) { bao::nextMessage(globalObject); });
+        if (bao::waitingMessages())
+            s.engineWoken = true;
         RunLoop::cycle(); // its timers take the engine lock themselves
         JSLockHolder lock(*s.vm);
         bao::checkRejections();
@@ -279,7 +321,7 @@ int64_t bao_engine(int64_t now)
     return s.engineAt;
 }
 
-bool bao_engine_ready() { return bao::engineWoken.load(); }
+bool bao_engine_ready() { return state().engineWoken.load(); }
 
 bool bao_engine_pending()
 {
@@ -287,9 +329,9 @@ bool bao_engine_pending()
     return state().vm->deferredWorkTimer->hasImminentlyScheduledWork();
 }
 
-int32_t bao_engine_fd() { return bao::engineFd; }
+int32_t bao_engine_fd() { return state().engineFd; }
 
-bool bao_failed() { return state().failed; }
+bool bao_failed() { return state().failed || state().stopping; }
 
 void bao_fail(const uint8_t* p, uint64_t n)
 {
@@ -299,18 +341,8 @@ void bao_fail(const uint8_t* p, uint64_t n)
 
 void bao_exit()
 {
-    bao::State& s = state();
-    if (!s.failed && s.entry) {
-        fprintf(stderr, "error: %s is still waiting on a promise that nothing will settle\n", s.file.c_str());
-        s.failed = true;
-    }
-    if (!s.failed && s.atExit) {
-        bao::turn([&](VM&, JSGlobalObject* globalObject) {
-            MarkedArgumentBuffer arguments;
-            call(globalObject, s.atExit.get(), arguments, "not a function"_s);
-        });
-    }
-    bao::finish(s.failed ? 1 : s.exitCode);
+    bao::lastTurn();
+    bao::finish(state().failed ? 1 : state().exitCode);
 }
 
 }
