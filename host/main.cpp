@@ -243,6 +243,8 @@ int main(int argc, char** argv)
         runProgram("node:bao:runner", std::move(rest));
     if (command == "node:bao:testfile") { // what that starts for each file
         dup2(STDERR_FILENO, STDOUT_FILENO); // so that what tests print stays between their results
+        if (!rest.empty())
+            bao::state().testFile = rest[0];
         bao::state().coverage = !rest.empty() && rest.back() == "--coverage";
         runProgram(command, std::move(rest));
     }

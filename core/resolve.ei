@@ -53,8 +53,8 @@ pub fn resolve(specifier: List[u8], referrer: List[u8], require: bool) -> i32 us
 
 /// A module's JavaScript: 0 if it is an ES module, 3 if it is CommonJS, 4 if it could be both (it
 /// is what `import` or `require` makes of it). Answers 1 if it cannot
-/// be read, 2 if it is not valid.
-pub fn load(file: List[u8]) -> i32 uses fs, ffi {
+/// be read, 2 if it is not valid. `mocks` is for a test file, whose mocks come before its imports.
+pub fn load(file: List[u8], mocks: bool) -> i32 uses fs, ffi {
     let text = match fs.read(file) {
         Ok(b) => b
         Err(e) => { return done(1, e.bytes()) }
@@ -70,7 +70,15 @@ pub fn load(file: List[u8]) -> i32 uses fs, ffi {
         Err(e) => { return done(1, e) }
     }
     match kind(file, js) {
-        Ok(k) => done(k, js)
+        Ok(k) => {
+            if mocks {
+                match typescript.hoist(js, k == 0) {
+                    Ok(Some(moved)) => { return done(k, moved) }
+                    _ => {} // the engine says what is wrong with it
+                }
+            }
+            done(k, js)
+        }
         Err(e) => done(1, e)
     }
 }

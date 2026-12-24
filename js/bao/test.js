@@ -1,7 +1,7 @@
 // bao:test, in the style of Jest: what test files import (or find as globals). js/bao/testfile.js
 // loads the files and runs what they declare here.
 const util = require('util');
-const { requireFrom, requireCache } = globalThis.__bao_internal;
+const { requireFrom, requireCache, actuals, loadActual } = globalThis.__bao_internal;
 const real = { setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate, Date, now: performance.now.bind(performance) };
 
 // ---- Declaring
@@ -432,14 +432,39 @@ const automock = (value, seen = new Map()) => {
   for (const key of Object.keys(value)) out[key] = automock(value[key], seen);
   return out;
 };
-// Later imports of the module get what `make` answers.
+// The module itself, whether it is mocked or not.
+const actualPath = (name) => __bao_resolve(name, callSite()?.file ?? state.file);
+const importActualFrom = async (path) => {
+  try { return loadActual(path); } catch (error) {
+    if (error?.code !== 'ERR_REQUIRE_ASYNC_MODULE') throw error;
+    return import(`${require('url').pathToFileURL(path)}?actual`);
+  }
+};
+// Imports of the module get what `make` answers. In a test file the call runs before the imports
+// (`hoist` in core/typescript.ei), so `make` may need names that have no value yet: then it runs
+// when the module is first imported.
 const mockModule = (name, make) => {
-  const site = callSite(), from = site?.file ?? state.file, require = requireFrom(from), path = __bao_resolve(name, from), key = path.replace(/^node:/, '');
-  const exports = make ? make() : automock(require(name)), install = (value) => {
-    if (path.startsWith('node:')) { Object.assign(require(key), value.default ?? {}, value); return; }
-    requireCache[path] = { id: path, exports: 'default' in value && !value.__esModule ? { ...value, __esModule: true } : value, loaded: true, mocked: true, children: [] };
+  const path = __bao_resolve(name, callSite()?.file ?? state.file), key = path.replace(/^node:/, '');
+  const marked = (value) => (value && 'default' in value && !value.__esModule ? { ...value, __esModule: true } : value);
+  const install = (value) => {
+    if (path.startsWith('node:')) {
+      const module = require(key);
+      if (!actuals.has(path)) actuals.set(path, { ...module });
+      Object.assign(module, value.default ?? {}, value);
+      return;
+    }
+    requireCache[path] = { id: path, exports: marked(value), loaded: true, mocked: true, children: [] };
     __bao_mock(path);
   };
+  let exports;
+  try { exports = make ? make(() => importActualFrom(path)) : automock(loadActual(path)); } catch (error) {
+    if (!(error instanceof ReferenceError) || path.startsWith('node:')) throw error;
+    let made;
+    const later = { id: path, loaded: true, mocked: true, children: [], get exports() { return (made ??= { value: marked(make(() => importActualFrom(path))) }).value; } };
+    requireCache[path] = later;
+    __bao_mock(path);
+    return;
+  }
   if (typeof exports?.then === 'function') return exports.then(install);
   install(exports);
 };
@@ -502,8 +527,8 @@ const timers = {
 
 const mock = Object.assign((run) => fn(run), { module: mockModule, restore: restoreAllMocks, clearAllMocks });
 const api = {
-  fn, spyOn, mock: (name, make) => { mockModule(name, make); return api; }, doMock: (name, make) => { mockModule(name, make); return api; }, unmock: () => api, clearAllMocks, resetAllMocks, restoreAllMocks, ...timers, setTimeout(ms) { state.defaultTimeout = ms; return api; },
-  requireActual: (name) => requireFrom(callSite()?.file ?? state.file)(name), importActual: async (name) => requireFrom(callSite()?.file ?? state.file)(name), mocked: (value) => value, isMockFunction: (value) => !!value?.mock && typeof value === 'function', hoisted: (make) => make(),
+  fn, spyOn, mock: (name, make) => mockModule(name, typeof make === 'function' ? make : undefined) ?? api, doMock: (name, make) => mockModule(name, make) ?? api, unmock: () => api, dontMock: () => api, clearAllMocks, resetAllMocks, restoreAllMocks, ...timers, setTimeout(ms) { state.defaultTimeout = ms; return api; },
+  requireActual: (name) => loadActual(actualPath(name)), importActual: (name) => importActualFrom(actualPath(name)), requireMock: (name) => requireFrom(callSite()?.file ?? state.file)(name), mocked: (value) => value, isMockFunction: (value) => !!value?.mock && typeof value === 'function', hoisted: (make) => make(),
   waitFor: async (check, { timeout = 1000, interval = 50 } = {}) => { const end = real.now() + timeout; for (;;) { try { return await check(); } catch (error) { if (real.now() > end) throw error; } await new Promise((resolve) => real.setTimeout(resolve, interval)); } },
   stubEnv(name, value) { process.env[name] = value; return api; }, stubGlobal(name, value) { globalThis[name] = value; return api; },
 };

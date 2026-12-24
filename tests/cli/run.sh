@@ -45,6 +45,7 @@ report() { # name arguments...
 }
 [ "${1:-}" = --update ] && update=1
 report passes passes modules --coverage
+report hoisted hoisted
 report fails fails
 report snapshots snapshots
 cat tests/snapshots.spec.tsx tests/__snapshots__/* > "$tmp/written.out"

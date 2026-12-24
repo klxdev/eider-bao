@@ -15,8 +15,8 @@ export fn resolve_module(specifier: str, referrer: str, require: i32) -> i32 use
     resolve.resolve(sys.lit(specifier), sys.lit(referrer), require == 1)
 }
 
-export fn load_module(file: str) -> i32 uses fs, ffi {
-    resolve.load(sys.lit(file))
+export fn load_module(file: str, mocks: i32) -> i32 uses fs, ffi {
+    resolve.load(sys.lit(file), mocks == 1)
 }
 
 /// What a CommonJS module exports. The host has its JavaScript as the text of an operation.

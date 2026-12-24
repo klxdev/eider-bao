@@ -86,14 +86,19 @@ type Parser = {
     jsx_used: bool,
 }
 
-/// JavaScript for `src`, line for line.
-pub fn compile(src: List[u8], opt: Options) -> Result[List[u8], Fail] {
+fn parser(src: List[u8], opt: Options) -> Result[Parser, Fail] {
     let mut p = Parser(src, opt, END, 0, 0, 0, false, false, false, false, List.new(), List.new(), List.new(), List.new(), List.new(),
         List.new(), List.new(), List.new(), None, 0, 0, 0, Map.new(), 0, false)
     if src.len() > 1 && src[0] == 35 && src[1] == 33 {
         while p.e < src.len() && src[p.e] != 10 { p.e += 1 }
     }
     p.next()?
+    Ok(p)
+}
+
+/// JavaScript for `src`, line for line.
+pub fn compile(src: List[u8], opt: Options) -> Result[List[u8], Fail] {
+    let mut p = parser(src, opt)?
     p.pragmas()
     p.statements(true)?
     if p.t != END { return p.unexpected() }
@@ -2726,4 +2731,235 @@ fn entity(name: List[u8]) -> Option[u32] {
         if n > 1114111 { return None }
     }
     if n == 0 || (n >= 55296 && n < 57344) { None } else { Some(n) }
+}
+
+// ---- Mocks of a test file
+
+/// Moves `jest.mock(...)`, `vi.hoisted(...)` and their like before the imports of a test file, whose
+/// JavaScript is `js`. Each becomes a function where it stands, so that it sees the names around it
+/// and lines stay as they are. The first line calls them, and then imports what the file imports.
+/// None if there are no such calls. `esm` is false for a CommonJS file.
+pub fn hoist(js: List[u8], esm: bool) -> Result[Option[List[u8]], Fail] {
+    let mut o = options()
+    o.ts = false
+    let mut p = parser(js, o)?
+    let first = p.s
+    let mut before: List[u8] = List.new() // imports of the test functions
+    let mut calls: List[u8] = List.new()
+    let mut after: List[u8] = List.new()
+    let mut bound: List[(List[u8], List[u8])] = List.new() // names, and the modules they are from
+    let mut n: i64 = 0
+    while p.t != END {
+        let start = p.s
+        if esm && p.word("import") {
+            let next = p.peek()?
+            if !p.reads(next, "(") && !p.reads(next, ".") {
+                let (text, own) = p.as_dynamic(inout bound)?
+                if own { bytes.append(inout before, text) } else { bytes.append(inout after, text) }
+                p.erase_statement(start, p.pe)
+                continue
+            }
+        }
+        let kind = p.mock_call()?
+        if kind == 0 {
+            let any = p.statement()?
+            continue
+        }
+        let (mut from, mut names) = (start, sys.lit(""))
+        if kind == 3 { // const x = vi.hoisted(...)
+            let m = p.mark()
+            p.next()?
+            let s = p.s
+            p.binding()?
+            names = one_line(p.slice(s, p.pe))
+            p.next()?
+            from = p.s
+            p.reset(m)
+        }
+        let m = p.mark()
+        let any = p.statement()?
+        if kind == 2 && uses_module(p, p.slice(from, p.pe), bound) { continue }
+        n += 1
+        let name = bytes.concat(sys.lit("$mock"), bytes.from_i64(n))
+        let mut head = sys.lit(if esm { "async function " } else { "function " })
+        bytes.append(inout head, name)
+        put(inout head, if kind == 3 { r"(){let $value=" } else { r"(){return " })
+        if from > start { p.edits.push(Edit(start, from, true, head)) } else { p.insert(start, head) }
+        p.insert(p.pe, sys.lit(if kind == 3 { r";return $value}" } else { r"}" }))
+        if kind == 3 {
+            put(inout calls, "const ")
+            bytes.append(inout calls, names)
+            put(inout calls, "=")
+        }
+        if esm { put(inout calls, "await ") }
+        bytes.append(inout calls, name)
+        put(inout calls, "();")
+    }
+    if n == 0 { return Ok(None) }
+    bytes.append(inout before, calls)
+    bytes.append(inout before, after)
+    let mut out = p.slice(0, first)
+    bytes.append(inout out, before)
+    bytes.append(inout out, p.render(first, js.len(), 0))
+    Ok(Some(out))
+}
+
+fn one_line(text: List[u8]) -> List[u8] {
+    let mut out: List[u8] = List.new()
+    for c in text { out.push(if c == 10 || c == 13 { 32 } else { c }) }
+    out
+}
+
+// Whether a `mock.module(name, ...)` uses what the file imports from that module: then it must stay
+// where it is.
+fn uses_module(p: Parser, call: List[u8], bound: List[(List[u8], List[u8])]) -> bool {
+    for (name, from) in bound {
+        if bytes.find(call, from, 0).is_none() { continue }
+        let mut at: usize = 0
+        while true {
+            match bytes.find(call, name, at) {
+                Some(i) => {
+                    let end = i + name.len()
+                    if (i == 0 || !is_name_byte(call[i - 1])) && (end >= call.len() || !is_name_byte(call[end])) { return true }
+                    at = end
+                }
+                None => { break }
+            }
+        }
+    }
+    false
+}
+
+impl Parser {
+    // What the statement here is: 0 nothing special, 1 `jest.mock(...)`, 2 `mock.module(...)`,
+    // 3 `const x = vi.hoisted(...)`.
+    fn mock_call(inout self) -> Result[i32, Fail] {
+        if self.t != NAME { return Ok(0) }
+        let m = self.mark()
+        let mut kind: i32 = 0
+        if self.is("const") || self.is("let") || self.is("var") {
+            self.next()?
+            if self.t == NAME || self.is(r"{") || self.is("[") {
+                self.binding()?
+                if self.is("=") {
+                    self.next()?
+                    if self.word("await") { self.next()? }
+                    if self.calls("hoisted")? { kind = 3 }
+                }
+            }
+        } else {
+            if self.is("await") { self.next()? }
+            if self.word("mock") {
+                self.next()?
+                if self.is(".") {
+                    self.next()?
+                    if self.word("module") { kind = 2 }
+                }
+            } else {
+                let n = self.mark()
+                if self.calls("mock")? { kind = 1 }
+                self.reset(n)
+                if kind == 0 && self.calls("unmock")? { kind = 1 }
+                self.reset(n)
+                if kind == 0 && self.calls("hoisted")? { kind = 1 }
+            }
+        }
+        self.reset(m)
+        Ok(kind)
+    }
+
+    fn calls(inout self, method: str) -> Result[bool, Fail] {
+        if !(self.word("jest") || self.word("vi") || self.word("vitest")) { return Ok(false) }
+        self.next()?
+        if !self.is(".") { return Ok(false) }
+        self.next()?
+        if !self.word(method) { return Ok(false) }
+        self.next()?
+        Ok(self.is("("))
+    }
+
+    // An import statement as `const {a:b}=await import("m");`, and whether it is of the test
+    // functions, which the mocks use.
+    fn as_dynamic(inout self, inout bound: List[(List[u8], List[u8])]) -> Result[(List[u8], bool), Fail] {
+        let mut names: List[u8] = List.new()
+        let mut all: List[List[u8]] = List.new()
+        let mut space: Option[List[u8]] = None
+        self.next()?
+        if self.t == NAME {
+            put(inout names, "default:")
+            bytes.append(inout names, self.slice(self.s, self.e))
+            all.push(self.slice(self.s, self.e))
+            self.next()?
+            if self.is(",") {
+                names.push(44)
+                self.next()?
+            }
+        }
+        if self.is("*") {
+            self.next()?
+            self.next()?
+            space = Some(self.slice(self.s, self.e))
+            all.push(self.slice(self.s, self.e))
+            self.next()?
+        } else if self.is(r"{") {
+            self.next()?
+            while !self.is(r"}") && self.t != END {
+                let key = self.slice(self.s, self.e)
+                let mut local = key.copy()
+                self.next()?
+                if self.word("as") {
+                    self.next()?
+                    local = self.slice(self.s, self.e)
+                    self.next()?
+                }
+                bytes.append(inout names, key)
+                names.push(58)
+                bytes.append(inout names, local)
+                names.push(44)
+                all.push(local)
+                if self.is(",") { self.next()? }
+            }
+            self.next()?
+        }
+        if self.word("from") { self.next()? }
+        if self.t != STR { return self.fail("Expected the name of a module") }
+        let from = self.slice(self.s, self.e)
+        let mut call = sys.lit("await import(")
+        bytes.append(inout call, from)
+        self.next()?
+        if self.word("with") {
+            self.next()?
+            let s = self.s
+            self.skip_group()?
+            put(inout call, r",{with:")
+            bytes.append(inout call, one_line(self.slice(s, self.pe)))
+            put(inout call, r"}")
+        }
+        self.semicolon()?
+        call.push(41)
+        for x in all { bound.push((x, bytes.slice(from, 1, from.len() - 1))) }
+        let mut out: List[u8] = List.new()
+        match space {
+            Some(name) => {
+                put(inout out, "const ")
+                bytes.append(inout out, name)
+                put(inout out, "=")
+                bytes.append(inout out, call)
+                out.push(59)
+                call = name
+            }
+            None => {}
+        }
+        if names.len() > 0 {
+            put(inout out, r"const {")
+            bytes.append(inout out, names)
+            put(inout out, r"}=")
+        }
+        if names.len() > 0 || space.is_none() {
+            bytes.append(inout out, call)
+            out.push(59)
+        }
+        let m = bytes.slice(from, 1, from.len() - 1)
+        Ok((out, bytes.eq(m, sys.lit("vitest")) || bytes.eq(m, sys.lit("@jest/globals")) || bytes.eq(m, sys.lit("bao:test"))))
+    }
 }

@@ -34,8 +34,8 @@ run on the server and in the browser.
 - **Tests.** `bao test` runs each test file in a process of its own, several at a time. `bao:test`
   has Jest's `test`, `describe`, `expect`, mocks, fake timers and snapshots, which are globals too;
   `bao test --help` lists the options, among them `--coverage`, `-t`, `--bail` and JUnit reports.
-  `jest.mock` replaces a module for imports that come after it, so use it with `await import()`:
-  static imports of the same file have run already.
+  `jest.mock`, `vi.mock` and `mock.module` replace a module, also for the static imports of the
+  test file. Files that import from `vitest` or `@jest/globals` get bao's functions.
 - **Modules.** ES modules from files and packages, with `exports` and `imports` in
   `package.json`, JSON modules, dynamic `import`, top-level `await` and `import.meta`. As in Bun,
   imports may leave out extensions and `index` files.

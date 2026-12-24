@@ -1,0 +1,19 @@
+
+tests/hoisted-old.test.cjs:
+✓ a CommonJS test file
+
+tests/hoisted-vitest.test.ts:
+✓ imports from vitest
+
+tests/hoisted.test.ts:
+✓ a factory that uses a name of the file
+✓ no factory: every function is a mock
+✓ part of a module
+✓ other imports
+✓ places stay
+
+ 7 pass
+ 0 fail
+ 13 expect() calls
+Ran 7 tests in 3 files.
+exit code 0

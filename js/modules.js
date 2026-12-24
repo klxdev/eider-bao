@@ -51,7 +51,7 @@ class Module {
   require(name) { return requireFrom(this.filename, this)(name); }
 }
 
-const loadCommonJS = (path, parent) => {
+const loadCommonJS = (path, parent, actual = false) => {
   if (path.startsWith('node:')) return requireBuiltin(path);
   const known = requireCache[path];
   if (known) return known.exports;
@@ -73,7 +73,7 @@ const loadCommonJS = (path, parent) => {
     } else {
       const run = __bao_commonjs(path);
       if (run) run.call(module.exports, module.exports, requireFrom(path, module), module, path, module.path);
-      else module.exports = fromESModule(__bao_require_module(path));
+      else module.exports = fromESModule(__bao_require_module(path, actual));
     }
     module.loaded = done = true;
   } finally {
@@ -81,6 +81,17 @@ const loadCommonJS = (path, parent) => {
     if (!done) Reflect.deleteProperty(requireCache, path);
   }
   return module.exports;
+};
+// A module that a test has mocked, as it is without that.
+const actuals = new Map();
+const loadActual = (path) => {
+  if (path.startsWith('node:')) return actuals.get(path) ?? requireBuiltin(path);
+  if (!actuals.has(path)) {
+    const now = requireCache[path];
+    Reflect.deleteProperty(requireCache, path);
+    try { actuals.set(path, loadCommonJS(path, undefined, true)); } finally { if (now) requireCache[path] = now; else Reflect.deleteProperty(requireCache, path); }
+  }
+  return actuals.get(path);
 };
 // What `require` of an ES module gives, as in Node: its namespace, marked so that compiled code
 // finds the default export; or what it exports under the name "module.exports".
@@ -140,7 +151,7 @@ __bao_on_module((key, names, entry) => {
   return source;
 });
 Object.defineProperty(globalThis, '__bao_import', { value: (key) => loadCommonJS(key) });
-Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module });
+Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module, actuals, loadActual });
 
 // Code that is not in a file is a module, and has `require` too, as in Node.
 const evaluated = __bao_system('eval');
