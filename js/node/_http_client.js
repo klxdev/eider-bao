@@ -345,7 +345,7 @@ const members = {
     if (this.destroyed) return this;
     this.destroyed = true;
     this.res?._dump();
-    if (this.writableFinished && this.res?.complete) return this; // the connection is about to be somebody else's
+    if (this.writableFinished && this.res?.complete && !this.res.upgrade) return this; // the connection is about to be somebody else's
     this[kErrored] = error ?? null;
     this.socket?.destroy(error);
     return this;

@@ -6,7 +6,7 @@ const normal = (encoding) => {
   return { 'utf-8': 'utf8', ucs2: 'utf16le', 'ucs-2': 'utf16le', 'utf-16le': 'utf16le', binary: 'latin1' }[name] ?? name;
 };
 const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
-const lengthOf = (lead) => (lead >= 0xc2 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf8 ? 4 : 1);
+const lengthOf = (lead) => (lead >= 0xc2 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf5 ? 4 : 1);
 // How many bytes at the end begin a character that more bytes could complete.
 const unfinished = (bytes) => {
   const { length } = bytes;
