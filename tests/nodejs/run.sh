@@ -2,6 +2,8 @@
 # Runs those of Node's own tests that bao passes (tests/nodejs/passing), at a fixed version, and
 # fails if one no longer does. The tests are kept in $BAO_NODE_TESTS, or in ~/.cache/bao-node-tests.
 #   tests/nodejs/run.sh [regex of names]     only some of them
+#   tests/nodejs/run.sh --fetch            only gets the tests
+#   LIST=file tests/nodejs/run.sh          only those that are in the file
 #   tests/nodejs/run.sh --all [regex]        every test, those that fail too, and how many pass for
 #                                            each module; writes `passing` and RESULTS.md again when
 #                                            there is no regex
@@ -16,6 +18,7 @@ if [ "$(cat "$tests/version" 2>/dev/null)" != "$version" ]; then
   git -C "$tests" fetch -q --depth 1 --filter=blob:none https://github.com/nodejs/node.git "refs/tags/$version" && git -C "$tests" checkout -q FETCH_HEAD || exit 1
   echo "$version" > "$tests/version"
 fi
+[ "${1:-}" = --fetch ] && exit 0
 all=; [ "${1:-}" = --all ] && { all=1; shift; }
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export out bao=${BAO:-$here/../../build/bao} limit=${LIMIT:-20}
@@ -30,6 +33,7 @@ cd "$tests/test/parallel"
 # Those about Node's insides, its options and V8 say nothing of bao.
 if [ -n "$all" ]; then
   ls | grep -E '^test-.*\.m?js$' | while read -r f; do grep -qE 'internal/|internalBinding|expose.internals|allow-natives|Flags:.*--(experimental|permission|test|inspect|v8|harmony|stack|max|no-)|%[A-Z][a-zA-Z]+\(|expose_gc|expose-gc|getHeapSnapshot' "$f" || echo "$f"; done
+elif [ -n "${LIST:-}" ]; then grep -xFf "$LIST" "$here/passing"
 else cat "$here/passing"; fi | grep -E "${1:-.}" > "$out/list"
 # Each in a process namespace of its own where that is allowed, so that nothing stays behind.
 export apart=; unshare -Ur --pid --fork --kill-child --mount-proc true 2>/dev/null && apart="unshare -Ur --pid --fork --kill-child --mount-proc"

@@ -1,15 +1,33 @@
 # A fresh machine builds bao from the scripts and runs the tests. The engine is
-# the published one, or built here when there is none yet, and cached.
+# the published one, or built here when there is none yet, and cached. A push runs the tests that
+# what it changed can break (tests/changed.sh); all of them run each night after a day with changes,
+# and by hand.
 name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md']
   pull_request:
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  needed:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: look
+        run: |
+          run=yes
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(git log -1 --format=%ct)" -lt "$(date -d '25 hours ago' +%s)" ]; then run=no; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   linux:
+    needs: needed
+    if: needs.needed.outputs.run == 'yes'
     strategy:
       fail-fast: false
       matrix:
@@ -24,6 +42,8 @@ jobs:
       - name: Install build tools
         run: dnf install -y git clang gcc-c++ cmake ninja-build make ruby python3 perl openssl curl findutils diffutils gawk which procps-ng
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - id: engine
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -38,15 +58,28 @@ jobs:
           echo "$HOME/.eider/bin" >> "$GITHUB_PATH"
       - name: Build
         run: scripts/build.sh
+      - name: Tests of what changed
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          tests/changed.sh "$BASE"
       - name: Test
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: tests/test.sh
       - name: Sample programs
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: tests/samples/run.sh
       - name: Packages from npm
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: tests/npm/run.sh
       - name: Packages from npm in bundles
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: tests/bundle/run.sh
       - name: Web platform tests
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: tests/wpt/run.sh
       - name: Node's tests
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: tests/nodejs/run.sh

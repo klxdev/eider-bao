@@ -149,8 +149,12 @@ toolchain (0.10.7 or newer), clang, CMake, Ninja, Ruby, Python 3, Perl, make and
 
 ```console
 $ scripts/build.sh      # build/bao
-$ tests/test.sh
+$ tests/changed.sh      # the tests that your changes since origin/main can break
+$ tests/test.sh         # bao's own tests, all of them
 ```
+
+CI also runs only the tests of what a push changed. Every night after a day with changes it runs all of
+them: bao's own, Node's (`tests/nodejs/run.sh`), the web platform tests, and packages from npm.
 
 The first build downloads the engine, which is published for both, for Linux with glibc 2.34 or newer.
 Where there is none, or with `BAO_ENGINE=source`, it fetches part of WebKit and compiles
