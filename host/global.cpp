@@ -29,6 +29,7 @@
 #include <wtf/FileSystem.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/URL.h>
+#include <wtf/text/Base64.h>
 #include <wtf/text/StringToIntegerConversion.h>
 #include <cstdio>
 #include <unicode/ucnv.h>
@@ -175,6 +176,42 @@ static String fromUTF8(const std::string& s)
     return String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(s.data()), s.size() });
 }
 
+static int digitOf(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+}
+// The module that a `data:` URL is.
+static int loadData(const std::string& url)
+{
+    size_t comma = url.find(',');
+    std::string type = url.substr(5, comma == std::string::npos ? comma : comma - 5), text;
+    for (size_t i = comma == std::string::npos ? url.size() : comma + 1; i < url.size(); i++) {
+        int high = url[i] == '%' && i + 2 < url.size() ? digitOf(url[i + 1]) : -1, low = high < 0 ? -1 : digitOf(url[i + 2]);
+        if (low < 0)
+            text.push_back(url[i]);
+        else {
+            text.push_back(static_cast<char>(high << 4 | low));
+            i += 2;
+        }
+    }
+    if (type.ends_with(";base64")) {
+        auto bytes = base64Decode(String::fromUTF8(text.c_str()));
+        text = bytes ? std::string(reinterpret_cast<const char*>(bytes->span().data()), bytes->size()) : std::string();
+    }
+    type = type.substr(0, type.find(';'));
+    if (type == "application/json") {
+        state().result = std::move(text);
+        return Load::Module;
+    }
+    if (type != "text/javascript" && type != "application/javascript") {
+        state().result = "Unknown module format: " + (type.empty() ? "text/plain" : type);
+        return Load::Unreadable;
+    }
+    state().op.first = "js" + std::string(2, '\0') + url + '\0';
+    state().op.second = std::move(text);
+    return eider_transpile() ? Load::Invalid : Load::Module;
+}
+
 // Reads a module as eider_load_module does, also the one that is only on the command line.
 static int loadModule(const std::string& path)
 {
@@ -183,6 +220,8 @@ static int loadModule(const std::string& path)
         state().op.second = program.source;
         return eider_transpile() ? Load::Invalid : Load::Module;
     }
+    if (path.starts_with("data:"))
+        return loadData(path);
     if (path != state().evalPath) {
         loaded(path);
         return eider_load_module(path.c_str(), path == state().testFile);
@@ -195,6 +234,10 @@ static int loadModule(const std::string& path)
 // Finds a module: true and its path or `node:` name in state().result, or false and why not.
 static bool findModule(const std::string& specifier, const std::string& referrer, bool require)
 {
+    if (specifier.starts_with("data:")) {
+        state().result = specifier;
+        return true;
+    }
     // As in Node, its own modules come before a package of the same name, with the prefix or without.
     bool node = specifier.starts_with("node:");
     std::string name = node ? specifier.substr(5) : specifier;
@@ -289,13 +332,13 @@ Identifier GlobalObject::resolve(JSGlobalObject* globalObject, JSModuleLoader*, 
     }
 
     if (!findModule(specifier, referrer, false)) {
-        std::string message = "Cannot import \"" + specifier + "\"" + (referrer.empty() ? "" : " from " + referrer) + ": " + state().result;
+        std::string message = referrer.empty() && state().result == "no such file" ? "Cannot find module '" + specifier + "'" : "Cannot import \"" + specifier + "\"" + (referrer.empty() ? "" : " from " + referrer) + ": " + state().result;
         JSObject* error = createTypeError(globalObject, fromUTF8(message));
         error->putDirect(vm, Identifier::fromString(vm, "code"_s), jsString(vm, String("ERR_MODULE_NOT_FOUND"_s)));
         throwException(globalObject, scope, error);
         return { };
     }
-    if (state().result.starts_with("node:"))
+    if (state().result.starts_with("node:") || state().result.starts_with("data:"))
         return Identifier::fromString(vm, fromUTF8(state().result));
     String url = URL::fileURLWithFileSystemPath(String::fromUTF8(state().result.c_str())).string();
     return Identifier::fromString(vm, actual ? makeString(url, kActual) : url);

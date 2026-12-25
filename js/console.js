@@ -222,10 +222,11 @@ const consoleMethods = (write, options, step = 2) => {
   };
 };
 // Straight to the descriptor, unless the program has put its own `write` on process.stdout.
-const consoleObject = Object.assign(Object.create({}), consoleMethods((fd, text) => {
+internal.write = (fd, text) => {
   const stream = standardMade[fd];
   if (stream && Object.hasOwn(stream, 'write')) stream.write(text); else __bao_write(fd, text);
-}));
+};
+const consoleObject = Object.assign(Object.create({}), consoleMethods((fd, text) => internal.write(fd, text)));
 Object.defineProperty(consoleObject, 'Console', { get: () => requireBuiltin('console').Console, set(value) { Object.defineProperty(this, 'Console', { value, writable: true }); }, configurable: true });
 Object.defineProperty(consoleObject, Symbol.toStringTag, { value: 'console', configurable: true });
 expose({ console: consoleObject });

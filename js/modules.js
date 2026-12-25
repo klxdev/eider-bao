@@ -159,7 +159,7 @@ Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module, act
 
 // Code that is not in a file is a module, and has `require` too, as in Node.
 const evaluated = __bao_system('eval');
-if (evaluated) {
+if (evaluated && !process.argv[1]?.startsWith('data:')) {
   Object.defineProperty(globalThis, 'require', { value: requireFrom(evaluated), writable: true, configurable: true });
   // And the modules of Node by their names.
   for (const name of requireBuiltin('module').builtinModules) {
@@ -175,4 +175,10 @@ if (env.NODE_CHANNEL_FD && !internal.worker) {
   delete env.NODE_CHANNEL_SERIALIZATION_MODE;
   try { requireBuiltin('bao:channel').join(fd, advanced); } catch { /* the number is left over: there is no channel */ }
   if (env.NODE_UNIQUE_ID && process.connected) requireBuiltin('cluster');
+}
+
+// What a worker of node:worker_threads is to load before its program: `--require` in its options.
+if (internal.worker) {
+  const { execArgv } = process, load = requireFrom(`${process.cwd()}/_`);
+  execArgv.forEach((option, i) => { const name = /^(?:-r|--require)$/.test(option) ? execArgv[i + 1] : /^--require=(.*)$/s.exec(option)?.[1]; if (name) load(name); });
 }

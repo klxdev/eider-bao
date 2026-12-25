@@ -9,6 +9,8 @@
 #include <JavaScriptCore/JSArray.h>
 #include <JavaScriptCore/JSArrayBuffer.h>
 #include <JavaScriptCore/JSCInlines.h>
+#include <JavaScriptCore/JSWebAssemblyModule.h>
+#include <JavaScriptCore/WasmModule.h>
 #include <JavaScriptCore/ObjectConstructor.h>
 #include <wtf/Lock.h>
 #include <wtf/RunLoop.h>
@@ -33,6 +35,7 @@ struct Worker {
     State* parent = nullptr;
     State* running = nullptr;
     bool stopped = false; // before it began
+    std::deque<Message> early; // for it, before it began
 };
 
 static Lock lock; // of all below, and of every State's inbox
@@ -40,6 +43,17 @@ static std::unordered_map<int64_t, End> ends;
 static std::unordered_map<int64_t, Worker> workers;
 static std::unordered_map<int64_t, State*> threads; // by thread id; the main one is 0
 static int64_t lastEnd = 0, lastWorker = 0;
+
+// The environment variables that threads share, in their order.
+struct Environment {
+    int64_t version = 0;
+    std::vector<std::pair<std::string, std::string>> all;
+};
+static std::unordered_map<int64_t, Environment> environments;
+static int64_t lastEnvironment = 0;
+// WebAssembly modules on their way to another thread.
+static std::unordered_map<int64_t, Ref<Wasm::Module>> modules;
+static int64_t lastModule = 0;
 
 static void wake(State& s)
 {
@@ -240,8 +254,8 @@ JSC_DEFINE_HOST_FUNCTION(receive, (JSGlobalObject* globalObject, CallFrame* call
     return JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), pair));
 }
 
-// __bao_on_message(tell): `tell(end, text, buffers)` for each message, with the name of a
-// BroadcastChannel in place of the end for one to all
+// __bao_on_message(tell): `tell(end, text, buffers)` for each message, with the name that
+// __bao_broadcast was given in place of the end for one to a thread
 static JSC_DECLARE_HOST_FUNCTION(onMessage);
 JSC_DEFINE_HOST_FUNCTION(onMessage, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -249,7 +263,8 @@ JSC_DEFINE_HOST_FUNCTION(onMessage, (JSGlobalObject* globalObject, CallFrame* ca
     return JSValue::encode(jsUndefined());
 }
 
-// __bao_threads(): the other threads. __bao_broadcast(thread, channel, text, buffers)
+// __bao_threads(): the other threads. __bao_broadcast(thread, name, text, buffers) sends to one, and
+// answers whether there is such a thread. One that has not begun gets it when it does.
 static JSC_DECLARE_HOST_FUNCTION(otherThreads);
 JSC_DEFINE_HOST_FUNCTION(otherThreads, (JSGlobalObject* globalObject, CallFrame*))
 {
@@ -267,13 +282,105 @@ static JSC_DECLARE_HOST_FUNCTION(broadcast);
 JSC_DEFINE_HOST_FUNCTION(broadcast, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     Message message = messageOf(globalObject, callFrame->argument(2), callFrame->argument(3));
-    message.channel = "#" + utf8(globalObject, callFrame->argument(1));
+    message.channel = utf8(globalObject, callFrame->argument(1));
+    JSValue thread = callFrame->argument(0);
+    int64_t id = thread.isAnyInt() ? thread.asAnyInt() : -1;
     Locker locker { lock };
-    if (auto at = threads.find(callFrame->argument(0).asAnyInt()); at != threads.end()) {
+    if (auto at = threads.find(id); at != threads.end()) {
         at->second->inbox.push_back(WTF::move(message));
         wake(*at->second);
+        return JSValue::encode(jsBoolean(true));
     }
+    auto at = workers.find(id);
+    if (at != workers.end())
+        at->second.early.push_back(WTF::move(message));
+    return JSValue::encode(jsBoolean(at != workers.end()));
+}
+
+// __bao_shared_env(): the number of new variables that threads can share.
+// __bao_shared_env(id, seen): [version, name, value, ...] unless the version is `seen`
+static JSC_DECLARE_HOST_FUNCTION(sharedEnvironment);
+JSC_DEFINE_HOST_FUNCTION(sharedEnvironment, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    MarkedArgumentBuffer list;
+    {
+        Locker locker { lock };
+        if (!callFrame->argumentCount()) {
+            environments[++lastEnvironment];
+            return JSValue::encode(jsNumber(lastEnvironment));
+        }
+        Environment& environment = environments[callFrame->argument(0).asAnyInt()];
+        if (environment.version == callFrame->argument(1).asAnyInt())
+            return JSValue::encode(jsUndefined());
+        list.append(jsNumber(environment.version));
+        for (auto& [name, value] : environment.all) {
+            list.append(jsString(vm, String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(name.data()), name.size() })));
+            list.append(jsString(vm, String::fromUTF8ReplacingInvalidSequences(std::span { reinterpret_cast<const char8_t*>(value.data()), value.size() })));
+        }
+    }
+    return JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), list));
+}
+// __bao_share_env(id, name, value): sets one of them, or without a value takes it away
+static JSC_DECLARE_HOST_FUNCTION(shareEnvironment);
+JSC_DEFINE_HOST_FUNCTION(shareEnvironment, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    std::string name = utf8(globalObject, callFrame->argument(1)), value = utf8(globalObject, callFrame->argument(2));
+    Locker locker { lock };
+    Environment& environment = environments[callFrame->argument(0).asAnyInt()];
+    environment.version++;
+    auto at = std::find_if(environment.all.begin(), environment.all.end(), [&](auto& one) { return one.first == name; });
+    if (callFrame->argument(2).isUndefined()) {
+        if (at != environment.all.end())
+            environment.all.erase(at);
+    } else if (at != environment.all.end())
+        at->second = value;
+    else
+        environment.all.emplace_back(name, value);
     return JSValue::encode(jsUndefined());
+}
+
+// __bao_wasm_give(module): a number, for which __bao_wasm_take(number) makes the module again, once,
+// in any thread. The compiled code is the same.
+static JSC_DECLARE_HOST_FUNCTION(giveModule);
+JSC_DEFINE_HOST_FUNCTION(giveModule, (JSGlobalObject*, CallFrame* callFrame))
+{
+    auto* module = dynamicDowncast<JSWebAssemblyModule>(callFrame->argument(0));
+    if (!module)
+        return JSValue::encode(jsNumber(0));
+    Locker locker { lock };
+    modules.emplace(++lastModule, Ref { module->module() });
+    return JSValue::encode(jsNumber(lastModule));
+}
+static JSC_DECLARE_HOST_FUNCTION(takeModule);
+JSC_DEFINE_HOST_FUNCTION(takeModule, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    RefPtr<Wasm::Module> module;
+    {
+        Locker locker { lock };
+        if (auto at = modules.find(callFrame->argument(0).asAnyInt()); at != modules.end()) {
+            module = at->second.ptr();
+            modules.erase(at);
+        }
+    }
+    if (!module)
+        return JSValue::encode(jsUndefined());
+    return JSValue::encode(JSWebAssemblyModule::create(globalObject->vm(), globalObject->webAssemblyModuleStructure(), module.releaseNonNull()));
+}
+
+// __bao_track(fd, open): the files that a worker has open, which are closed when it ends. Answers
+// whether it was one of them.
+static JSC_DECLARE_HOST_FUNCTION(track);
+JSC_DEFINE_HOST_FUNCTION(track, (JSGlobalObject*, CallFrame* callFrame))
+{
+    int fd = callFrame->argument(0).asInt32();
+    auto& files = state().files;
+    bool known = files.contains(fd);
+    if (callFrame->argument(1).isTrue())
+        files.insert(fd);
+    else
+        files.erase(fd);
+    return JSValue::encode(jsBoolean(known));
 }
 
 // __bao_worker(file, source, text, buffers): a new thread's id, for the operation that starts it.
@@ -345,6 +452,11 @@ void addWorkerFunctions(VM& vm, JSGlobalObject* global)
     add("__bao_terminate"_s, terminate, 1);
     add("__bao_boot"_s, boot, 0);
     add("__bao_wake"_s, wakeEngine, 0);
+    add("__bao_shared_env"_s, sharedEnvironment, 2);
+    add("__bao_share_env"_s, shareEnvironment, 3);
+    add("__bao_wasm_give"_s, giveModule, 1);
+    add("__bao_wasm_take"_s, takeModule, 1);
+    add("__bao_track"_s, track, 2);
 }
 
 static thread_local State* current = nullptr;
@@ -386,13 +498,18 @@ bool bao_worker_begin(int64_t id)
         }
     }
     s->file = file;
-    watchEngine();
+    if (!watchEngine())
+        return false;
     bool ok = createEngine();
     {
         Locker locker { bao::lock };
         Worker& worker = workers[id];
         worker.running = s;
         threads[id] = s;
+        for (auto& message : std::exchange(worker.early, { }))
+            s->inbox.push_back(WTF::move(message));
+        if (!s->inbox.empty())
+            wake(*s);
         if (worker.stopped)
             stop(worker);
     }
@@ -401,10 +518,16 @@ bool bao_worker_begin(int64_t id)
     return ok && !s->stopping;
 }
 
-// After its loop: says goodbye, gives the engine's memory back and answers the exit code.
+// After its loop: says goodbye, gives the engine's memory back and answers the exit code, or
+// NOT_STARTED (js/workers.js).
 int64_t bao_worker_end()
 {
     State& s = state();
+    if (s.engineFd < 0) {
+        Locker locker { bao::lock };
+        workers.erase(s.worker);
+        return -1000;
+    }
     if (!s.stopping && !s.failed)
         lastTurn();
     int64_t code = s.failed ? 1 : s.exitCode;
@@ -430,6 +553,8 @@ int64_t bao_worker_end()
         s.inbox.clear();
     }
     dropEngine();
+    for (int fd : s.files)
+        close(fd);
     // The task that watches this descriptor sees that nobody listens any more.
     uint64_t one = 1;
     [[maybe_unused]] auto n = write(s.engineFd, &one, sizeof one);
@@ -440,7 +565,8 @@ int64_t bao_worker_end()
 void bao_worker_gone()
 {
     RunLoop::setWakeUpCallback([] { });
-    close(state().engineFd);
+    if (state().engineFd >= 0)
+        close(state().engineFd);
     delete std::exchange(current, nullptr);
 }
 

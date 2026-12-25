@@ -280,13 +280,24 @@ class URLPattern {
 
 // Messages between two ports. A port whose other end is in another thread keeps this one alive
 // while something listens for its messages; one that has both here does not.
+const shown = (value) => (isObject(value) && Object.getPrototypeOf(value) === Object.prototype && !Object.keys(value).length ? '{}' : String(value));
+let messageEvent; // one that nobody else made, whose data may be undefined
 class MessageEvent extends Event {
-  #init; #ports;
-  constructor(type, init) { super(type, init); this.#init = init ?? {}; this.#ports = Object.freeze([...(init?.ports ?? [])]); }
-  get data() { return this.#init.data ?? null; }
-  get origin() { return this.#init.origin ?? ''; }
-  get lastEventId() { return this.#init.lastEventId ?? ''; }
-  get source() { return this.#init.source ?? null; }
+  #data; #origin; #lastEventId; #source; #ports;
+  constructor(type, init) {
+    super(type, init);
+    const { data = null, origin = '', lastEventId = '', source = null, ports = [] } = init ?? {}, wrong = (what, why) => new TypeError(`MessageEvent constructor: ${what} ${why}.`);
+    const port = (one, name) => { if (!(one instanceof MessagePort)) throw wrong(`Expected eventInitDict.${name} ("${shown(one)}")`, 'to be an instance of MessagePort'); return one; };
+    if (typeof ports?.[Symbol.iterator] !== 'function') throw wrong(`eventInitDict.ports (${shown(ports)})`, 'is not iterable');
+    [this.#data, this.#origin, this.#lastEventId] = [data, `${origin}`, `${lastEventId}`];
+    this.#source = source === null ? null : port(source, 'source');
+    this.#ports = Object.freeze(Array.from(ports, (one, i) => port(one, `ports[${i}]`)));
+  }
+  static { messageEvent = (type, { data, ports, origin }) => { const event = new MessageEvent(type, { ports, origin }); event.#data = data; return trustedEvent(event); }; }
+  get data() { return this.#data; }
+  get origin() { return this.#origin; }
+  get lastEventId() { return this.#lastEventId; }
+  get source() { return this.#source; }
   get ports() { return this.#ports; }
 }
 class ErrorEvent extends Event {
@@ -303,27 +314,39 @@ class ErrorEvent extends Event {
 // other end is in another thread has a number, `remote` (js/workers.js).
 let makingPort = null;
 const deliver = (end) => {
-  if (end.closed || !end.started || !end.queue.length) return;
-  end.port.dispatchEvent(trustedEvent(new MessageEvent('message', end.queue.shift())));
+  if (!end.started || !end.queue.length) return;
+  end.delivering = true;
+  try { end.port.dispatchEvent(messageEvent('message', end.queue.shift())); } finally { end.delivering = false; }
 };
-class MessagePort extends EventTarget {
-  #end; #handler = null; #run; #kept = 0; #loose = false; #wrapped = new Map();
+const listFrom = (given, name) => {
+  try { if (isObject(given)) return Array.from({ [Symbol.iterator]: () => { const iterator = given[Symbol.iterator](); if (typeof iterator.next !== 'function') throw iterator; return iterator; } }); } catch { /* below */ }
+  throw checks.make(TypeError, 'ERR_INVALID_ARG_TYPE', `Optional ${name} argument must be an iterable`);
+};
+const transferOf = (options) => {
+  if (options === undefined || options === null) return [];
+  if (!isObject(options)) return listFrom(options, 'transferList');
+  if (options[Symbol.iterator] !== undefined) return listFrom(options, 'transferList');
+  return options.transfer === undefined ? [] : listFrom(options.transfer, 'options.transfer');
+};
+const hybrid = new WeakMap(); // events of `emit`, whose Node listeners get the value itself
+class Port extends EventTarget {
+  #end; #handler = null; #run; #kept = 0; #wanted = false; #wrapped = new Map(); #told;
   constructor() {
-    if (!makingPort) throw new TypeError('Illegal constructor: use a MessageChannel');
     super();
     this.#end = makingPort;
     makingPort.port = this;
     makingPort = null;
+    this.#told = internal.hooks?.made('MESSAGEPORT', this);
   }
   static pair() {
     const [a, b] = [0, 1].map(() => ({ queue: [], started: false, closed: false }));
     a.other = b;
     b.other = a;
-    return [a, b].map((end) => { makingPort = end; return new MessagePort(); });
+    return [a, b].map(portOf);
   }
-  static of(end) { makingPort = end; return new MessagePort(); }
+  static of(end) { makingPort = end; return new Port(); }
   static end(port) { return port.#end; }
-  static takeEnd(port) { const end = port.#end; port.#end = null; port.#hold(); return end; }
+  static takeEnd(port) { const end = port.#end; port.#end = null; port.#hold(); port.#told?.(); return end; }
   static hold(port) { port?.#hold(); }
   static usable(port) { return !!port.#end; }
   static move(port) {
@@ -332,10 +355,11 @@ class MessagePort extends EventTarget {
     return portOf(end);
   }
   postMessage(message, options) {
-    if (!arguments.length) throw new TypeError('MessagePort: a message is needed');
-    const transfer = [...(typeof options?.[Symbol.iterator] === 'function' ? options : options?.transfer ?? [])], end = this.#end, other = end?.other;
-    if (transfer.includes(this)) throw new DOMException('A port cannot be sent through itself', 'DataCloneError');
-    const sent = cloneWith(message, transfer);
+    if (!arguments.length) throw checks.missing('message');
+    const transfer = transferOf(options), end = this.#end, other = end?.other;
+    if (transfer.includes(this)) throw new DOMException('Transfer list contains source port', 'DataCloneError');
+    const lost = other && transfer.includes(other.port), sent = cloneWith(message, transfer);
+    if (lost) return void process.emitWarning('The target port was posted to itself, and the communication channel was lost');
     if (end?.remote) { if (!end.closed) __bao_post(end.remote, ...pack(sent)); return; }
     if (!other || other.closed) return;
     other.queue.push(sent);
@@ -347,28 +371,38 @@ class MessagePort extends EventTarget {
     end.started = true;
     for (const _ of end.queue) setImmediate(() => deliver(end));
   }
-  // Both ends hear of it, as in Node. What was sent before still arrives at the other one.
-  close() {
+  // Both ends hear of it, as in Node. What was sent before still arrives at the other one, and at
+  // this one when it is closed while it hears of a message.
+  close(callback) {
     const end = this.#end, other = end?.other;
+    if (typeof callback === 'function') this.once('close', callback);
     if (!end) return;
     this.#end = null;
     end.closed = true;
+    if (!end.delivering) end.queue = [];
     this.#hold();
     if (end.remote) { remotes.delete(end.remote); __bao_post(end.remote); }
-    setImmediate(() => this.dispatchEvent(trustedEvent(new Event('close'))));
+    setImmediate(() => { this.#told?.(); this.dispatchEvent(trustedEvent(new Event('close'))); });
     if (!other) return;
     end.other = other.other = undefined;
-    setImmediate(() => other.port.dispatchEvent(trustedEvent(new Event('close'))));
+    setImmediate(() => { const { port } = other; if (port.#end === other && !other.queue.length) port.#end = null; port.#told?.(); port.dispatchEvent(trustedEvent(new Event('close'))); });
   }
   #hold() {
-    const wanted = !!this.#end?.remote && !this.#end.closed && !this.#loose && countListeners(this, 'message') > 0;
+    const wanted = !!this.#end?.remote && !this.#end.closed && this.#wanted;
     if (wanted === !!this.#kept) return;
     // A timer that is never due.
     if (wanted) __bao_timer(this.#kept = ++lastOperation, 1e12);
     else { __bao_timer_stop(this.#kept); this.#kept = 0; }
   }
-  addEventListener(...args) { super.addEventListener(...args); this.#hold(); }
-  removeEventListener(...args) { super.removeEventListener(...args); this.#hold(); }
+  // The first listener for messages holds the program, and the last one lets it go.
+  #count(change) {
+    const before = countListeners(this, 'message');
+    change();
+    const now = countListeners(this, 'message');
+    if (!before !== !now) { this.#wanted = now > 0; this.#hold(); }
+  }
+  addEventListener(...args) { this.#count(() => EventTarget.prototype.addEventListener.apply(this, args)); }
+  removeEventListener(...args) { this.#count(() => EventTarget.prototype.removeEventListener.apply(this, args)); }
   get onmessage() { return this.#handler; }
   set onmessage(handler) {
     this.#handler = typeof handler === 'function' ? handler : null;
@@ -377,52 +411,101 @@ class MessagePort extends EventTarget {
     this.addEventListener('message', this.#run);
     this.start();
   }
-  ref() { this.#loose = false; this.#hold(); return this; }
-  unref() { this.#loose = true; this.#hold(); return this; }
-  // As in Node, whose listeners get the data itself.
+  ref() { this.#wanted = true; this.#hold(); return this; }
+  unref() { this.#wanted = false; this.#hold(); return this; }
+  hasRef() { return !!this.#end && this.#wanted; }
+  // As in Node, whose listeners get the data itself. Without one, messages wait.
+  #rest() { if (this.#end && !countListeners(this, 'message')) this.#end.started = false; }
   #listen(type, listener, options) {
-    const wrapper = (event) => listener.call(this, type === 'message' || type === 'messageerror' ? event.data : event);
-    this.#wrapped.set(listener, wrapper);
-    this.addEventListener(type, wrapper, options);
+    type = `${type}`;
+    let all = this.#wrapped.get(type);
+    if (!all) this.#wrapped.set(type, all = new Map());
+    if (!all.has(listener)) {
+      const wrapper = (event) => {
+        if (options?.once) { all.delete(listener); if (type === 'message') this.#rest(); }
+        const value = hybrid.has(event) ? hybrid.get(event) : type === 'message' || type === 'messageerror' ? event.data : event;
+        if (typeof listener === 'function') listener.call(this, value); else listener.handleEvent(value);
+      };
+      all.set(listener, wrapper);
+      this.addEventListener(type, wrapper, options);
+    }
     if (type === 'message') this.start();
     return this;
   }
   on(type, listener) { return this.#listen(type, listener); }
   once(type, listener) { return this.#listen(type, listener, { once: true }); }
-  off(type, listener) { this.removeEventListener(type, this.#wrapped.get(listener) ?? listener); return this; }
+  off(type, listener) {
+    const all = this.#wrapped.get(`${type}`);
+    this.removeEventListener(type, all?.get(listener) ?? listener);
+    all?.delete(listener);
+    if (type === 'message') this.#rest();
+    return this;
+  }
   addListener(type, listener) { return this.on(type, listener); }
   removeListener(type, listener) { return this.off(type, listener); }
+  removeAllListeners(type) { for (const name of type === undefined ? [...this.#wrapped.keys()] : [`${type}`]) for (const listener of [...this.#wrapped.get(name)?.keys() ?? []]) this.off(name, listener); return this; }
+  emit(type, value) {
+    const event = type === 'message' || type === 'messageerror' ? messageEvent(type, { data: value }) : new CustomEvent(type, { detail: value }), any = countListeners(this, type) > 0;
+    hybrid.set(event, value);
+    this.dispatchEvent(event);
+    return any;
+  }
+  eventNames() { return [...this.#wrapped].filter(([, all]) => all.size).map(([name]) => name); }
   listenerCount(type) { return countListeners(this, type); }
+  [Symbol.for('nodejs.util.inspect.custom')]() {
+    if (!(#end in this)) return this;
+    const active = !!this.#end && !this.#end.closed;
+    return Object.assign(Object.create(MessagePort.prototype), active ? { active, refed: this.#wanted } : { active }, this);
+  }
   get [Symbol.toStringTag]() { return 'MessagePort'; }
 }
-for (const type of ['messageerror', 'close']) eventAttribute(MessagePort, type);
-const { pair: portPair, usable: portUsable, move: movePort, of: portOf, end: endOf, takeEnd, hold: holdPort } = MessagePort;
-for (const name of ['pair', 'usable', 'move', 'of', 'end', 'takeEnd', 'hold']) Reflect.deleteProperty(MessagePort, name);
-class MessageChannel {
-  constructor() { [this.port1, this.port2] = portPair(); }
+for (const type of ['messageerror', 'close']) eventAttribute(Port, type);
+const { pair: portPair, usable: portUsable, move: movePort, of: portOf, end: endOf, takeEnd, hold: holdPort } = Port;
+{ // What Node's ports inherit has a prototype of its own.
+  const inherited = Object.create(EventTarget.prototype);
+  for (const name of ['addEventListener', 'removeEventListener', 'on', 'once', 'off', 'addListener', 'removeListener', 'removeAllListeners', 'emit', 'eventNames', 'listenerCount', 'onclose']) {
+    Object.defineProperty(inherited, name, Object.getOwnPropertyDescriptor(Port.prototype, name));
+    delete Port.prototype[name];
+  }
+  Object.setPrototypeOf(Port.prototype, inherited);
 }
+// Functions, for the errors of a call without `new`.
+function MessagePort() { throw checks.make(TypeError, 'ERR_CONSTRUCT_CALL_INVALID', 'Constructor cannot be called'); }
+function MessageChannel() {
+  if (!new.target) throw checks.make(TypeError, 'ERR_CONSTRUCT_CALL_REQUIRED', 'Cannot call constructor without `new`');
+  [this.port1, this.port2] = portPair();
+}
+Object.setPrototypeOf(MessagePort, EventTarget);
+Object.defineProperty(MessagePort, 'prototype', { value: Port.prototype, writable: false });
+Object.defineProperty(MessagePort.prototype, 'constructor', { value: MessagePort, writable: true, configurable: true });
+Object.defineProperty(MessageChannel, 'prototype', { writable: false });
+Object.defineProperty(MessageChannel.prototype, Symbol.toStringTag, { value: 'MessageChannel', configurable: true });
 const channels = new Map();
 let heardBroadcast; // what another thread sent to all, by name
+let takeBroadcast; // the next message, for one that is not listened to
 class BroadcastChannel extends EventTarget {
-  #name; #closed = false; #loose = false; #kept = 0;
+  #name; #closed = false; #loose = false; #kept = 0; #queue = [];
   constructor(name) {
-    if (!arguments.length) throw new TypeError('BroadcastChannel: a name is needed');
+    if (!arguments.length) throw checks.missing('name');
     super();
-    this.#name = `${name}`;
+    this.#name = asText(name);
     if (!channels.has(this.#name)) channels.set(this.#name, new Set());
     channels.get(this.#name).add(this);
   }
-  get name() { return this.#name; }
+  static #check(it) { if (!isObject(it) || !(#name in it)) throw checks.make(TypeError, 'ERR_INVALID_THIS', 'Value of "this" must be of type BroadcastChannel'); return it; }
+  get name() { return BroadcastChannel.#check(this).#name; }
   postMessage(message) {
-    if (!arguments.length) throw new TypeError('BroadcastChannel: a message is needed');
-    if (this.#closed) throw new DOMException('The channel is closed', 'InvalidStateError');
+    BroadcastChannel.#check(this);
+    if (!arguments.length) throw checks.missing('message');
+    if (this.#closed) throw new DOMException('BroadcastChannel is closed.', 'InvalidStateError');
     for (const other of channels.get(this.#name)) if (other !== this) other.#hear(structuredClone(message));
-    for (const thread of __bao_threads()) __bao_broadcast(thread, this.#name, ...pack(cloneWith(message, [])));
+    for (const thread of __bao_threads()) __bao_broadcast(thread, `#${this.#name}`, ...pack(cloneWith(message, [])));
   }
   #hear(data) {
-    const origin = globalThis.location?.origin;
-    setImmediate(() => { if (!this.#closed) this.dispatchEvent(trustedEvent(new MessageEvent('message', { data, origin }))); });
+    this.#queue.push({ data, origin: globalThis.location?.origin });
+    setImmediate(() => { if (!this.#closed && this.#queue.length) this.dispatchEvent(messageEvent('message', this.#queue.shift())); });
   }
+  static { takeBroadcast = (channel) => (#name in channel ? channel.#queue.shift() : undefined); }
   static { heardBroadcast = (name, data) => { const all = [...channels.get(name) ?? []]; all.forEach((channel, i) => channel.#hear(i ? structuredClone(data) : data)); }; }
   // As in Node, one that listens keeps the program alive until it is closed.
   #hold() {
@@ -433,9 +516,12 @@ class BroadcastChannel extends EventTarget {
   }
   addEventListener(...args) { super.addEventListener(...args); this.#hold(); }
   removeEventListener(...args) { super.removeEventListener(...args); this.#hold(); }
-  ref() { this.#loose = false; this.#hold(); return this; }
-  unref() { this.#loose = true; this.#hold(); return this; }
-  close() { this.#closed = true; this.#hold(); channels.get(this.#name).delete(this); }
+  ref() { BroadcastChannel.#check(this).#loose = false; this.#hold(); return this; }
+  unref() { BroadcastChannel.#check(this).#loose = true; this.#hold(); return this; }
+  close() { BroadcastChannel.#check(this).#closed = true; this.#hold(); channels.get(this.#name).delete(this); }
+  [Symbol.for('nodejs.util.inspect.custom')](depth, options, inspect) { return !(#name in this) ? this : depth < 0 ? 'BroadcastChannel' : `BroadcastChannel ${inspect({ name: this.#name, active: !this.#closed }, options)}`; }
+  get [Symbol.toStringTag]() { return 'BroadcastChannel'; }
 }
 for (const type of ['message', 'messageerror']) eventAttribute(BroadcastChannel, type);
 expose({ URLPattern, MessageEvent, ErrorEvent, MessagePort, MessageChannel, BroadcastChannel, reportError: (error) => uncaught(error) });
+platform.delete(MessageChannel.prototype); // an object with two ports, which cannot be cloned themselves

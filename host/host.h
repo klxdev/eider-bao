@@ -98,6 +98,7 @@ struct State {
     int engineFd = -1;                     // wakes the event loop, once engineWoken is set
     std::atomic<bool> engineWoken { false };
     std::atomic<bool> stopping { false };  // a worker that runs no more JavaScript
+    std::unordered_set<int> files;         // open in a worker, which closes them when it ends
     std::deque<Message> inbox;             // under the lock of host/workers.cpp
 };
 
@@ -132,7 +133,7 @@ void printError(JSC::JSGlobalObject*, JSC::JSValue);
 bool programHandles(JSC::JSGlobalObject*, JSC::JSValue, JSC::JSPromise* = nullptr);
 
 // Lets the engine's run loop wake the event loop. Call once, before the VM exists.
-void watchEngine();
+bool watchEngine(); // false if the process may open no more files
 // Loads and evaluates the program's module, as the first turn.
 void start(const char* file);
 [[noreturn]] void finish(int code);

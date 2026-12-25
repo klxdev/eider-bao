@@ -2,7 +2,7 @@
 // made of. A message between threads is a text and buffers (host/workers.cpp). The text is JSON: a
 // list of the objects, each with its kind, in which [n] is the object number n and everything
 // that JSON lacks is a list that starts with a letter.
-const WORKER = 23;
+const WORKER = 23, NOT_STARTED = -1000;
 const { stringify: toJSON, parse: fromJSON } = JSON;
 const pack = ({ data, ports }) => {
   const nodes = [], buffers = [], seen = new Map();
@@ -33,6 +33,8 @@ const pack = ({ data, ports }) => {
       if (isA(v, Date)) return ['d', put(+v)];
       if (isA(v, RegExp)) return ['r', v.source, v.flags];
       if (v instanceof MessagePort) return ['p', exportPort(v)];
+      if (internal.fileHandles?.is(v)) return ['F', internal.fileHandles.take(v)];
+      if (isWasm(v)) return ['W', __bao_wasm_give(v)];
       if (v instanceof DOMException) return ['D', v.message, v.name];
       if (Error.isError(v)) return ['e', v.name, Object.hasOwn(v, 'message') ? v.message : null, `${v.stack ?? ''}`, ...('cause' in v ? [put(v.cause)] : [])];
       if (v instanceof File) return ['f', put(blobBytes(v).slice().buffer), v.type, v.name, v.lastModified];
@@ -71,6 +73,8 @@ const unpack = (text, buffers) => {
       case 'd': return keep(new Date(get(rest[0])));
       case 'r': return keep(new RegExp(rest[0], rest[1]));
       case 'p': return keep(importPort(rest[0]));
+      case 'F': requireBuiltin('fs'); return keep(internal.fileHandles.make(rest[0]));
+      case 'W': return keep(__bao_wasm_take(rest[0]));
       case 'D': return keep(new DOMException(...rest));
       case 'e': {
         const e = keep(new (ERRORS[rest[0]] ?? Error)(...(rest[1] === null ? [] : [rest[1]])));
@@ -117,29 +121,32 @@ const importPort = (id) => {
   return port;
 };
 __bao_on_message((id, text, buffers) => {
-  if (typeof id === 'string') return heardBroadcast(id.slice(1), unpack(text, buffers).data);
+  if (typeof id === 'string') return (id[0] === '#' ? heardBroadcast : internal.heardThread)(id.slice(1), unpack(text, buffers).data);
   const end = remotes.get(id);
   if (!end) return;
   if (text === undefined) {
     remotes.delete(id);
     end.closed = true;
     holdPort(end.port);
-    return void end.port.dispatchEvent(trustedEvent(new Event('close')));
+    // After the messages that are on their way to its listeners.
+    return void setImmediate(() => { if (end.port && !end.started && !end.queue.length) takeEnd(end.port); end.port.dispatchEvent(trustedEvent(new Event('close'))); });
   }
   let message;
-  try { message = unpack(text, buffers); } catch (error) { return void end.port.dispatchEvent(trustedEvent(new MessageEvent('messageerror', { data: error }))); }
+  try { message = unpack(text, buffers); } catch (error) { return void end.port.dispatchEvent(messageEvent('messageerror', { data: error })); }
   end.queue.push(message);
   deliver(end);
 });
 // The next message of a port that is not listened to.
 internal.takeMessage = (port) => {
+  if (port instanceof BroadcastChannel) return takeBroadcast(port);
   const end = endOf(port);
   if (!end) return undefined;
   if (end.queue.length) return end.queue.shift();
   const next = end.remote && __bao_receive(end.remote);
   return next && unpack(...next);
 };
-const sendTo = (id, message, transfer) => __bao_post(id, ...pack(cloneWith(message, transfer)));
+// Answers whether there is such a thread.
+internal.sendToThread = (thread, name, message, transfer) => __bao_broadcast(Number(thread), name, ...pack(cloneWith(message, transfer)));
 
 if (typeof SharedArrayBuffer === 'function') {
   // The engine's timer for a time limit does not wake the event loop, so one of ours does.
@@ -156,31 +163,44 @@ if (typeof SharedArrayBuffer === 'function') {
 
 // Starts a thread. `hear` has what happens to it: online, error(error), exit(code). `file` is a path,
 // or a name when `source` is given.
-const startWorker = ({ file, source, kind, data, transfer = [], name = '', env: variables, argv = [], execArgv = [], shared }, hear) => {
+const startWorker = ({ file, source, kind, data, transfer = [], name = '', env: variables, argv = [], execArgv = [], shared, sharedEnv, stdin, trackFiles, limits }, hear) => {
   const { port1: port, port2: inside } = new MessageChannel(), { port1: control, port2: controlInside } = new MessageChannel();
-  const boot = cloneWith({ data, port: inside, control: controlInside, kind, name, env: { ...(variables ?? env) }, argv: argv.map(String), execArgv, shared }, [inside, controlInside, ...transfer]);
+  const boot = cloneWith({ data, port: inside, control: controlInside, kind, name, env: { ...(variables ?? env) }, argv: argv.map(String), execArgv, shared, sharedEnv, stdin, trackFiles, limits }, [inside, controlInside, ...transfer]);
   // What the program gives is a message of its own, which is read when the other side can make everything.
   const [text, buffers] = pack({ data: boot.data.data, ports: [] });
   boot.data.data = { text, buffers };
   const thread = __bao_worker(file, source, ...pack({ data: boot.data, ports: [] }));
-  const told = ({ data: { type, error } }) => hear[type]?.(error);
+  const asked = new Map();
+  let lastAsked = 0;
+  const told = ({ data: message }) => {
+    if (message.type !== 'answer') return hear[message.type]?.(message);
+    asked.get(message.id)?.(message.value);
+    asked.delete(message.id);
+  };
   control.addEventListener('message', told);
   control.start();
   const ended = operation(WORKER, thread), id = operation.last();
   const exited = ended.then((bytes) => {
     // What it said last comes before the news of its end.
-    for (const [one, take] of [[port, (m) => port.dispatchEvent(trustedEvent(new MessageEvent('message', m)))], [control, told]]) {
+    for (const [one, take] of [[port, (m) => port.dispatchEvent(messageEvent('message', m))], [control, told]]) {
       if (one === port && !endOf(port)?.started) continue;
       for (let m; (m = internal.takeMessage(one));) take(m);
     }
-    const code = Number(__bao_decode(bytes, false));
+    let code = Number(__bao_decode(bytes, false));
+    if (code === NOT_STARTED) {
+      code = 1;
+      hear.error?.({ error: checks.make(Error, 'ERR_WORKER_INIT_FAILED', 'Worker initialization failure: EMFILE') });
+    }
     control.close();
+    for (const answer of asked.values()) answer();
     hear.exit?.(code);
     return code;
   });
   port.unref();
   control.unref();
-  return { port, thread, exited, terminate() { __bao_terminate(thread); return exited; }, hold: (on) => __bao_hold(id, on) };
+  // What the thread says about itself; undefined when it is over.
+  const ask = (what) => new Promise((resolve) => { asked.set(++lastAsked, resolve); control.postMessage({ type: 'ask', id: lastAsked, what }); });
+  return { port, thread, exited, ask, tell: (message) => control.postMessage(message), terminate() { __bao_terminate(thread); return exited; }, hold: (on) => __bao_hold(id, on) };
 };
 
 // Worker as the web has it. A path is relative to the working directory; `new URL('./x.ts',
@@ -198,14 +218,14 @@ class Worker extends EventTarget {
     } else file = requireBuiltin('path').resolve(file.startsWith('file:') ? requireBuiltin('url').fileURLToPath(file) : file);
     this.#worker = startWorker({ file, source, kind: 'web', name: `${name}`, env, argv }, {
       online: () => this.dispatchEvent(trustedEvent(new Event('open'))),
-      error: (error) => {
-        const event = new ErrorEvent('error', { message: error instanceof Error ? `${error.name}: ${error.message}` : String(error), error, cancelable: true });
+      error: (told) => {
+        const error = errorOf(told), event = new ErrorEvent('error', { message: error instanceof Error ? `${error.name}: ${error.message}` : String(error), error, cancelable: true });
         if (this.dispatchEvent(trustedEvent(event)) && !this.onerror) __bao_error(error);
       },
       exit: (code) => { this.#over = true; this.dispatchEvent(trustedEvent(new CloseEvent('close', { code, wasClean: code === 0 }))); },
     });
     const { port } = this.#worker;
-    for (const type of ['message', 'messageerror']) port.addEventListener(type, ({ data, ports }) => this.dispatchEvent(trustedEvent(new MessageEvent(type, { data, ports }))));
+    for (const type of ['message', 'messageerror']) port.addEventListener(type, ({ data, ports }) => this.dispatchEvent(messageEvent(type, { data, ports })));
     port.unref();
     port.start();
     if (!ref) this.unref();
@@ -225,20 +245,67 @@ const dataText = (url) => {
   return /;\s*base64\s*$/i.test(type) ? __bao_decode(fromText(atob(decodeURIComponent(body)), 'latin1'), false) : decodeURIComponent(body);
 };
 
+// An error on its way out of a thread, with what the program has put on it.
+const tellError = (control, error) => {
+  const send = (more) => { control.postMessage({ type: 'error', ...more }); };
+  if (typeof error === 'symbol') return send({ symbol: Symbol.keyFor(error) ?? error.description ?? '', error: Symbol.keyFor(error) !== undefined });
+  const more = {};
+  if (Error.isError(error)) {
+    for (const key of Object.keys(error)) try { more[key] = cloneWith(error[key], []).data; } catch { /* it stays here */ }
+    try { if (error.name !== 'Error' && !Object.hasOwn(ERRORS, error.name)) more.name = `${error.name}`; } catch { /* a getter */ }
+    if (typeof Error.prepareStackTrace === 'function') try { more.stack = `${preparedStack(error)}`; } catch { more.stack = undefined; }
+  }
+  try { send({ error, more }); } catch {
+    let text = 'an error that cannot be told';
+    try { text = Error.isError(error) ? `${error.message}` : inspect(error); } catch { /* its own code failed */ }
+    send({ error: Object.assign(new Error(text), Error.isError(error) && { stack: `${error.stack}` }), more });
+  }
+};
+const errorOf = ({ error, symbol, more = {} }) => {
+  if (symbol !== undefined) return error ? Symbol.for(symbol) : Symbol(symbol);
+  for (const key of Object.keys(more)) Object.defineProperty(error, key, { value: more[key], writable: true, enumerable: key !== 'stack' && key !== 'name', configurable: true });
+  return error;
+};
+
 const booted = __bao_boot();
 if (booted) {
-  const { data: { data, port, control, kind, name, env: variables, argv, execArgv, shared } } = unpack(booted[0], booted[1]);
+  const { data: { data, port, control, kind, name, env: variables, argv, execArgv, shared, sharedEnv, stdin, trackFiles, limits } } = unpack(booted[0], booted[1]);
   for (const key of Object.keys(env)) delete env[key];
   Object.assign(env, variables);
-  process.argv.splice(2, Infinity, ...argv);
+  if (sharedEnv) joinEnv(sharedEnv);
+  process.argv.splice(kind === 'node' ? 1 : 2, Infinity, ...argv);
   process.execArgv = execArgv;
   let given;
-  internal.worker = { get data() { return (given ??= unpack(data.text, data.buffers)).data; }, port, thread: booted[2], name, kind, shared };
-  // What nothing here has caught ends this thread, and is an error of the Worker outside.
-  internal.workerFailed = (error) => {
-    try { control.postMessage({ type: 'error', error }); } catch { control.postMessage({ type: 'error', error: error instanceof Error ? Object.assign(new Error(error.message), { stack: error.stack }) : new Error(String(error)) }); }
-    process.exit(1);
+  internal.worker = { stdin, trackFiles, limits, control, get data() { return (given ??= unpack(data.text, data.buffers)).data; }, port, thread: booted[2], name, kind, shared };
+  // What nothing here has caught ends this thread, and is an error of the Worker outside. After
+  // `failed`, a listener of the program's threw it.
+  internal.workerFailed = (error, failed) => {
+    if (!exiting) {
+      exiting = true;
+      process.exitCode = 1;
+      if (!failed) try { process.emit('exit', 1); } catch { /* the first error counts */ }
+    }
+    tellError(control, error);
+    process.reallyExit(exitCode);
   };
+  control.addEventListener('message', ({ data: message }) => {
+    if (message.type === 'ask') control.postMessage({ type: 'answer', id: message.id, value: message.what === 'cpu' ? process.threadCpuUsage() : requireBuiltin('v8').getHeapStatistics() });
+    else internal.workerStreams?.hear(message);
+  });
+  control.start();
+  control.unref();
+  if (kind === 'node') {
+    // To the Worker outside, which writes it or gives it to who reads there.
+    internal.write = (fd, text) => { const stream = standardMade[fd]; if (stream) stream.write(text); else control.postMessage({ type: 'output', stream: fd, chunk: text, encoding: 'utf8' }); };
+    const stream = (fd) => once(() => (standardMade[fd] = (requireBuiltin('worker_threads'), internal.workerStreams.make(fd))));
+    Object.assign(standard, { stdin: stream(0), stdout: stream(1), stderr: stream(2) });
+    const refuse = (what) => () => { throw checks.make(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', `process.${what} is not supported in workers`); }, channel = 'NODE_CHANNEL_FD' in env;
+    for (const name of ['abort', 'chdir', ...(channel ? ['send', 'disconnect'] : []), 'setuid', 'seteuid', 'setgid', 'setegid', 'setgroups', 'initgroups']) process[name] = Object.assign(refuse(`${name}()`), { disabled: true });
+    if (channel) for (const name of ['channel', 'connected']) Object.defineProperty(process, name, { get: refuse(name), configurable: true });
+    process._fatalException = (error) => dealWith(error);
+    process.traceProcessWarnings ||= execArgv.includes('--trace-warnings');
+    if (execArgv.includes('--no-warnings')) env.NODE_NO_WARNINGS = '1';
+  }
   control.postMessage({ type: 'online' });
   // The scope of a worker in the web. Its events are those of the port.
   const scope = {
@@ -252,4 +319,4 @@ if (booted) {
   for (const [key, value] of Object.entries(scope)) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
   for (const type of ['onmessage', 'onmessageerror']) Object.defineProperty(globalThis, type, { get: () => port[type], set: (handler) => { port[type] = handler; }, configurable: true });
 }
-Object.assign(internal, { startWorker, pack, unpack });
+Object.assign(internal, { startWorker, pack, unpack, errorOf });

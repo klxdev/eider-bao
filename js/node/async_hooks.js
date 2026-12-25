@@ -58,7 +58,9 @@ const wrap = (type, resource, callback, once) => {
   };
 };
 const drop = (resource) => { const id = ids.get(resource); if (id !== undefined && ids.delete(resource)) gone(id); };
-const watch = () => { globalThis.__bao_internal.hooks = hooks.length ? { wrap, drop, settle } : null; };
+// Something that is there for a while; answers what to call when it is gone.
+const madeOne = (type, resource) => { const id = ++lastId; ids.set(resource, id); call('init', id, type, now.id, resource); return () => drop(resource); };
+const watch = () => { globalThis.__bao_internal.hooks = hooks.length ? { wrap, drop, settle, made: madeOne } : null; };
 
 class AsyncHook {
   constructor(callbacks) { for (const kind of kinds) this[kind] = callbacks[kind]; }

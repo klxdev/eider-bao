@@ -256,7 +256,7 @@ const moreCaptures = [];
 // The environment, which holds only text.
 const asText = (value) => { if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return `${value}`; };
 const setTimeZone = (name) => { if (!internal.worker) __bao_timezone(name && name.replace(/^:/, '')); };
-const environment = new Proxy(env, {
+const envTraps = {
   set(target, name, value) {
     [name, value] = [asText(name), asText(value)];
     if (name) target[name] = value;
@@ -270,7 +270,39 @@ const environment = new Proxy(env, {
     if (!given.configurable || !given.writable || !given.enumerable) throw wrong('only accepts a configurable, writable, and enumerable data descriptor');
     return Reflect.defineProperty(target, asText(name), { ...given, value: asText(given.value) });
   },
-});
+};
+const environment = new Proxy(env, envTraps);
+// SHARE_ENV of node:worker_threads: the host keeps the variables for the threads that share them, and
+// each reads them again when another has changed one.
+let envShared = 0;
+const joinEnv = (id) => {
+  envShared = id;
+  let seen = -1;
+  const read = () => {
+    const found = __bao_shared_env(id, seen);
+    if (!found) return;
+    seen = found[0];
+    for (const key of Object.keys(env)) delete env[key];
+    for (let i = 1; i < found.length; i += 2) env[found[i]] = found[i + 1];
+  };
+  const { set, deleteProperty, defineProperty } = envTraps, write = (name) => { __bao_share_env(id, name, env[name]); return true; };
+  Object.assign(envTraps, {
+    get(target, name) { read(); return target[name]; }, has(target, name) { read(); return name in target; }, ownKeys(target) { read(); return Reflect.ownKeys(target); },
+    getOwnPropertyDescriptor(target, name) { read(); return Reflect.getOwnPropertyDescriptor(target, name); },
+    set(target, name, value) { read(); return set(target, name, value) && write(`${name}`); },
+    deleteProperty(target, name) { read(); return deleteProperty(target, name) && (typeof name === 'symbol' || write(name)); },
+    defineProperty(target, name, given) { read(); return defineProperty(target, name, given) && write(`${name}`); },
+  });
+  read();
+};
+internal.shareEnv = () => {
+  if (!envShared) {
+    const id = __bao_shared_env();
+    for (const name of Object.keys(env)) __bao_share_env(id, name, env[name]);
+    joinEnv(id);
+  }
+  return envShared;
+};
 // process.finalization: functions for the end of the program, for objects that still exist by then.
 const makeFinalization = () => {
   const kept = { exit: new Set(), beforeExit: new Set() }, run = {};
@@ -460,7 +492,7 @@ const process = {
       if (process.throwDeprecation) return void process.nextTick(() => { throw warning; });
     }
     process.nextTick(() => {
-      if (process.env.NODE_NO_WARNINGS !== '1') __bao_write(2, `(bao) ${warning.code ? `[${warning.code}] ` : ''}${(process.traceProcessWarnings || (process.traceDeprecation && warning.name === 'DeprecationWarning')) && warning.stack ? warning.stack : typeof warning.toString === 'function' ? warning : Error.prototype.toString.call(warning)}${typeof warning.detail === 'string' ? `\n${warning.detail}` : ''}\n`);
+      if (process.env.NODE_NO_WARNINGS !== '1') internal.write(2, `(bao) ${warning.code ? `[${warning.code}] ` : ''}${(process.traceProcessWarnings || (process.traceDeprecation && warning.name === 'DeprecationWarning')) && warning.stack ? `${warning.name}: ${warning.message}\n${warning.stack}` : typeof warning.toString === 'function' ? warning : Error.prototype.toString.call(warning)}${typeof warning.detail === 'string' ? `\n${warning.detail}` : ''}\n`);
       process.emit('warning', warning);
     });
   },
@@ -497,7 +529,7 @@ Object.defineProperty(process, 'addTo', {
 });
 Object.defineProperty(process, Symbol.toStringTag, { value: 'process' });
 // Whether the program itself deals with an error that nothing caught.
-__bao_on_error((error, promise) => {
+const dealWith = (error, promise) => {
   if (promise && process.listenerCount('unhandledRejection')) return process.emit('unhandledRejection', error, promise);
   const origin = promise ? 'unhandledRejection' : 'uncaughtException';
   process.emit('uncaughtExceptionMonitor', error, origin);
@@ -506,6 +538,11 @@ __bao_on_error((error, promise) => {
   if (moreCaptures.some((one) => one(error, origin) === true)) return handled();
   if (process.emit('uncaughtException', error, origin)) return handled();
   return internal.worker ? internal.workerFailed(error) ?? true : false;
+};
+__bao_on_error((error, promise) => {
+  if (!internal.worker) return dealWith(error, promise);
+  if (internal.worker.kind === 'node' && typeof process._fatalException !== 'function') process.reallyExit(6);
+  try { return dealWith(error, promise); } catch (thrown) { return internal.workerFailed(thrown, true) ?? true; }
 });
 __bao_at_exit((code, idle) => {
   if (exiting) return false;
@@ -521,7 +558,9 @@ const captureStackTrace = Error.captureStackTrace;
 Error.stackTraceLimit ??= 10;
 Error.captureStackTrace = (object, from) => {
   captureStackTrace(object, from);
-  if (typeof Error.prepareStackTrace !== 'function') return;
+  if (typeof Error.prepareStackTrace === 'function') Object.defineProperty(object, 'stack', { value: preparedStack(object), writable: true, configurable: true });
+};
+const preparedStack = (object) => {
   const sites = String(object.stack).split('\n').flatMap((line) => {
     const [, name, file, row, column] = /^(.*?)@(.*?)(?::(\d+):(\d+))?$/.exec(line) ?? [];
     if (file === undefined || file.startsWith('bao:')) return [];
@@ -533,5 +572,5 @@ Error.captureStackTrace = (object, from) => {
       toString: () => `${name || '<anonymous>'} (${file}:${row}:${column})`,
     }];
   });
-  Object.defineProperty(object, 'stack', { value: Error.prepareStackTrace(object, sites), writable: true, configurable: true });
+  return Error.prepareStackTrace(object, sites);
 };

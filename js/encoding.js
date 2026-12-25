@@ -144,15 +144,21 @@ const isTracking = ({ buffer, byteLength }, view) => {
   buffer.resize(more);
   try { return view.byteLength !== byteLength; } finally { buffer.resize(size); }
 };
+// What node:worker_threads has marked.
+const untransferable = new WeakSet(), uncloneable = new WeakSet();
+const isWasm = (v) => typeof WebAssembly === 'object' && Object.prototype.toString.call(v) === '[object WebAssembly.Module]' && v instanceof WebAssembly.Module;
 // The copy of a value, and the new ports for those in the transfer list, in its order.
 const cloneWith = (value, transfer) => {
   const seen = new Map(), refuse = (what) => { throw new DOMException(`${what} could not be cloned.`, 'DataCloneError'); };
-  if (new Set(transfer).size !== transfer.length) throw new DOMException('An object is there twice in the transfer list', 'DataCloneError');
+  const wrong = (why) => { throw new DOMException(why, 'DataCloneError'); }, isHandle = (one) => !!internal.fileHandles?.is(one);
+  const twice = transfer.find((one, i) => transfer.indexOf(one) !== i);
+  if (twice !== undefined) wrong(`Transfer list contains duplicate ${isA(twice, ArrayBuffer) ? 'ArrayBuffer' : twice instanceof MessagePort ? 'MessagePort' : 'host object'}`);
   const check = (one) => {
-    if (isA(one, ArrayBuffer)) {
-      if (one.detached) throw new DOMException('The buffer is detached', 'DataCloneError');
-    } else if (!(one instanceof MessagePort)) throw new DOMException('The value cannot be transferred', 'DataCloneError');
-    else if (!portUsable(one)) throw new DOMException('The port is closed or was transferred', 'DataCloneError');
+    if (isObject(one) && untransferable.has(one)) wrong('Cannot transfer object of unsupported type.');
+    if (isA(one, ArrayBuffer)) { if (one.detached) wrong('An ArrayBuffer is detached and could not be cloned.'); }
+    else if (one instanceof MessagePort) { if (!portUsable(one)) wrong('MessagePort in transfer list is already detached'); }
+    else if (!isHandle(one)) wrong('The value cannot be transferred');
+    else if (!internal.fileHandles.free(one)) wrong('Cannot transfer FileHandle while in use');
   };
   transfer.forEach(check);
   const clone = (v) => {
@@ -160,7 +166,8 @@ const cloneWith = (value, transfer) => {
     if (!isObject(v)) return v;
     if (seen.has(v)) return seen.get(v);
     const keep = (copy) => { seen.set(v, copy); return copy; };
-    if (transfer.includes(v)) { check(v); return keep(isA(v, ArrayBuffer) ? v.transfer() : movePort(v)); }
+    if (transfer.includes(v)) { check(v); return keep(isA(v, ArrayBuffer) ? v.transfer() : isHandle(v) ? internal.fileHandles.move(v) : movePort(v)); }
+    if (uncloneable.has(v) && !isArrayBuffer(v) && !ArrayBuffer.isView(v)) wrong('Cannot clone object of unsupported type.');
     const prototype = Object.getPrototypeOf(v);
     if (prototype !== Object.prototype && !Array.isArray(v)) {
       if (isA(v, Date)) return keep(new Date(+v));
@@ -203,6 +210,8 @@ const cloneWith = (value, transfer) => {
       if (v instanceof Blob) return keep(giveBlob(blobBytes(v), v.type));
       if (isWebKey(v)) return keep(copyKey(v));
       if (internal.keyObjects?.is(v)) return keep(internal.keyObjects.make(internal.keyObjects.parts(v)));
+      if (v instanceof MessagePort || isHandle(v)) wrong('Object that needs transfer was found in message but not listed in transferList');
+      if (isWasm(v)) return keep(v);
       if (v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet || v instanceof WeakRef) refuse(Object.prototype.toString.call(v));
       for (let p = prototype; p; p = Object.getPrototypeOf(p)) if (platform.has(p)) refuse(Object.prototype.toString.call(v));
     }
@@ -213,7 +222,7 @@ const cloneWith = (value, transfer) => {
   const data = clone(value), ports = [];
   for (const one of transfer) {
     const moved = seen.get(one);
-    if (isA(one, ArrayBuffer)) { if (!moved) { check(one); one.transfer(); } } else { if (!moved) check(one); ports.push(moved ?? movePort(one)); }
+    if (isA(one, ArrayBuffer)) { if (!moved) { check(one); one.transfer(); } } else if (isHandle(one)) { if (!moved) internal.fileHandles.move(one); } else { if (!moved) check(one); ports.push(moved ?? movePort(one)); }
   }
   return { data, ports };
 };
@@ -221,5 +230,5 @@ function structuredClone(value, options) {
   if (!arguments.length) throw new TypeError('structuredClone: a value is needed');
   return cloneWith(value, [...(options?.transfer ?? [])]).data;
 }
-internal.viewOf = viewOf;
+Object.assign(internal, { viewOf, untransferable, uncloneable });
 expose({ TextEncoder, TextDecoder, atob, btoa, structuredClone });

@@ -176,7 +176,10 @@ static void suitOneCPU()
     initializeEngine();
     bao::state().file = name;
     bao::state().arguments = std::move(arguments);
-    bao::watchEngine();
+    if (!bao::watchEngine()) {
+        perror("bao: eventfd");
+        bao::finish(1);
+    }
     bao::registerThread();
     if (!bao::createEngine())
         bao::finish(1);

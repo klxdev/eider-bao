@@ -1,0 +1,42 @@
+[ 'one\ntwo\nthree\nlast\n', 'wrong\n' ]
+one
+two
+three
+last
+true
+end
+[ 'b', 'a', false, 'yes' ] yes
+[ { hello: 1 }, 0 ]
+ERR_WORKER_MESSAGING_ERRORED
+ERR_WORKER_MESSAGING_FAILED
+ERR_WORKER_MESSAGING_FAILED
+ERR_WORKER_MESSAGING_SAME_THREAD
+fails [ 'RangeError', 'told', 'E_TOLD', [ 1 ], undefined ] 1 -1 null
+symbol true 1 -1 null
+exit 1 1
+leaves [ 'Error', 'ends with 0', undefined, undefined, undefined ] 0 -1 null
+EBADF
+still open
+[ 'ERR_WORKER_UNSUPPORTED_OPERATION', true, 'mine' ]
+42
+from a URL
+0
+true
+1
+42 { a: 1 }
+MessagePort { active: true, refed: false } true true
+TypeError ERR_CONSTRUCT_CALL_INVALID Constructor cannot be called
+TypeError ERR_CONSTRUCT_CALL_REQUIRED Cannot call constructor without `new`
+TypeError ERR_INVALID_ARG_TYPE Optional transferList argument must be an iterable
+DataCloneError 25 Transfer list contains source port
+DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+DataCloneError 25 Transfer list contains duplicate ArrayBuffer
+DataCloneError 25 Cannot transfer object of unsupported type.
+DataCloneError 25 Cannot clone object of unsupported type.
+note 5
+undefined null
+-1 true
+EBADF The FileHandle has been transferred
+MessagePort { active: false } MessagePort { active: true, refed: false }
+BroadcastChannel { name: 'b', active: true } { message: 'x' } undefined
+InvalidStateError 11 BroadcastChannel is closed.

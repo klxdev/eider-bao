@@ -8,6 +8,8 @@ const READ = 15, REMOVE = 8, RENAME = 9, REALPATH = 11, SYMLINK = 12, CHMOD = 13
 // And host/files.cpp these.
 const [OPEN, CLOSE, READ_FD, WRITE_FD, STAT, LSTAT, FSTAT, FTRUNCATE, FSYNC, READLINK, UTIMES, LINK, CHOWN, ACCESS, TRUNCATE, MKDIR_ONE, RMDIR, UNLINK, FUTIMES, FCHMOD, STATFS, FDATASYNC, LUTIMES,
   MKDTEMP, LCHOWN, FCHOWN] = Array.from({ length: 26 }, (_, i) => i + 20);
+// The files that a worker leaves open are closed with it.
+const tracks = !!globalThis.__bao_internal.worker?.trackFiles, tracked = (fd) => { if (tracks && __bao_track(fd, true)) process.emitWarning(`File descriptor ${fd} opened in unmanaged mode twice`); return fd; };
 const COPY_OVER = 52, LIST = 56, MKSTEMP = 57;
 const ERRORS = {
   EPERM: [1, 'operation not permitted'], ENOENT: [2, 'no such file or directory'], EINTR: [4, 'interrupted system call'], EIO: [5, 'i/o error'], ENXIO: [6, 'no such device or address'],
@@ -328,7 +330,7 @@ const functions = {
   *mkstemp(prefix, options) {
     const encoding = Buffer.isBuffer(prefix) ? 'buffer' : encodingOf(options);
     const made = yield* temporary(MKSTEMP, 'mkstemp', templateOf(pathOf(prefix, 'prefix'))), space = made.indexOf(' ');
-    return { path: encoded(made.slice(space + 1), encoding), fd: Number(made.slice(0, space)) };
+    return { path: encoded(made.slice(space + 1), encoding), fd: tracked(Number(made.slice(0, space))) };
   },
   *readlink(path, options) { const encoding = encodingOf(options); return encoded(text(yield [READLINK, 'readlink', pathOf(path)]), encoding); },
   *link(from, to) { yield [LINK, 'link', pathOf(from, 'existingPath'), pathOf(to, 'newPath')]; },
@@ -356,8 +358,8 @@ const functions = {
       { list, stat: statOf, lstat: lstatOf, Dirent, dirent: direntOf });
   },
   // With descriptors.
-  *open(path, flags, mode) { path = pathOf(path); return Number(text(yield [OPEN, 'open', path, `${flagsOf(flags)} ${modeOf(mode, 0o666)}`])); },
-  *close(fd) { yield [CLOSE, 'close', undefined, String(checkFd(fd))]; },
+  *open(path, flags, mode) { path = pathOf(path); return tracked(Number(text(yield [OPEN, 'open', path, `${flagsOf(flags)} ${modeOf(mode, 0o666)}`]))); },
+  *close(fd) { checkFd(fd); if (tracks && !__bao_track(fd, false)) process.emitWarning(`File descriptor ${fd} closed but not opened in unmanaged mode`); yield [CLOSE, 'close', undefined, String(fd)]; },
   *read(fd, buffer, offset, length, position) {
     fd = checkFd(fd);
     check.view(buffer, 'buffer');
@@ -679,7 +681,7 @@ delete callbacks.mkdtempDisposable;
 const HOLD = Symbol('hold'), LET_GO = Symbol('let go');
 const closedState = (text) => check.make(Error, 'ERR_INVALID_STATE', `Invalid state: ${text}`);
 class FileHandle extends require('events') {
-  #fd; #uses = 1; #closing = null; #done = null; #locked = false;
+  #fd; #uses = 1; #closing = null; #done = null; #locked = false; #moved = false;
   constructor(fd) { super(); this.#fd = fd; }
   static { // `close` is each one's own, so that it can be passed on
     Object.defineProperty(this, 'closerOf', { value: (handle) => () => {
@@ -690,6 +692,11 @@ class FileHandle extends require('events') {
       handle.emit('close');
       return handle.#closing;
     } });
+    // For messages to other ports, which take it along.
+    globalThis.__bao_internal.fileHandles = {
+      is: (one) => typeof one === 'object' && one !== null && #fd in one, free: (one) => one.#fd !== -1 && one.#uses === 1 && !one.#closing,
+      take(one) { const fd = one.#fd; one.#fd = -1; one.#moved = true; if (tracks) __bao_track(fd, false); return fd; }, make: (fd) => new FileHandle(tracked(fd)), move(one) { return this.make(this.take(one)); },
+    };
   }
   close = FileHandle.closerOf(this);
   [HOLD]() { this.#uses++; }
@@ -701,7 +708,7 @@ class FileHandle extends require('events') {
   }
   // It stays open while something is being done with it.
   async #use(name, ...args) {
-    if (this.#fd === -1) throw Object.assign(new Error('file closed'), { code: 'EBADF', syscall: name });
+    if (this.#fd === -1) throw Object.assign(new Error(this.#moved ? 'The FileHandle has been transferred' : 'file closed'), { code: 'EBADF', syscall: name });
     this[HOLD]();
     try { return await all[name](this.#fd, ...args); } finally { this[LET_GO](); }
   }

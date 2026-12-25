@@ -157,14 +157,12 @@ void lastTurn()
 // wait on WTF's run loop for the main thread. Nothing else runs it, so the event loop does:
 // the engine says when it has scheduled something, and `bao_engine` runs what is due.
 
-void watchEngine()
+bool watchEngine()
 {
     State* s = &state();
     s->engineFd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (s->engineFd < 0) {
-        perror("bao: eventfd");
-        finish(1);
-    }
+    if (s->engineFd < 0)
+        return false;
     // Called on any thread, with the run loop's lock held.
     RunLoop::setWakeUpCallback([s] {
         // This thread looks at the flag before it waits, so only others need to wake it.
@@ -173,6 +171,7 @@ void watchEngine()
             [[maybe_unused]] auto n = write(s->engineFd, &one, sizeof one);
         }
     });
+    return true;
 }
 
 static int64_t nextEngineTimer(VM& vm, int64_t now)

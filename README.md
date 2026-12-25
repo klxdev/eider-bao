@@ -79,8 +79,9 @@ run on the server and in the browser.
   `Bao.spawnSync`, `Bao.which` and `Bao.sleep` are as in Bun.
 - **Threads.** `Worker` and `node:worker_threads` run TypeScript in a thread with an engine of its
   own. Buffers and ports can be transferred, `SharedArrayBuffer` and `Atomics` work, and
-  `terminate` also stops one that is busy. What a worker prints goes straight to the process's
-  output: `stdout: true` and `resourceLimits` have no effect.
+  `terminate` also stops one that is busy. The standard streams of a worker are those of its `Worker`
+  object, `SHARE_ENV` and `postMessageToThread` work, and `import` takes `data:` URLs. Missing: `resourceLimits`
+  have no effect, and there are no profiles of a worker and no `moveMessagePortToContext`.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
   `readline`, `dns`, `dgram`, `http2`, `domain` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. How many of Node's own tests pass for each module is in
