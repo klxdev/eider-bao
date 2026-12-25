@@ -1,6 +1,6 @@
 // node:v8, for those who ask about memory or copy values. The engine is JavaScriptCore; the bytes
 // that `serialize` makes are V8's, so Node can read them and the other way round.
-const { isA } = globalThis.__bao_internal;
+const given = globalThis.__bao_internal, { isA } = given;
 const heap = () => { const used = process.memoryUsage().rss; return { total_heap_size: used, used_heap_size: used, heap_size_limit: 4345298944, total_available_size: 4345298944, total_physical_size: used, malloced_memory: 0, peak_malloced_memory: 0, number_of_native_contexts: 1, number_of_detached_contexts: 0 }; };
 
 const VERSION = 15;
@@ -8,6 +8,7 @@ const tag = (c) => c.charCodeAt(0);
 const isIndex = (key) => /^(0|[1-9]\d{0,9})$/.test(key) && Number(key) < 4294967295;
 // The order in which Node numbers the kinds of views; Buffer is one of its own.
 const VIEWS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, DataView, Buffer, BigInt64Array, BigUint64Array, ...(globalThis.Float16Array ? [Float16Array] : [])];
+const CERTIFICATE = 100; // among them, for a certificate and those that vouch for it
 const REGEXP_FLAGS = 'gimyus dv'; // by their bits; there is none for the space
 const ERRORS = { __proto__: null, EvalError: 'E', RangeError: 'R', ReferenceError: 'F', SyntaxError: 'S', TypeError: 'T', URIError: 'U' };
 const is = (kind) => { const get = Object.getOwnPropertyDescriptor; return (value) => { try { kind(get, value); return true; } catch { return false; } }; };
@@ -136,7 +137,8 @@ class Serializer {
       if (own('cause')) { this.#tag('c'); this.writeValue(value.cause); }
       if (typeof value.stack === 'string') { this.#tag('s'); this.#string(value.stack); }
       this.#tag('.');
-    } else if (value instanceof Promise || value instanceof WeakMap || value instanceof WeakSet || value instanceof WeakRef) this.#fail(value);
+    } else if (given.keyObjects?.is(value) && !given.keyObjects.isKey(value)) this.#host(value); // a certificate
+    else if (value instanceof CryptoKey || given.keyObjects?.isKey(value) || value instanceof Promise || value instanceof WeakMap || value instanceof WeakSet || value instanceof WeakRef) this.#fail(value);
     else {
       this.#tag('o');
       const n = this.#members(value, Object.keys(value));
@@ -276,6 +278,13 @@ class Deserializer {
 class DefaultSerializer extends Serializer {
   constructor() { super(); this._setTreatArrayBufferViewsAsHostObjects(true); }
   _writeHostObject(view) {
+    if (given.keyObjects?.is(view)) {
+      const { chain } = given.keyObjects.parts(view);
+      this.writeUint32(CERTIFICATE);
+      this.writeUint32(chain.length);
+      for (const one of chain) { this.writeUint32(one.length); this.writeRawBytes(one); }
+      return;
+    }
     let kind = VIEWS.findIndex((Kind) => view.constructor === Kind);
     if (kind < 0) kind = Buffer.isBuffer(view) ? 10 : VIEWS.findIndex((Kind) => view instanceof Kind);
     if (kind < 0) throw this._getDataCloneError(`Unserializable host object: ${view}`);
@@ -286,7 +295,12 @@ class DefaultSerializer extends Serializer {
 }
 class DefaultDeserializer extends Deserializer {
   _readHostObject() {
-    const Kind = VIEWS[this.readUint32()], length = this.readUint32(), bytes = this.readRawBytes(length);
+    const kind = this.readUint32(), length = this.readUint32();
+    if (kind === CERTIFICATE) {
+      require('crypto');
+      return given.keyObjects.make({ chain: Array.from({ length: Math.min(length, 1000) }, () => Buffer.from(this.readRawBytes(this.readUint32()))) });
+    }
+    const Kind = VIEWS[kind], bytes = this.readRawBytes(length);
     if (!Kind) throw new Error('Unable to deserialize cloned data.');
     if (Kind === Buffer) return Buffer.from(bytes);
     return new Kind(new Uint8Array(bytes).buffer, 0, length / (Kind.BYTES_PER_ELEMENT ?? 1));

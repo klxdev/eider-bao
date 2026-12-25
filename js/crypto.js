@@ -52,6 +52,9 @@ class CryptoKey {
     this.#data = data;
   }
   static data(key) { return key.#data; }
+  // To give it to another thread and make it there
+  static parts(key) { return { type: key.#type, extractable: key.#extractable, algorithm: key.#algorithm, usages: key.#usages, data: key.#data }; }
+  static of({ type, extractable, algorithm, usages, data }) { return new CryptoKey(KEY, type, extractable, algorithm, usages, data); }
   static copy(key) { return new CryptoKey(KEY, key.#type, key.#extractable, structuredClone(key.#algorithm), [...key.#usages], key.#data); }
   get type() { return this.#type; }
   get extractable() { return this.#extractable; }
@@ -59,9 +62,8 @@ class CryptoKey {
   get usages() { return this.#usages; }
   get [Symbol.toStringTag]() { return 'CryptoKey'; }
 }
-const KEY = Symbol('key'), dataOf = CryptoKey.data, copyKey = CryptoKey.copy;
-Reflect.deleteProperty(CryptoKey, 'copy');
-Reflect.deleteProperty(CryptoKey, 'data');
+const KEY = Symbol('key'), dataOf = CryptoKey.data, copyKey = CryptoKey.copy, partsOfKey = CryptoKey.parts, keyOfParts = CryptoKey.of;
+for (const name of ['copy', 'data', 'parts', 'of']) Reflect.deleteProperty(CryptoKey, name);
 const USAGES = { __proto__: null,
   'AES-GCM': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-CBC': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-CTR': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], 'AES-KW': ['wrapKey', 'unwrapKey'],
   'RSA-OAEP': ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'], HMAC: ['sign', 'verify'], HKDF: ['deriveKey', 'deriveBits'], PBKDF2: ['deriveKey', 'deriveBits'],
@@ -115,9 +117,10 @@ const VERSION_0 = hex('020100'), RSA_ID = hex('300d06092a864886f70d0101010500');
 const CURVES = { __proto__: null,
   'P-256': { size: 32, id: hex('301306072a8648ce3d020106082a8648ce3d030107') }, 'P-384': { size: 48, id: hex('301006072a8648ce3d020106052b81040022') },
   'P-521': { size: 66, id: hex('301006072a8648ce3d020106052b81040023') }, secp256k1: { size: 32, id: hex('301006072a8648ce3d020106052b8104000a') },
+  'P-224': { size: 28, id: hex('301006072a8648ce3d020106052b81040021') }, // this and secp256k1 only for node:crypto
   Ed25519: { size: 32, id: hex('300506032b6570') }, X25519: { size: 32, id: hex('300506032b656e') },
 };
-const isWeierstrass = (curve) => CURVES[curve].id.length > 10, isOther = (curve) => curve === 'P-521' || curve === 'secp256k1';
+const isWeierstrass = (curve) => CURVES[curve].id.length > 10, isOther = (curve) => curve === 'P-521' || curve === 'secp256k1' || curve === 'P-224', isHidden = (curve) => !CURVES[curve] || curve === 'secp256k1' || curve === 'P-224';
 const sameBytes = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 const curveOf = (algorithm) => (algorithm.name === 'ECDSA' || algorithm.name === 'ECDH' ? algorithm.namedCurve : algorithm.name);
 // A key pair's data: `point` is the public key, `secret` the scalar or seed. RSA has `n` and `e`,
@@ -207,6 +210,39 @@ const JWK_NAMES = { __proto__: null,
   HMAC: (a) => `HS${a.hash.name.slice(4)}`, 'AES-GCM': (a) => `A${a.length}GCM`, 'AES-CBC': (a) => `A${a.length}CBC`, 'AES-CTR': (a) => `A${a.length}CTR`, 'AES-KW': (a) => `A${a.length}KW`, 'RSA-OAEP': (a) => (a.hash.name === 'SHA-1' ? 'RSA-OAEP' : `RSA-OAEP-${a.hash.name.slice(4)}`), Ed25519: () => 'Ed25519', 'RSASSA-PKCS1-v1_5': (a) => `RS${a.hash.name.slice(4)}`, 'RSA-PSS': (a) => `PS${a.hash.name.slice(4)}`,
 };
 
+const isSecretKind = (name) => AES.includes(name) || name === 'HMAC' || name === 'HKDF' || name === 'PBKDF2';
+const secretKeyOf = (algorithm, extractable, usages, bytes) => {
+  const { name } = algorithm;
+  if (AES.includes(name)) {
+    if (![16, 24, 32].includes(bytes.length)) cryptoFail('DataError', 'An AES key has 128, 192 or 256 bits');
+    return makeKey('secret', extractable, { name, length: bytes.length * 8 }, usages, bytes);
+  }
+  if (name === 'HMAC') {
+    hashOf(algorithm);
+    if (!bytes.length) cryptoFail('DataError', 'An HMAC key cannot be empty');
+    const length = algorithm.length === undefined ? bytes.length * 8 : wordOf(algorithm.length, 'length');
+    if (length > bytes.length * 8 || length <= bytes.length * 8 - 8) cryptoFail('DataError', 'The length does not fit the key');
+    if (length % 8) bytes[bytes.length - 1] &= 0xff << (8 - (length % 8));
+    return makeKey('secret', extractable, { name, hash: algorithm.hash, length }, usages, bytes);
+  }
+  if (extractable) cryptoFail('SyntaxError', `${name} keys cannot be extractable`);
+  return makeKey('secret', false, { name }, usages, bytes);
+};
+// The CryptoKey for a KeyObject, whose data is known to be right
+const cryptoKeyOf = (type, data, curve, algorithm, extractable, usages) => {
+  algorithm = algorithmOf(algorithm);
+  usages = usagesOf(usages);
+  const { name } = algorithm;
+  if (!USAGES[name]) refuse(algorithm);
+  if (isSecretKind(name) !== (type === 'secret')) cryptoFail('DataError', 'Invalid key type');
+  if (type === 'secret') return secretKeyOf(algorithm, extractable, usages, data.slice());
+  if (name.startsWith('RSA')) return curve ? cryptoFail('DataError', 'Invalid key type') : makeKey(type, extractable, rsaAlgorithm(algorithm, data), usages, data);
+  const wanted = curveOf(algorithm);
+  if (!curve || (isWeierstrass(curve) !== (wanted !== name))) cryptoFail('DataError', 'Invalid key type');
+  if (isHidden(wanted)) cryptoFail('NotSupportedError', 'Unrecognized namedCurve');
+  if (curve !== wanted) cryptoFail('DataError', wanted === name ? 'Invalid key type' : 'Named curve mismatch');
+  return makeKey(type, extractable, wanted === name ? { name } : { name, namedCurve: curve }, usages, data);
+};
 const importKey = async (format, value, algorithm, extractable, usages) => {
   algorithm = algorithmOf(algorithm);
   const { name } = algorithm;
@@ -221,28 +257,14 @@ const importKey = async (format, value, algorithm, extractable, usages) => {
     if (jwk && value.alg !== undefined && known && value.alg !== known && !(name === 'Ed25519' && value.alg === 'EdDSA')) cryptoFail('DataError', `The JWK "alg" must be ${known}`);
     return made;
   };
-  if ([...AES, 'HMAC', 'HKDF', 'PBKDF2'].includes(name)) {
+  if (isSecretKind(name)) {
     if (jwk && value.kty !== 'oct') cryptoFail('DataError', 'The JWK "kty" must be oct');
     if (!jwk && format !== 'raw' && format !== 'raw-secret') cryptoFail('NotSupportedError', `${name} keys have no ${format} form`);
     if (jwk && typeof value.k !== 'string') cryptoFail('DataError', 'The JWK has no k');
-    const bytes = jwk ? fromBase64url(value.k) : value;
-    if (AES.includes(name)) {
-      if (![16, 24, 32].includes(bytes.length)) cryptoFail('DataError', 'An AES key has 128, 192 or 256 bits');
-      return matches(makeKey('secret', extractable, { name, length: bytes.length * 8 }, usages, bytes));
-    }
-    if (name === 'HMAC') {
-      hashOf(algorithm);
-      if (!bytes.length) cryptoFail('DataError', 'An HMAC key cannot be empty');
-      const length = algorithm.length === undefined ? bytes.length * 8 : wordOf(algorithm.length, 'length');
-      if (length > bytes.length * 8 || length <= bytes.length * 8 - 8) cryptoFail('DataError', 'The length does not fit the key');
-      if (length % 8) bytes[bytes.length - 1] &= 0xff << (8 - (length % 8));
-      return matches(makeKey('secret', extractable, { name, hash: algorithm.hash, length }, usages, bytes));
-    }
-    if (extractable) cryptoFail('SyntaxError', `${name} keys cannot be extractable`);
-    return makeKey('secret', false, { name }, usages, bytes);
+    return matches(secretKeyOf(algorithm, extractable, usages, jwk ? fromBase64url(value.k) : value));
   }
   const rsa = name.startsWith('RSA'), curve = rsa ? null : curveOf(algorithm);
-  if (!rsa && (!CURVES[curve] || (curve === 'secp256k1'))) cryptoFail('NotSupportedError', `bao does not support the curve ${curve}`);
+  if (!rsa && isHidden(curve)) cryptoFail('NotSupportedError', `bao does not support the curve ${curve}`);
   let data;
   if (jwk) data = pairFromJwk(value, curve);
   else if (format === 'raw' || format === 'raw-public') { if (rsa) cryptoFail('NotSupportedError', 'RSA keys have no raw form'); data = { point: value }; }
@@ -317,7 +339,7 @@ const generateKey = async (algorithm, extractable, usages) => {
     return { publicKey: makeKey('public', true, about, publicUsages, { n: data.n, e: data.e }), privateKey: makeKey('private', extractable, about, privateUsages, data) };
   }
   const curve = curveOf(algorithm);
-  if (!CURVES[curve] || curve === 'secp256k1') refuse(algorithm);
+  if (isHidden(curve)) refuse(algorithm);
   if (!privateUsages.length) cryptoFail('SyntaxError', 'The key must have at least one usage');
   const secret = await cryptoLater([isOther(curve) ? '@ec-generate' : 'generate', curve]), data = { secret, point: await publicOf(curve, secret) };
   const about = curve === name ? { name } : { name, namedCurve: curve };
@@ -459,14 +481,14 @@ const curveIn = (id) => {
   const known = der(id.tag, id.body);
   return sameBytes(known, RSA_ID) ? null : Object.keys(CURVES).find((curve) => sameBytes(known, CURVES[curve].id)) ?? cryptoFail('NotSupportedError', 'an algorithm or curve that bao does not have');
 };
-const rsaPrivateOf = (bytes) => { const [, n, e] = readDER(readDER(bytes)[0].body); return { n: unsigned(n.body).slice(), e: unsigned(e.body).slice(), pkcs1: bytes.slice() }; };
+const rsaPrivateOf = (bytes) => { const [, n, e] = readDER(readDER(bytes)[0].body, 2, 2, 2, 2, 2, 2, 2, 2, 2); return { n: unsigned(n.body).slice(), e: unsigned(e.body).slice(), pkcs1: bytes.slice() }; };
 const readAnyKey = (bytes, label) => {
   const [{ body }] = readDER(bytes), parts = readDER(body);
   if (label === 'PUBLIC KEY') { const curve = curveIn(parts[0]); return { type: 'public', curve, data: importers.spki(bytes, curve) }; }
   if (label === 'PRIVATE KEY') { const curve = curveIn(parts[1]); return { type: 'private', curve, data: importers.pkcs8(bytes, curve) }; }
   if (label === 'EC PRIVATE KEY') {
     const named = parts.find((part) => part.tag === 0xa0), secret = parts[1].body.slice();
-    const curve = named ? ['P-256', 'P-384', 'P-521', 'secp256k1'].find((name) => CURVES[name].id.toHex().endsWith(named.body.toHex())) : { 32: 'P-256', 48: 'P-384', 66: 'P-521' }[secret.length];
+    const curve = named ? ['P-224', 'P-256', 'P-384', 'P-521', 'secp256k1'].find((name) => CURVES[name].id.toHex().endsWith(named.body.toHex())) : { 32: 'P-256', 48: 'P-384', 66: 'P-521' }[secret.length];
     return { type: 'private', curve: curve ?? cryptoFail('NotSupportedError', 'a curve that bao does not have'), data: { secret } };
   }
   if (label === 'RSA PUBLIC KEY' || (label === 'RSA' && parts.length === 2)) return { type: 'public', curve: null, data: { n: unsigned(parts[0].body).slice(), e: unsigned(parts[1].body).slice() } };
@@ -474,13 +496,13 @@ const readAnyKey = (bytes, label) => {
   return cryptoFail('NotSupportedError', `a ${label}`);
 };
 const keys = {
-  isOther, isWeierstrass, rsaPrivateOf,
+  isOther, isWeierstrass, rsaPrivateOf, integer, cryptoKeyOf,
   dataOf, spkiOf, pkcs8Of, jwkOf, pairFromJwk, readAnyKey, rsaPublicOf: (data) => der(0x30, integer(data.n), integer(data.e)),
   sec1Of: (data, curve) => der(0x30, hex('020101'), der(4, data.secret), der(0xa0, readDER(readDER(CURVES[curve].id)[0].body).slice(1).map(({ tag, body }) => der(tag, body))[0]), der(0xa1, der(3, Uint8Array.of(0), data.point))),
   ecToDER: (raw) => der(0x30, integer(raw.subarray(0, raw.length / 2)), integer(raw.subarray(raw.length / 2))),
-  ecFromDER(bytes, curve) {
+  ecFromDER(bytes, curve, size = CURVES[curve].size) {
     try {
-      const { size } = CURVES[curve], out = new Uint8Array(size * 2);
+      const out = new Uint8Array(size * 2);
       readDER(readDER(bytes)[0].body).forEach(({ body }, i) => { body = unsigned(body); out.set(body, size * (i + 1) - body.length); });
       return out;
     } catch { return null; }

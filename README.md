@@ -89,7 +89,8 @@ run on the server and in the browser.
   on a connection that is open (STARTTLS), and `tls` and `https` servers can have several certificates (SNI).
   `fs` has all of Node's functions but the class `Utf8Stream`; `fs.watch` looks at the files again and again
   instead of waiting for the system to tell. `node:http` speaks strict HTTP/1.1 over `node:net` on both sides; `--max-http-header-size` and
-  `--insecure-http-parser` work as in Node. `crypto` has no DSA, X448, Ed448 or post-quantum keys.
+  `--insecure-http-parser` work as in Node. `crypto` has no X448, Ed448 or post-quantum keys, and reads no
+  PKCS #12 files sealed with RC2 or RC4.
   `AsyncLocalStorage` follows promises, `await`, sockets and requests; the hooks of `createHook` do not hear of
   promises and sockets, and `domain` does not follow promises. `vm` contexts have a global object and classes of
   their own, enough for happy-dom to run a page's scripts; `timeout` has no effect, and there are no

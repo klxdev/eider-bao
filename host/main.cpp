@@ -299,7 +299,7 @@ int main(int argc, char** argv)
                 env.clear();
             env.append(option == "--env-file" ? arguments[++at] : option.substr(11)).push_back('\0');
         }
-        else if (option == "--insecure-http-parser" || option.starts_with("--max-http-header-size="))
+        else if (option == "--insecure-http-parser" || option == "--pending-deprecation" || option.starts_with("--max-http-header-size="))
             bao::nodeOptions.push_back(option);
         else if (option == "--max-http-header-size") {
             if (at + 1 == arguments.size())

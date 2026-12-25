@@ -1,0 +1,37 @@
+rsa public rsa { modulusLength: 2048 } 65537
+true true
+true false
+rsa-pss public rsa-pss {
+  modulusLength: 2048,
+  hashAlgorithm: 'sha256',
+  mgf1HashAlgorithm: 'sha256',
+  saltLength: 32
+} 65537
+true true
+true false
+dsa public dsa { modulusLength: 2048, divisorLength: 256 } undefined
+true true
+true false
+ec public ec { namedCurve: 'prime256v1' } undefined
+true true
+true false
+ed25519 public ed25519 {} undefined
+true true
+true false
+true
+true true private
+serialize a key Error undefined
+exponent 1 Error ERR_OSSL_RSA_PUB_EXPONENT_OUT_OF_RANGE
+no such type TypeError ERR_INVALID_ARG_VALUE
+secret as private TypeError ERR_INVALID_ARG_TYPE
+not a key Error ERR_OSSL_UNSUPPORTED
+raw jwk TypeError ERR_CRYPTO_INVALID_JWK
+11n true
+[Object: null prototype] {
+  mode: 'gcm',
+  name: 'id-aes256-gcm',
+  nid: 901,
+  keyLength: 32,
+  blockSize: 1,
+  ivLength: 12
+}

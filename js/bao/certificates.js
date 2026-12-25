@@ -65,8 +65,17 @@ const accessOf = ({ extensions }) => {
 };
 const usesOf = ({ extensions }) => (extensions['551d25'] ? readDER(readDER(extensions['551d25'])[0].body).map(({ body }) => dotted(body)) : undefined);
 
+const whole = ({ tag, body }) => Buffer.from(der(tag, body));
+const rawName = (name) => ({
+  rdns: readDER(name.body).map((set) => {
+    const pairs = readDER(set.body).map((pair) => { const [id, value] = readDER(pair.body); return { oid: dotted(id.body), value: textOf(value) ?? Buffer.from(value.body).toString('latin1') }; });
+    if (!pairs.length) throw new Error('an empty name');
+    return pairs;
+  }),
+  raw: whole(name),
+});
 class X509Certificate {
-  #raw; #parts; #key; #issuer;
+  #raw; #parts; #key; #issuer; #shown;
   constructor(input, issuer) {
     if (typeof input !== 'string' && !ArrayBuffer.isView(input)) throw check.invalidType('buffer', ['string', 'Buffer', 'TypedArray', 'DataView'], input);
     let bytes = typeof input === 'string' ? Buffer.from(input) : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
@@ -82,7 +91,32 @@ class X509Certificate {
     this.#issuer = issuer;
   }
   static parts(one) { return one.#parts; }
-  get raw() { return Buffer.from(this.#raw); }
+  static is(value) { return value !== null && typeof value === 'object' && #raw in value; }
+  static chain(one) { const out = []; for (; one; one = one.#issuer) out.push(one.#raw); return out; }
+  get raw() { return this.#shown ??= Buffer.from(this.#raw); }
+  // What is in it, as it is: new objects each time
+  #pieces() {
+    if (!isCertificate(this)) throw check.make(TypeError, 'ERR_INVALID_THIS', 'Value of "this" must be of type X509Certificate');
+    const [tbs, algorithm, signature] = readDER(readDER(this.#raw)[0].body), parts = readDER(tbs.body);
+    return { tbs, algorithm, signature, version: parts[0].tag === 0xa0 ? readDER(parts.shift().body)[0].body : undefined, parts };
+  }
+  static #read(one, make) {
+    if (!isCertificate(one)) throw check.make(TypeError, 'ERR_INVALID_THIS', 'Value of "this" must be of type X509Certificate');
+    try { return make(one.#pieces()); } catch { throw check.make(Error, 'ERR_CRYPTO_INVALID_X509_CERTIFICATE', 'Invalid X.509 certificate'); }
+  }
+  get version() { return X509Certificate.#read(this, ({ version }) => { if (version && (version.length !== 1 || version[0] > 2)) throw 0; return (version?.[0] ?? 0) + 1; }); }
+  get subjectName() { return X509Certificate.#read(this, ({ parts }) => rawName(parts[4])); }
+  get issuerName() { return X509Certificate.#read(this, ({ parts }) => rawName(parts[2])); }
+  get extensions() {
+    return X509Certificate.#read(this, ({ parts }) => {
+      const list = parts.find(({ tag }) => tag === 0xa3);
+      return (list ? readDER(readDER(list.body)[0].body) : []).map(({ body }) => { const inner = readDER(body); return { oid: dotted(inner[0].body), critical: inner[1].tag === 1 && inner[1].body[0] !== 0, value: Buffer.from(inner.at(-1).body) }; });
+    });
+  }
+  get tbs() { return X509Certificate.#read(this, ({ tbs }) => whole(tbs)); }
+  get signature() {
+    return X509Certificate.#read(this, ({ algorithm, signature }) => { const [id, parameters] = readDER(algorithm.body); return { algorithm: { oid: dotted(id.body), parameters: parameters && whole(parameters) }, value: Buffer.from(signature.body.subarray(1)) }; });
+  }
   get subject() { return nameLines(this.#parts.subject) || undefined; }
   get issuer() { return nameLines(this.#parts.issuer) || undefined; }
   get issuerCertificate() { return this.#issuer; }
@@ -104,7 +138,7 @@ class X509Certificate {
   get fingerprint512() { return this.#print('sha512'); }
   get publicKey() { return this.#key ??= require('crypto').createPublicKey({ key: this.#parts.key, format: 'der', type: 'spki' }); }
   toString() { return `-----BEGIN CERTIFICATE-----\n${this.#raw.toString('base64').replace(/.{1,64}/g, '$&\n')}-----END CERTIFICATE-----\n`; }
-  toJSON() { return this.toString(); }
+  toJSON() { return own.toString.value.call(this); }
   toLegacyObject() { return legacy(this); }
   // The name in the certificate that `name` matches.
   checkHost(name, options = {}) {
@@ -134,28 +168,29 @@ class X509Certificate {
     return !uses || (readDER(uses)[0].body[1] & 4) !== 0;
   }
   checkPrivateKey(key) {
-    const { KeyObject, createPublicKey } = require('crypto');
-    if (!(key instanceof KeyObject)) throw check.invalidType('pkey', 'KeyObject', key);
-    if (key.type !== 'private') throw check.invalidValue('pkey', key);
-    return createPublicKey(key).equals(this.publicKey);
+    const { createPublicKey } = require('crypto'), { isKey, parts, same } = globalThis.__bao_internal.keyObjects;
+    if (!isKey(key)) throw check.invalidType('pkey', 'KeyObject', key);
+    if (parts(key).type !== 'private') throw check.invalidValue('pkey', key);
+    return same(createPublicKey(key), own.publicKey.get.call(this));
   }
   verify(key) {
-    const { KeyObject, verify } = require('crypto');
-    if (!(key instanceof KeyObject)) throw check.invalidType('pkey', 'KeyObject', key);
-    if (key.type !== 'public') throw check.invalidValue('pkey', key);
+    const { verify } = require('crypto'), { isKey, parts, kind: kindOf } = globalThis.__bao_internal.keyObjects;
+    if (!isKey(key)) throw check.invalidType('pkey', 'KeyObject', key);
+    if (parts(key).type !== 'public') throw check.invalidValue('pkey', key);
     const [name, digest] = ALGORITHMS[this.#parts.algorithm] ?? [];
     if (digest === undefined) throw Object.assign(new Error(`bao cannot check signatures of the kind ${name ?? this.#parts.algorithm} yet`), { code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' });
     const kind = digest === null ? 'ed25519' : name.startsWith('ecdsa') ? 'ec' : 'rsa';
-    return key.asymmetricKeyType === kind && verify(digest, this.#parts.tbs, key, this.#parts.signature);
+    return kindOf(key) === kind && verify(digest, this.#parts.tbs, key, this.#parts.signature);
   }
   [Symbol.for('nodejs.util.inspect.custom')](depth, options) {
     if (depth < 0) return this;
-    const { subject, subjectAltName, infoAccess, validFrom, validTo, fingerprint, fingerprint256, fingerprint512, keyUsage, serialNumber } = this;
-    return `X509Certificate ${require('util').inspect({ subject, subjectAltName, infoAccess, validFrom, validTo, fingerprint, fingerprint256, fingerprint512, keyUsage, serialNumber }, options)}`;
+    const shown = Object.fromEntries(['subject', 'subjectAltName', 'infoAccess', 'validFrom', 'validTo', 'fingerprint', 'fingerprint256', 'fingerprint512', 'keyUsage', 'serialNumber'].map((name) => [name, own[name].get.call(this)]));
+    return `X509Certificate ${require('util').inspect(shown, options)}`;
   }
 }
-const partsIn = X509Certificate.parts;
-Reflect.deleteProperty(X509Certificate, 'parts');
+const own = Object.getOwnPropertyDescriptors(X509Certificate.prototype); // also when a program changes them
+const partsIn = X509Certificate.parts, isCertificate = X509Certificate.is, rawChain = X509Certificate.chain;
+for (const name of ['parts', 'is', 'chain']) Reflect.deleteProperty(X509Certificate, name);
 const text = (value, name) => { check.string(value, name); if (value.includes('\0')) throw check.invalidValue(name, value); };
 const checkOptions = (options) => {
   check.object(options, 'options');
@@ -242,4 +277,4 @@ const checkServerIdentity = (name, certificate) => {
   return fine ? undefined : wrong(reason);
 };
 
-module.exports = { X509Certificate, readGreeting, chained, checkServerIdentity };
+module.exports = { X509Certificate, isCertificate, rawChain, readGreeting, chained, checkServerIdentity };

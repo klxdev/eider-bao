@@ -201,6 +201,7 @@ const cloneWith = (value, transfer) => {
       if (v instanceof File) return keep(new File([v], v.name, { type: v.type, lastModified: v.lastModified }));
       if (v instanceof Blob) return keep(giveBlob(blobBytes(v), v.type));
       if (v instanceof CryptoKey) return keep(copyKey(v));
+      if (internal.keyObjects?.is(v)) return keep(internal.keyObjects.make(internal.keyObjects.parts(v)));
       if (v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet || v instanceof WeakRef) refuse(Object.prototype.toString.call(v));
       for (let p = prototype; p; p = Object.getPrototypeOf(p)) if (platform.has(p)) refuse(Object.prototype.toString.call(v));
     }

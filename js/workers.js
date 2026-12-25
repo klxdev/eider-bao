@@ -38,7 +38,8 @@ const pack = ({ data, ports }) => {
       if (v instanceof File) return ['f', put(blobBytes(v).slice().buffer), v.type, v.name, v.lastModified];
       if (v instanceof Blob) return ['b', put(blobBytes(v).slice().buffer), v.type];
       if (isA(v, Boolean) || isA(v, Number) || isA(v, String) || isA(v, BigInt)) return ['w', put(v.valueOf())];
-      if (v instanceof CryptoKey) throw new DOMException('A CryptoKey cannot be sent to another thread yet', 'DataCloneError');
+      if (v instanceof CryptoKey) return ['c', put(structuredClone(partsOfKey(v)))];
+      if (internal.keyObjects?.is(v)) return ['k', put(structuredClone(internal.keyObjects.parts(v)))];
     }
     return ['o', ...Object.keys(v).flatMap((key) => [key, put(v[key])])];
   };
@@ -80,6 +81,8 @@ const unpack = (text, buffers) => {
       case 'f': return keep(new File([get(rest[0])], rest[2], { type: rest[1], lastModified: rest[3] }));
       case 'b': return keep(giveBlob(new Uint8Array(get(rest[0])), rest[1]));
       case 'w': return keep(Object(get(rest[0])));
+      case 'c': return keep(keyOfParts(get(rest[0])));
+      case 'k': requireBuiltin('crypto'); return keep(internal.keyObjects.make(get(rest[0])));
     }
   };
   return { data: get(data), ports: ports.map(get) };
@@ -156,7 +159,10 @@ if (typeof SharedArrayBuffer === 'function') {
 const startWorker = ({ file, source, kind, data, transfer = [], name = '', env: variables, argv = [], execArgv = [], shared }, hear) => {
   const { port1: port, port2: inside } = new MessageChannel(), { port1: control, port2: controlInside } = new MessageChannel();
   const boot = cloneWith({ data, port: inside, control: controlInside, kind, name, env: { ...(variables ?? env) }, argv: argv.map(String), execArgv, shared }, [inside, controlInside, ...transfer]);
-  const thread = __bao_worker(file, source, ...pack(boot));
+  // What the program gives is a message of its own, which is read when the other side can make everything.
+  const [text, buffers] = pack({ data: boot.data.data, ports: [] });
+  boot.data.data = { text, buffers };
+  const thread = __bao_worker(file, source, ...pack({ data: boot.data, ports: [] }));
   const told = ({ data: { type, error } }) => hear[type]?.(error);
   control.addEventListener('message', told);
   control.start();
@@ -226,7 +232,8 @@ if (booted) {
   Object.assign(env, variables);
   process.argv.splice(2, Infinity, ...argv);
   process.execArgv = execArgv;
-  internal.worker = { data, port, thread: booted[2], name, kind, shared };
+  let given;
+  internal.worker = { get data() { return (given ??= unpack(data.text, data.buffers)).data; }, port, thread: booted[2], name, kind, shared };
   // What nothing here has caught ends this thread, and is an error of the Worker outside.
   internal.workerFailed = (error) => {
     try { control.postMessage({ type: 'error', error }); } catch { control.postMessage({ type: 'error', error: error instanceof Error ? Object.assign(new Error(error.message), { stack: error.stack }) : new Error(String(error)) }); }

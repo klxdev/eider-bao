@@ -77,7 +77,7 @@ const debuglog = (section) => {
 const tag = (value) => Object.prototype.toString.call(value).slice(8, -1);
 const typed = (name) => (value) => ArrayBuffer.isView(value) && !(value instanceof DataView) && value[Symbol.toStringTag] === name;
 const types = {
-  isKeyObject: (value) => value !== null && typeof value === 'object' && value instanceof require('crypto').KeyObject,
+  isKeyObject: (value) => !!globalThis.__bao_internal.keyObjects?.isKey(value),
   isCryptoKey: (value) => value instanceof CryptoKey,
   isDate: (v) => isA(v, Date), isRegExp: (v) => isA(v, RegExp), isMap: (v) => isA(v, Map), isSet: (v) => isA(v, Set), isPromise: (v) => isA(v, Promise),
   isWeakMap: (v) => isA(v, WeakMap), isWeakSet: (v) => isA(v, WeakSet), isNativeError: (v) => Error.isError?.(v) ?? v instanceof Error, isDataView: (v) => v instanceof DataView,
@@ -96,6 +96,7 @@ const isDeepEqual = (a, b, loose = false, seen = new Map()) => {
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
   if (!loose && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   if (tag(a) !== tag(b) || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (types.isKeyObject(a) && !(types.isKeyObject(b) && globalThis.__bao_internal.keyObjects.same(a, b))) return false;
   if (seen.get(a) === b) return true;
   seen.set(a, b);
   const same = (x, y) => isDeepEqual(x, y, loose, seen);

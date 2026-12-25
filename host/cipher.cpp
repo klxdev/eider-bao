@@ -12,6 +12,7 @@
 extern "C" {
 struct evp_cipher_st; struct evp_cipher_ctx_st; struct env_md_st; struct rsa_st; struct bignum_st; struct evp_pkey_st;
 struct evp_pkey_ctx_st; struct evp_md_ctx_st; struct ec_key_st; struct ecdsa_sig_st; struct engine_st; struct ec_group_st; struct ec_point_st; struct aes_key_st;
+struct dsa_st; struct dsa_sig_st; struct pkcs12_st; struct x509_st; struct stack_st;
 const evp_cipher_st* EVP_get_cipherbyname(const char*);
 evp_cipher_ctx_st* EVP_CIPHER_CTX_new();
 void EVP_CIPHER_CTX_free(evp_cipher_ctx_st*);
@@ -119,6 +120,44 @@ int ECDSA_SIG_set0(ecdsa_sig_st*, bignum_st* r, bignum_st* s);
 void ERR_clear_error();
 int AES_set_encrypt_key(const uint8_t*, unsigned bits, aes_key_st*);
 int AES_set_decrypt_key(const uint8_t*, unsigned bits, aes_key_st*);
+dsa_st* DSA_new();
+int BN_gcd(bignum_st*, const bignum_st*, const bignum_st*, bignum_ctx*);
+int BN_nnmod(bignum_st*, const bignum_st*, const bignum_st*, bignum_ctx*);
+int BN_sub(bignum_st*, const bignum_st*, const bignum_st*);
+int BN_add(bignum_st*, const bignum_st*, const bignum_st*);
+int BN_is_odd(const bignum_st*);
+void DSA_free(dsa_st*);
+int DSA_set0_pqg(dsa_st*, bignum_st* p, bignum_st* q, bignum_st* g);
+int DSA_set0_key(dsa_st*, bignum_st* open, bignum_st* secret);
+void DSA_get0_pqg(const dsa_st*, const bignum_st** p, const bignum_st** q, const bignum_st** g);
+void DSA_get0_key(const dsa_st*, const bignum_st** open, const bignum_st** secret);
+int DSA_generate_key(dsa_st*);
+dsa_sig_st* DSA_do_sign(const uint8_t* digest, size_t, const dsa_st*);
+int DSA_do_verify(const uint8_t* digest, size_t, const dsa_sig_st*, const dsa_st*);
+dsa_sig_st* DSA_SIG_new();
+void DSA_SIG_free(dsa_sig_st*);
+void DSA_SIG_get0(const dsa_sig_st*, const bignum_st** r, const bignum_st** s);
+int DSA_SIG_set0(dsa_sig_st*, bignum_st* r, bignum_st* s);
+evp_pkey_ctx_st* EVP_PKEY_CTX_new_id(int, engine_st*);
+int EVP_PKEY_paramgen_init(evp_pkey_ctx_st*);
+int EVP_PKEY_paramgen(evp_pkey_ctx_st*, evp_pkey_st**);
+int EVP_PKEY_CTX_set_dsa_paramgen_bits(evp_pkey_ctx_st*, int);
+int EVP_PKEY_CTX_set_dsa_paramgen_q_bits(evp_pkey_ctx_st*, int);
+dsa_st* EVP_PKEY_get0_DSA(const evp_pkey_st*);
+pkcs12_st* d2i_PKCS12(pkcs12_st**, const uint8_t**, size_t);
+void PKCS12_free(pkcs12_st*);
+int PKCS12_verify_mac(const pkcs12_st*, const char*, int);
+int PKCS12_parse(const pkcs12_st*, const char*, evp_pkey_st**, x509_st**, stack_st**);
+void X509_free(x509_st*);
+int i2d_X509(x509_st*, uint8_t**);
+size_t OPENSSL_sk_num(const stack_st*);
+void* OPENSSL_sk_value(const stack_st*, size_t);
+void OPENSSL_sk_free(stack_st*);
+void CBB_zero(void*);
+int CBB_init(void*, size_t);
+int CBB_finish(void*, uint8_t**, size_t*);
+void CBB_cleanup(void*);
+int EVP_marshal_private_key(void*, const evp_pkey_st*);
 int AES_wrap_key(const aes_key_st*, const uint8_t* iv, uint8_t* out, const uint8_t* in, size_t);
 int AES_unwrap_key(const aes_key_st*, const uint8_t* iv, uint8_t* out, const uint8_t* in, size_t);
 }
@@ -246,7 +285,7 @@ static Pkey rsaKey(const std::string& der, bool secret)
     return key;
 }
 
-static bool rsaCrypt(bool encrypt, const env_md_st* md, int padding, const std::string& der, const std::string& in, const std::string& label, std::string& out)
+static bool rsaCrypt(bool encrypt, const env_md_st* md, const env_md_st* mask, int padding, const std::string& der, const std::string& in, const std::string& label, std::string& out)
 {
     Pkey key = rsaKey(der, !encrypt);
     if (!key)
@@ -256,7 +295,7 @@ static bool rsaCrypt(bool encrypt, const env_md_st* md, int padding, const std::
     if ((encrypt ? EVP_PKEY_encrypt_init(c) : EVP_PKEY_decrypt_init(c)) <= 0 || EVP_PKEY_CTX_set_rsa_padding(c, padding) <= 0)
         return false;
     if (padding == 4) {
-        if (EVP_PKEY_CTX_set_rsa_oaep_md(c, md) <= 0 || EVP_PKEY_CTX_set_rsa_mgf1_md(c, md) <= 0)
+        if (EVP_PKEY_CTX_set_rsa_oaep_md(c, md) <= 0 || EVP_PKEY_CTX_set_rsa_mgf1_md(c, mask ? mask : md) <= 0)
             return false;
         if (!label.empty() && EVP_PKEY_CTX_set0_rsa_oaep_label(c, static_cast<uint8_t*>(OPENSSL_memdup(label.data(), label.size())), label.size()) <= 0)
             return false;
@@ -272,8 +311,8 @@ static bool rsaCrypt(bool encrypt, const env_md_st* md, int padding, const std::
     return true;
 }
 
-// `salt` is less than 0 for PKCS #1 v1.5.
-static int rsaSignature(bool sign, const env_md_st* md, int salt, const std::string& der, const std::string& message, const std::string& signature, std::string& out)
+// `salt` is -1 for PKCS #1 v1.5, and -2 for the longest one, or whichever a signature has.
+static int rsaSignature(bool sign, const env_md_st* md, const env_md_st* mask, int salt, const std::string& der, const std::string& message, const std::string& signature, std::string& out)
 {
     Pkey key = rsaKey(der, sign);
     if (!key)
@@ -282,7 +321,7 @@ static int rsaSignature(bool sign, const env_md_st* md, int salt, const std::str
     evp_pkey_ctx_st* c = nullptr;
     if ((sign ? EVP_DigestSignInit(context.get(), &c, md, nullptr, key.get()) : EVP_DigestVerifyInit(context.get(), &c, md, nullptr, key.get())) <= 0)
         return -1;
-    if (salt >= 0 && (EVP_PKEY_CTX_set_rsa_padding(c, 6) <= 0 || EVP_PKEY_CTX_set_rsa_pss_saltlen(c, salt) <= 0))
+    if (salt != -1 && (EVP_PKEY_CTX_set_rsa_padding(c, 6) <= 0 || EVP_PKEY_CTX_set_rsa_pss_saltlen(c, salt) <= 0 || (mask && EVP_PKEY_CTX_set_rsa_mgf1_md(c, mask) <= 0)))
         return -1;
     if (!sign)
         return EVP_DigestVerify(context.get(), data(signature), signature.size(), data(message), message.size()) == 1;
@@ -385,7 +424,7 @@ static bool streamCall(const std::string& op, const std::string& name, int first
     if (op == "@s-copy") {
         Stream other;
         other.md = s.md;
-        other.length = s.length;
+        other.length = first < 0 ? s.length : static_cast<size_t>(first);
         other.hash.reset(EVP_MD_CTX_new());
         if (!s.hash || !EVP_MD_CTX_copy_ex(other.hash.get(), s.hash.get()))
             return false;
@@ -511,6 +550,137 @@ static bool safePrime(bignum_st* p, int bits, uint64_t step, uint64_t rest)
     }
 }
 
+// A prime p with p % step == rest, for any step. The library's own search never ends for some.
+static bool primeWith(bignum_st* p, int bits, bool safe, const bignum_st* step, const bignum_st* rest)
+{
+    Owned<bignum_ctx, BN_CTX_free> context(BN_CTX_new());
+    Number over(BN_new()), half(BN_new());
+    if (!BN_gcd(over.get(), step, rest, context.get()) || !BN_is_one(over.get()))
+        return false; // all such numbers have a factor
+    // Enough to find one if there is any: of numbers with n bits, one in 0.7 n is a prime.
+    for (int64_t left = 10000 + int64_t(bits) * bits * (safe ? 16 : 1); left > 0;) {
+        if (!BN_rand(p, bits, 0, 0) || !BN_nnmod(over.get(), p, step, context.get()) || !BN_sub(p, p, over.get()) || !BN_add(p, p, rest))
+            return false;
+        for (int i = 0; i < 64 && left > 0; i++, left--, BN_add(p, p, step)) {
+            int size = static_cast<int>(BN_num_bits(p));
+            if (size > bits)
+                break;
+            if (size == bits && BN_is_odd(p) && BN_is_prime_ex(p, 64, context.get(), nullptr) == 1
+                && (!safe || (BN_rshift1(half.get(), p) && BN_is_prime_ex(half.get(), 64, context.get(), nullptr) == 1)))
+                return true;
+        }
+    }
+    return false;
+}
+
+static void addPart(std::string& out, const uint8_t* bytes, size_t n)
+{
+    uint32_t size = static_cast<uint32_t>(n);
+    out.append(reinterpret_cast<char*>(&size), 4).append(reinterpret_cast<const char*>(bytes), n);
+}
+static bool addNumber(std::string& out, const bignum_st* n)
+{
+    std::string bytes;
+    bool ok = answerNumber(n, bytes);
+    addPart(out, data(bytes), bytes.size());
+    return ok;
+}
+
+using Dsa = Owned<dsa_st, DSA_free>;
+// p, q, g, the public number, and the secret one if there is one
+static Dsa dsaKey(const std::vector<std::string>& a)
+{
+    Dsa key(DSA_new());
+    DSA_set0_pqg(key.get(), numberOf(a[0]).release(), numberOf(a[1]).release(), numberOf(a[2]).release());
+    DSA_set0_key(key.get(), numberOf(a[3]).release(), a[4].empty() ? nullptr : numberOf(a[4]).release());
+    return key;
+}
+static bool dsaCall(const std::string& op, const env_md_st* md, int bits, int divisor, const std::vector<std::string>& a, std::string& out)
+{
+    if (op == "@dsa-generate") {
+        Owned<evp_pkey_ctx_st, EVP_PKEY_CTX_free> context(EVP_PKEY_CTX_new_id(116, nullptr));
+        evp_pkey_st* made = nullptr;
+        if (EVP_PKEY_paramgen_init(context.get()) <= 0 || EVP_PKEY_CTX_set_dsa_paramgen_bits(context.get(), bits) <= 0
+            || (divisor > 0 && EVP_PKEY_CTX_set_dsa_paramgen_q_bits(context.get(), divisor) <= 0) || EVP_PKEY_paramgen(context.get(), &made) <= 0)
+            return false;
+        Pkey owner(made);
+        dsa_st* key = EVP_PKEY_get0_DSA(made);
+        if (!key || !DSA_generate_key(key))
+            return false;
+        const bignum_st *p, *q, *g, *open, *secret;
+        DSA_get0_pqg(key, &p, &q, &g);
+        DSA_get0_key(key, &open, &secret);
+        return addNumber(out, p) && addNumber(out, q) && addNumber(out, g) && addNumber(out, open) && addNumber(out, secret);
+    }
+    Dsa key = dsaKey(a);
+    uint8_t digest[64];
+    unsigned n = 0;
+    size_t size = a[1].size();
+    if (!md || !EVP_Digest(a[5].data(), a[5].size(), digest, &n, md, nullptr))
+        return false;
+    if (op == "@dsa-sign") {
+        Owned<dsa_sig_st, DSA_SIG_free> signature(DSA_do_sign(digest, n, key.get()));
+        if (!signature)
+            return false;
+        const bignum_st *r, *s;
+        DSA_SIG_get0(signature.get(), &r, &s);
+        out.resize(2 * size);
+        return BN_bn2bin_padded(data(out), size, r) && BN_bn2bin_padded(data(out) + size, size, s);
+    }
+    out.assign(1, '\0');
+    if (a[6].size() != 2 * size)
+        return true;
+    Owned<dsa_sig_st, DSA_SIG_free> signature(DSA_SIG_new());
+    DSA_SIG_set0(signature.get(), BN_bin2bn(data(a[6]), size, nullptr), BN_bin2bn(data(a[6]) + size, size, nullptr));
+    out[0] = DSA_do_verify(digest, n, signature.get(), key.get()) == 1;
+    return true;
+}
+
+// What a PKCS #12 file has: the key as PKCS #8, its certificate, and the other certificates, each
+// empty if it is not there. If that fails: one byte that says why.
+static void openBundle(const std::string& bundle, const char* password, std::string& out)
+{
+    const uint8_t* at = data(bundle);
+    Owned<pkcs12_st, PKCS12_free> file(d2i_PKCS12(nullptr, &at, bundle.size()));
+    if (!file)
+        return void(out = "1");
+    if (!PKCS12_verify_mac(file.get(), password, password ? static_cast<int>(strlen(password)) : 0) && !(!password && PKCS12_verify_mac(file.get(), "", 0)))
+        return void(out = "2");
+    evp_pkey_st* key = nullptr;
+    x509_st* own = nullptr;
+    stack_st* others = nullptr;
+    bool ok = PKCS12_parse(file.get(), password, &key, &own, &others);
+    auto add = [&](x509_st* certificate) {
+        uint8_t* der = nullptr;
+        int n = certificate ? i2d_X509(certificate, &der) : 0;
+        addPart(out, der, static_cast<size_t>(std::max(n, 0)));
+        OPENSSL_free(der);
+        X509_free(certificate);
+    };
+    if (ok) {
+        alignas(16) uint8_t builder[256]; // a CBB is less than half of this
+        uint8_t* der = nullptr;
+        size_t n = 0;
+        CBB_zero(builder);
+        if (key && (!CBB_init(builder, 0) || !EVP_marshal_private_key(builder, key) || !CBB_finish(builder, &der, &n))) {
+            CBB_cleanup(builder);
+            ok = false;
+        }
+        addPart(out, der, n);
+        if (der)
+            explicit_bzero(der, n);
+        OPENSSL_free(der);
+        add(own);
+        for (size_t i = 0; others && i < OPENSSL_sk_num(others); i++)
+            add(static_cast<x509_st*>(OPENSSL_sk_value(others, i)));
+        if (others)
+            OPENSSL_sk_free(others);
+        EVP_PKEY_free(key);
+    }
+    if (!ok)
+        out = "3";
+}
+
 // -1: it failed; else `out` has the answer.
 int64_t cipherCall(const std::string& head, const std::string& body, std::string& out)
 {
@@ -527,7 +697,7 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
         at += 4 + size_t(n);
     }
     words.resize(std::max<size_t>(words.size(), 5));
-    a.resize(std::max<size_t>(a.size(), 5));
+    a.resize(std::max<size_t>(a.size(), 7));
     const std::string &op = words[0], &name = words[1];
     auto number = [&](size_t i) { return atoi(words[i].c_str()); };
     const env_md_st* md = EVP_get_digestbyname(name.c_str());
@@ -536,6 +706,12 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
 
     if (op.starts_with("@s-"))
         return verdict(streamCall(op, name, number(2), number(3), a, out));
+    if (op.starts_with("@dsa-"))
+        return verdict(dsaCall(op, md, number(2), number(3), a, out));
+    if (op == "@pkcs12") { // 1 as the second word: with a password
+        openBundle(a[0], number(2) ? a[1].c_str() : nullptr, out);
+        return 0;
+    }
     if (op == "@cipher-info") { // the lengths of the key, the IV and a block, the mode and the number
         const evp_cipher_st* kind = EVP_get_cipherbyname(name.c_str());
         if (!kind)
@@ -547,6 +723,12 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
         Owned<bignum_ctx, BN_CTX_free> context(BN_CTX_new());
         Number base = numberOf(a[0]), exponent = numberOf(a[1]), modulus = numberOf(a[2]), result(BN_new());
         return verdict(!BN_is_zero(modulus.get()) && BN_mod_exp(result.get(), base.get(), exponent.get(), modulus.get(), context.get()) && answerNumber(result.get(), out));
+    }
+    if (op == "@prime" && !a[0].empty() && !(number(3) && number(2) >= 128 && a[0].size() <= 2 && a[1].size() <= 2 && (a[0].back() & 3) == 0)) {
+        Number result(BN_new()), add = numberOf(a[0]), rest = numberOf(a[1]);
+        if (a[1].empty())
+            BN_set_word(rest.get(), number(3) ? 3 : 1);
+        return verdict(primeWith(result.get(), number(2), number(3), add.get(), rest.get()) && answerNumber(result.get(), out));
     }
     if (op == "@prime") { // bits, 1 for a safe one; what it is modulo a[0]: a[1]
         Number result(BN_new()), add = numberOf(a[0]), rest = numberOf(a[1]);
@@ -585,8 +767,8 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
         return verdict(wrap(op == "@wrap", a[0], a[1], out));
 
     if (op.starts_with("@ec-")) {
-        int curve = name == "P-521" ? 716 : name == "secp256k1" ? 714 : name == "P-384" ? 715 : name == "P-256" ? 415 : 0;
-        size_t size = name == "P-521" ? 66 : name == "P-384" ? 48 : 32;
+        int curve = name == "P-224" ? 713 : name == "P-521" ? 716 : name == "secp256k1" ? 714 : name == "P-384" ? 715 : name == "P-256" ? 415 : 0;
+        size_t size = name == "P-224" ? 28 : name == "P-521" ? 66 : name == "P-384" ? 48 : 32;
         if (!curve)
             return -1;
         if (op == "@ec-generate") {
@@ -651,6 +833,8 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
         Owned<bignum_st, BN_free> e(BN_bin2bn(data(a[0]), a[0].size(), nullptr));
         uint8_t* der = nullptr;
         size_t n = 0;
+        if (!BN_is_odd(e.get()) || BN_is_one(e.get())) // with 1 the library would not come back
+            return -1;
         if (!RSA_generate_key_ex(rsa.get(), number(2), e.get(), nullptr) || !RSA_private_key_to_bytes(&der, &n, rsa.get()))
             return -1;
         out.assign(reinterpret_cast<char*>(der), n);
@@ -658,14 +842,14 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
         return 0;
     }
     if (op == "@rsa-encrypt" || op == "@rsa-decrypt")
-        return verdict((md || number(2) != 4) && rsaCrypt(op == "@rsa-encrypt", md, number(2), a[0], a[1], a[2], out));
+        return verdict((md || number(2) != 4) && rsaCrypt(op == "@rsa-encrypt", md, EVP_get_digestbyname(words[3].c_str()), number(2), a[0], a[1], a[2], out));
 
     if (!md)
         return -1;
     if (op == "@rsa-sign")
-        return verdict(rsaSignature(true, md, number(2), a[0], a[1], a[2], out) == 1);
+        return verdict(rsaSignature(true, md, EVP_get_digestbyname(words[3].c_str()), number(2), a[0], a[1], a[2], out) == 1);
     if (op == "@rsa-verify") {
-        int ok = rsaSignature(false, md, number(2), a[0], a[1], a[2], out);
+        int ok = rsaSignature(false, md, EVP_get_digestbyname(words[3].c_str()), number(2), a[0], a[1], a[2], out);
         out.assign(1, static_cast<char>(ok == 1));
         return ok < 0 ? -1 : 0;
     }

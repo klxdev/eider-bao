@@ -82,6 +82,27 @@ const openKey = (key, passphrase) => {
     return createPrivateKey({ key: text, passphrase: secret }).export({ type: 'pkcs8', format: 'pem' });
   });
 };
+// The options with what is in `pfx` as `key`, `cert` and `ca`. Of several, the first is used.
+const withPfx = (options) => {
+  if (options.pfx === undefined || options.pfx === null) return options;
+  const { pfx, ...rest } = options, { parsePKCS12 } = require('crypto');
+  const [found] = [pfx].flat().map((one) => {
+    const passphrase = one?.passphrase ?? options.passphrase ?? undefined;
+    let bundle = one?.buf ?? one;
+    if (typeof bundle === 'string') bundle = Buffer.from(bundle);
+    try { return parsePKCS12(bundle, passphrase === undefined ? {} : { passphrase }); } catch (error) {
+      if (error.code === 'ERR_OSSL_PKCS12_MAC_VERIFY_FAILURE') throw new Error('mac verify failure');
+      throw error.code === 'ERR_CRYPTO_OPERATION_FAILED' ? new Error('not enough data') : error;
+    }
+  });
+  if (!found) return rest;
+  if (!found.privateKey) throw new Error('Unable to load private key from PFX data');
+  if (!found.certificate) throw new Error('Unable to load PFX certificate');
+  const others = found.additionalCertificates.map(String);
+  Object.assign(rest, { key: found.privateKey.export({ type: 'pkcs8', format: 'pem' }), cert: [found.certificate, ...others].join('') });
+  if (others.length) rest.ca = [rest.ca || host.getAuthorities() || host.systemAuthorities(), others].flat();
+  return rest;
+};
 // What OpenSSL's own object is in Node: here it holds the options.
 class NativeContext {
   #options;
@@ -93,6 +114,7 @@ class NativeContext {
     if (typeof cert !== 'string' && !ArrayBuffer.isView(cert)) throw check.invalidType('cert', PEM, cert);
     this.#options.ca = [this.#options.ca ?? (host.getAuthorities() || host.systemAuthorities()), cert].flat();
   }
+  setOptions() { if (this === null || typeof this !== 'object' || !(#options in this)) throw new TypeError('Illegal invocation'); }
   close() {}
 }
 const optionsIn = NativeContext.options;
@@ -109,7 +131,7 @@ const checkPem = (options) => {
   }
 };
 const createSecureContext = (options = {}) => {
-  options ??= {};
+  options = withPfx(options ?? {});
   checkOptions(options);
   checkPem(options);
   options = { ...options };
@@ -385,7 +407,7 @@ const hungUp = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRE
 
 const connect = (...args) => {
   const [given, callback] = globalThis.__bao_internal.netNormalize(args), more = args[1] !== null && typeof args[1] === 'object' ? args[1] : args[2];
-  const options = { ...given, ...(typeof more === 'object' ? more : undefined) };
+  const options = withPfx({ ...given, ...(typeof more === 'object' ? more : undefined) });
   if ('checkServerIdentity' in options) check.function(options.checkServerIdentity, 'options.checkServerIdentity');
   if (options.minDHSize !== undefined) check.number(options.minDHSize, 'options.minDHSize', 1);
   const credentials = options.secureContext ?? module.exports.createSecureContext({ singleUse: !options.keepAlive, ...options, ciphers: options.ciphers ?? module.exports.DEFAULT_CIPHERS });
@@ -479,7 +501,7 @@ class Server extends net.Server {
     if (typeof options === 'function') [options, listener] = [{}, options];
     if (options !== undefined && (options === null || typeof options !== 'object')) throw check.invalidType('options', 'Object', options);
     super(options);
-    this.#options = { ...options };
+    this.#options = { ...withPfx(options ?? {}) };
     checkOptions(this.#options);
     if (this.#options.ALPNCallback !== undefined) {
       check.function(this.#options.ALPNCallback, 'options.ALPNCallback');
@@ -533,6 +555,7 @@ class Server extends net.Server {
   }
   setSecureContext(options) {
     check.object(options, 'options');
+    options = withPfx(options);
     createSecureContext(options);
     for (const name of ['cert', 'key', 'ca', 'passphrase', 'secureContext']) delete this.#options[name];
     Object.assign(this.#options, options);
