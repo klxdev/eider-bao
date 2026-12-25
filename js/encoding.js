@@ -228,7 +228,7 @@ const cloneWith = (value, transfer) => {
   return { data, ports };
 };
 function structuredClone(value, options) {
-  if (!arguments.length) throw new TypeError('structuredClone: a value is needed');
+  if (!arguments.length) throw Object.assign(new TypeError('The "value" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
   return cloneWith(value, [...(options?.transfer ?? [])]).data;
 }
 Object.assign(internal, { viewOf, untransferable, uncloneable });

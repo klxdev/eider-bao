@@ -64,7 +64,12 @@ thread_local CachedBytecode* PreludeSource::bytecode = nullptr;
 static void initializeEngine()
 {
     WTF::initializeMainThread();
-    JSC::initialize([] { Options::useSharedArrayBuffer() = true; });
+    JSC::initialize([] {
+        Options::useSharedArrayBuffer() = true;
+        // As in V8: a function that returns a call stays in the stack of an error, and one that calls itself
+        // for ever ends with a RangeError.
+        Options::useTailCalls() = false;
+    });
 }
 
 static int writeBytecode(const std::string& file)

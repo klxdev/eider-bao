@@ -5,19 +5,19 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | Module | Pass | Tests | |
 |---|--:|--:|--:|
 | assert | 5 | 13 | 38 % |
-| async_hooks | 27 | 46 | 58 % |
+| async_hooks | 29 | 46 | 63 % |
 | buffer | 52 | 63 | 82 % |
 | child_process | 105 | 107 | 98 % |
 | cluster | 78 | 79 | 98 % |
-| console | 20 | 21 | 95 % |
+| console | 21 | 21 | 100 % |
 | crypto | 120 | 145 | 82 % |
 | dgram | 68 | 69 | 98 % |
 | diagnostics_channel | 65 | 68 | 95 % |
 | dns | 22 | 22 | 100 % |
 | domain | 32 | 48 | 66 % |
 | events | 31 | 33 | 93 % |
-| fs | 337 | 366 | 92 % |
-| http | 391 | 403 | 97 % |
+| fs | 338 | 366 | 92 % |
+| http | 392 | 403 | 97 % |
 | http2 | 251 | 263 | 95 % |
 | https | 52 | 67 | 77 % |
 | module | 41 | 49 | 83 % |
@@ -44,4 +44,4 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | worker_threads | 107 | 129 | 82 % |
 | zlib | 72 | 92 | 78 % |
 | others | 89 | 267 | 33 % |
-| **all** | 2958 | 3632 | 81 % |
+| **all** | 2963 | 3632 | 81 % |

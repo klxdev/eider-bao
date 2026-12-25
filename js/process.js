@@ -825,6 +825,20 @@ __bao_at_exit((code, idle) => {
   process.emit('exit', code);
 });
 expose({ Performance, PerformanceEntry, PerformanceObserver, PerformanceObserverEntryList, PerformanceResourceTiming, PerformanceMark, PerformanceMeasure, performance, process, global: globalThis });
+class Navigator {
+  constructor(key) { if (key !== internal) throw checks.make(TypeError, 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor'); }
+  get hardwareConcurrency() { return requireBuiltin('os').availableParallelism(); }
+  get language() { return this.languages[0]; }
+  get languages() { return Object.freeze([Intl.DateTimeFormat().resolvedOptions().locale || 'en-US']); }
+  get platform() { return `Linux ${process.arch === 'x64' ? 'x86_64' : process.arch}`; }
+  get userAgent() { return `Bao/${VERSIONS.bao}`; }
+}
+for (const name of ['hardwareConcurrency', 'language', 'languages', 'platform', 'userAgent']) Object.defineProperty(Navigator.prototype, name, { enumerable: true });
+expose({ Navigator });
+const theNavigator = new Navigator(internal);
+Object.defineProperty(globalThis, 'navigator', { get: () => theNavigator, configurable: true });
+// Those that `for (name in globalThis)` finds in Node too.
+for (const name of ['global', 'atob', 'btoa', 'performance', 'structuredClone', 'fetch', 'crypto', 'navigator']) if (name in globalThis) Object.defineProperty(globalThis, name, { enumerable: true });
 Object.assign(internal, { SIGNALS, parseEnvFile });
 
 // What packages that look at their callers use: V8's CallSite objects, from the engine's text.

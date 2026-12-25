@@ -88,7 +88,7 @@ run on the server and in the browser.
   `FormData`, `Blob`, `File`, `URL`, `URLSearchParams`, `URLPattern`, the streams with their byte
   streams, `CompressionStream`, `TextEncoder`, `TextDecoder` with all encodings of the web,
   `AbortController`, events, `structuredClone`, `performance`, timers, `console`, `MessageChannel`,
-  `BroadcastChannel`, `WebSocket`, `reportError` and `crypto` with `crypto.subtle`. The body of a
+  `BroadcastChannel`, `WebSocket`, `navigator`, `reportError` and `crypto` with `crypto.subtle`. The body of a
   `fetch` response is read as it comes; that of a request is sent whole. `tests/wpt/run.sh` runs
   the web platform tests: 95% pass, and `tests/wpt/expected.json` lists the rest, such as
   the curves X448 and Ed448.
@@ -114,8 +114,7 @@ run on the server and in the browser.
   [RESULTS.md](tests/nodejs/RESULTS.md). Missing:
   the experimental ZIP archives of `zlib`. TLS is version 1.3 only; it can start
   on a connection that is open (STARTTLS), and `tls` and `https` servers can have several certificates (SNI).
-  `fs` has all of Node's functions but the class `Utf8Stream`; `fs.watch` looks at the files again and again
-  instead of waiting for the system to tell. `node:http` speaks strict HTTP/1.1 over `node:net` on both sides; `--max-http-header-size` and
+  `fs` has all of Node's functions but the class `Utf8Stream`. `node:http` speaks strict HTTP/1.1 over `node:net` on both sides; `--max-http-header-size` and
   `--insecure-http-parser` work as in Node. `crypto` has no X448 or Ed448 keys, and reads no
   PKCS #12 files sealed with RC2 or RC4. Post-quantum keys (ML-DSA and ML-KEM) are only in `crypto.subtle`, which has
   the other algorithms of Node but Argon2, X448, Ed448 and the hybrids of ML-KEM.

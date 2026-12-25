@@ -103,15 +103,29 @@ const isA = (() => {
   };
 })();
 internal.isA = isA;
-// The class, which older programs call without `new`. A class cannot set up an object that
-// another constructor made, so `Class.call(this)` is still an error.
+// The class, which older programs call without `new`, also as `Class.call(this)` in constructors of their
+// own. A class cannot set up an object that is there already. But what it extends in the end is a function
+// (EventEmitter, Duplex): for this one call another stands there, which runs it on the object and returns
+// that, and then the classes give it their fields.
+const plainClasses = new WeakMap(); // a Proxy has no source
+const sourceOf = (value) => Function.prototype.toString.call(plainClasses.get(value) ?? value);
 const callableClass = (Class) => {
   const both = new Proxy(Class, {
     apply(target, self, args) {
-      if (self instanceof target) throw new TypeError(`Class constructor ${target.name} cannot be invoked without 'new': extend it with \`class\``);
-      return new target(...args);
+      if (!(self instanceof target)) return new target(...args);
+      let last = target, root;
+      while ((root = Object.getPrototypeOf(last)) !== Function.prototype && /^class\b/.test(sourceOf(root))) last = root;
+      if (root === Function.prototype) throw new TypeError(`Class constructor ${target.name} cannot be invoked without 'new': extend it with \`class\``);
+      const restore = () => Object.setPrototypeOf(last, root);
+      Object.setPrototypeOf(last, function (...given) {
+        restore();
+        Reflect.apply(root, self, given);
+        return self;
+      });
+      try { new target(...args); } finally { restore(); }
     },
   });
+  plainClasses.set(both, Class);
   Object.defineProperty(Class.prototype, 'constructor', { value: both, writable: true, configurable: true });
   return both;
 };

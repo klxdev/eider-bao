@@ -877,7 +877,7 @@ const promises = {
 };
 for (const name of ['read', 'write', 'readv', 'writev', 'close', 'fstat', 'ftruncate', 'fsync', 'fdatasync', 'futimes', 'fchmod', 'fchown']) Reflect.deleteProperty(promises, name);
 
-// ---- Watching, by looking again and again: it works on every file system.
+// ---- Watching
 const EventEmitter = require('events');
 const watchers = new Map();
 class StatWatcher extends EventEmitter {
@@ -933,6 +933,98 @@ const unwatchFile = (path, listener) => {
   } else watcher.removeAllListeners('change');
   if (!watcher.listenerCount('change')) { watcher.stop(); watchers.delete(name); }
 };
+// One descriptor of the system's has the messages for all watchers: for each number whom to tell.
+const DELETE = 0x200, CREATE = 0x100, MOVED_TO = 0x80, ATTRIB = 4, MODIFY = 2, IGNORED = 0x8000, IS_DIRECTORY = 0x40000000, OVERFLOW = 0x4000;
+const messages = { fd: undefined, users: new Map() };
+const listenToSystem = () => {
+  if (messages.fd !== undefined) return messages.fd;
+  messages.fd = __bao_inotify();
+  if (messages.fd < 0) return messages.fd;
+  const net = require('net'), source = new net.Socket({ fd: messages.fd, [net.Socket.WAY]: 0, readable: true, writable: false });
+  source.on('data', (bytes) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let at = 0; at + 16 <= bytes.length;) {
+      const number = view.getInt32(at, true), mask = view.getUint32(at + 4, true), size = view.getUint32(at + 12, true), name = bytes.subarray(at + 16, at + 16 + size), end = name.indexOf(0);
+      at += 16 + size;
+      if (mask & OVERFLOW) continue;
+      for (const user of [...messages.users.get(number) ?? []]) user(mask, Buffer.from(end < 0 ? name : name.subarray(0, end)));
+      if (mask & IGNORED) messages.users.delete(number);
+    }
+  });
+  source.on('error', () => {});
+  source.unref();
+  return messages.fd;
+};
+const follow = (path, user) => {
+  const fd = listenToSystem(), number = fd < 0 ? fd : __bao_inotify(fd, path);
+  if (number < 0) return undefined;
+  let users = messages.users.get(number);
+  if (!users) messages.users.set(number, users = new Set());
+  users.add(user);
+  return () => {
+    if (!users.delete(user) || users.size || messages.users.get(number) !== users) return;
+    messages.users.delete(number);
+    __bao_inotify(messages.fd, number);
+  };
+};
+// Has the system tell of what happens at `root`, and in the directories below it. False if it cannot.
+const followAll = (root, single, recursive, ignored, tell) => {
+  const ends = new Map();
+  const stop = () => { for (const end of ends.values()) end(); ends.clear(); };
+  const enter = (directory, prefix, fresh) => {
+    if (ends.has(prefix)) return true;
+    const end = follow(directory, (mask, name) => {
+      if (mask & IGNORED) return void ends.delete(prefix);
+      const kind = mask & ~(ATTRIB | MODIFY | IS_DIRECTORY) ? 'rename' : 'change';
+      if (!name.length) { if (!prefix) tell(kind, Buffer.from(basename(root))); return; }
+      const text = name.toString(), full = join(directory, text);
+      tell(kind, prefix ? Buffer.concat([Buffer.from(prefix), name]) : name);
+      if (recursive && mask & IS_DIRECTORY && mask & (CREATE | MOVED_TO) && !ignored(prefix + text)) enter(full, `${prefix}${text}/`, true);
+      if (recursive && mask & IS_DIRECTORY && !(mask & (CREATE | MOVED_TO | ATTRIB | MODIFY))) for (const [key, leave] of ends) if (key.startsWith(`${prefix}${text}/`)) { ends.delete(key); if (!(mask & DELETE)) leave(); }
+    });
+    if (!end) return false;
+    ends.set(prefix, end);
+    if (!recursive || single) return true;
+    let entries = [];
+    try { entries = sync.readdirSync(directory, { withFileTypes: true }); } catch { /* gone, or not for us */ }
+    for (const entry of entries) {
+      if (ignored(prefix + entry.name)) continue;
+      if (fresh) tell('rename', Buffer.from(prefix + entry.name)); // it came before we could listen
+      if (entry.isDirectory() && !enter(join(directory, entry.name), `${prefix}${entry.name}/`, fresh)) return false;
+    }
+    return true;
+  };
+  if (enter(root, '')) return stop;
+  stop();
+  return undefined;
+};
+// Where the system does not tell, or has no room for more: by looking again and again.
+const lookAgain = (root, single, recursive, ignored, tell) => {
+  const scan = () => {
+    const found = new Map(), add = (name, full) => {
+      let s;
+      try { s = sync.lstatSync(full, { throwIfNoEntry: false }); } catch { /* not for us */ }
+      if (s) found.set(name, `${s.mtimeMs} ${s.size} ${s.ino}`);
+      return s;
+    };
+    if (single) { add(basename(root), root); return found; }
+    const walk = (directory, prefix) => {
+      let names = [];
+      try { names = sync.readdirSync(directory); } catch {}
+      for (const name of names) if (!ignored(prefix + name) && add(prefix + name, join(directory, name))?.isDirectory() && recursive && name !== 'node_modules' && name !== '.git') walk(join(directory, name), `${prefix}${name}/`);
+    };
+    walk(root, '');
+    return found;
+  };
+  let before = scan();
+  return setInterval(() => {
+    const next = scan(), changes = [];
+    for (const [name, state] of next) if (before.get(name) !== state) changes.push([before.has(name) ? 'change' : 'rename', name]);
+    for (const name of before.keys()) if (!next.has(name)) changes.push(['rename', name]);
+    before = next;
+    for (const [kind, name] of changes) tell(kind, Buffer.from(name));
+  }, 100);
+};
 const watch = (path, options, listener) => {
   if (typeof options === 'function') [options, listener] = [{}, options];
   options = { persistent: true, recursive: false, encoding: 'utf8', ...optionsOf(options, {}) };
@@ -953,32 +1045,11 @@ const watch = (path, options, listener) => {
   let single;
   try { single = !sync.statSync(root).isDirectory(); } catch (error) { throw Object.assign(make(error.code, 'watch', root), { filename: root }); }
   const ignored = (name) => rules.some((rule) => rule(name));
-  const scan = () => {
-    const found = new Map(), add = (name, full) => {
-      let s;
-      try { s = sync.lstatSync(full, { throwIfNoEntry: false }); } catch { /* not for us */ }
-      if (s) found.set(name, `${s.mtimeMs} ${s.size} ${s.ino}`);
-      return s;
-    };
-    if (single) { add(basename(root), root); return found; }
-    const walk = (directory, prefix) => {
-      let names = [];
-      try { names = sync.readdirSync(directory); } catch {}
-      for (const name of names) if (!ignored(prefix + name) && add(prefix + name, join(directory, name))?.isDirectory() && options.recursive && name !== 'node_modules' && name !== '.git') walk(join(directory, name), `${prefix}${name}/`);
-    };
-    walk(root, '');
-    return found;
-  };
-  let before = scan();
-  const timer = setInterval(() => {
-    const next = scan(), changes = [];
-    for (const [name, state] of next) if (before.get(name) !== state) changes.push([before.has(name) ? 'change' : 'rename', name]);
-    for (const name of before.keys()) if (!next.has(name)) changes.push(['rename', name]);
-    before = next;
-    for (const [kind, name] of changes) if (!watcher.over) watcher.emit('change', kind, encoded(name, options.encoding));
-  }, 100);
+  const tell = (kind, name) => { if (!watcher.over && !ignored(name.toString())) watcher.emit('change', kind, options.encoding === 'buffer' ? name : name.toString(options.encoding || 'utf8')); };
+  const stop = followAll(root, single, options.recursive, ignored, tell);
+  const timer = stop ? setInterval(() => {}, 2 ** 30) : lookAgain(root, single, options.recursive, ignored, tell); // it keeps the program running
   if (options.persistent === false) timer.unref();
-  const close = () => { if (watcher.over) return; Object.defineProperty(watcher, 'over', { value: true }); clearInterval(timer); process.nextTick(() => watcher.emit('close')); };
+  const close = () => { if (watcher.over) return; Object.defineProperty(watcher, 'over', { value: true }); stop?.(); clearInterval(timer); process.nextTick(() => watcher.emit('close')); };
   if (options.signal?.aborted) process.nextTick(close); else options.signal?.addEventListener('abort', close, { once: true });
   if (listener) watcher.on('change', listener);
   return Object.assign(watcher, { close, start() {}, ref() { timer.ref(); return watcher; }, unref() { timer.unref(); return watcher; } });

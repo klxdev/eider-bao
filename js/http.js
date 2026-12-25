@@ -139,6 +139,7 @@ const checkValue = (value) => {
   if (/[\0\r\n]|[^\0-\xff]/.test(value)) throw new TypeError(`Headers: ${JSON.stringify(value)} is not a header value`);
   return value;
 };
+const needArguments = (given, count) => { if (given.length < count) throw new TypeError(`Headers: ${count} argument${count > 1 ? 's' : ''} needed, but only ${given.length} present`); };
 class Headers {
   #map = new Map(); #cookies = []; #fixed = false; #names = {};
   constructor(init) {
@@ -184,16 +185,18 @@ class Headers {
     this.#map.set(name, old === undefined ? value : `${old}${name === 'cookie' ? '; ' : ', '}${value}`);
   }
   // How the program wrote it, which is for those who look at it.
-  append(name, value) { const given = `${name}`; name = checkName(name); value = checkValue(value); this.#change(); this.#names[name] ??= given; this.#add(name, value); }
-  delete(name) { name = checkName(name); this.#change(); this.#map.delete(name); delete this.#names[name]; if (name === 'set-cookie') this.#cookies = []; }
+  append(name, value) { needArguments(arguments, 2); const given = `${name}`; name = checkName(name); value = checkValue(value); this.#change(); this.#names[name] ??= given; this.#add(name, value); }
+  delete(name) { needArguments(arguments, 1); name = checkName(name); this.#change(); this.#map.delete(name); delete this.#names[name]; if (name === 'set-cookie') this.#cookies = []; }
   get(name) {
+    needArguments(arguments, 1);
     name = checkName(name);
     if (name === 'set-cookie') return this.#cookies.length ? this.#cookies.join(', ') : null;
     return this.#map.get(name) ?? null;
   }
   getSetCookie() { return [...this.#cookies]; }
-  has(name) { name = checkName(name); return name === 'set-cookie' ? this.#cookies.length > 0 : this.#map.has(name); }
+  has(name) { needArguments(arguments, 1); name = checkName(name); return name === 'set-cookie' ? this.#cookies.length > 0 : this.#map.has(name); }
   set(name, value) {
+    needArguments(arguments, 2);
     const given = `${name}`;
     name = checkName(name);
     value = checkValue(value);

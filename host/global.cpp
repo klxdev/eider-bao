@@ -51,6 +51,9 @@
 #include <fstream>
 #include <iterator>
 #include <sys/ioctl.h>
+#ifdef __linux__
+#include <sys/inotify.h>
+#endif
 #include <termios.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -1726,6 +1729,29 @@ JSC_DEFINE_HOST_FUNCTION(collectGarbage, (JSGlobalObject* globalObject, CallFram
     return JSValue::encode(jsUndefined());
 }
 
+// __bao_inotify(): the system's messages about files, as a descriptor; __bao_inotify(fd, path) has it watch one
+// more and answers that one's number; __bao_inotify(fd, number) ends that. Below 0 is why it did not work.
+JSC_DEFINE_HOST_FUNCTION(notify, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    int answer = -1;
+#ifdef __linux__
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    JSValue what = callFrame->argument(1);
+    if (!callFrame->argumentCount())
+        answer = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    else if (what.isNumber())
+        answer = inotify_rm_watch(callFrame->argument(0).asInt32(), what.asInt32());
+    else {
+        std::string path = bytesOf(globalObject, what);
+        RETURN_IF_EXCEPTION(scope, { });
+        answer = inotify_add_watch(callFrame->argument(0).asInt32(), path.c_str(), IN_ATTRIB | IN_CREATE | IN_MODIFY | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_MOVED_FROM | IN_MOVED_TO);
+    }
+#else
+    errno = ENOSYS;
+#endif
+    return JSValue::encode(jsNumber(answer < 0 ? -errno : answer));
+}
+
 // __bao_umask(mask): the mask before; without a mask it stays
 JSC_DEFINE_HOST_FUNCTION(fileMask, (JSGlobalObject*, CallFrame* callFrame))
 {
@@ -1868,6 +1894,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_tick"_s, tick, 0);
     add("__bao_identity"_s, setIdentity, 2);
     add("__bao_umask"_s, fileMask, 1);
+    add("__bao_inotify"_s, notify, 2);
     add("__bao_collect"_s, collectGarbage, 0);
     add("__bao_exec"_s, becomeProgram, 3);
     add("__bao_timezone"_s, setTimeZone, 1);

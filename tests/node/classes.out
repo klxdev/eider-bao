@@ -1,0 +1,10 @@
+Socket true true true true undefined
+Server true true true true undefined
+http.Server true true true true undefined
+http.Agent true true true true undefined
+https.Agent true true true true undefined
+ChildProcess true true true true true
+Hash true true true true undefined
+RangeError
+true string
+hello from an old class

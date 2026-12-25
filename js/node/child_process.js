@@ -384,4 +384,4 @@ const fork = (path, args, options) => {
   }
   return spawn(options.execPath, [...(own ? [] : execArgv), path, ...args], options);
 };
-module.exports = { ChildProcess, exec, execFile, execFileSync, execSync, fork, spawn, spawnSync };
+module.exports = { ChildProcess: globalThis.__bao_internal.callable(ChildProcess), exec, execFile, execFileSync, execSync, fork, spawn, spawnSync };
