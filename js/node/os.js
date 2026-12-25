@@ -62,7 +62,7 @@ const setPriority = (pid, value) => {
   prioritize('uv_os_setpriority', pid, check.int32(value, 'priority', -20, 19));
 };
 module.exports = {
-  constants: Object.freeze({ __proto__: null, UV_UDP_REUSEADDR: 4, signals, errno, priority }), getPriority, setPriority,
+  constants: Object.freeze({ __proto__: null, UV_UDP_REUSEADDR: 4, dlopen: { __proto__: null, RTLD_LAZY: 1, RTLD_NOW: 2, RTLD_GLOBAL: 256, RTLD_LOCAL: 0, RTLD_DEEPBIND: 8 }, signals, errno, priority }), getPriority, setPriority,
   platform: () => 'linux', type: () => 'Linux', arch: () => process.arch, machine: () => ({ x64: 'x86_64', arm64: 'aarch64' })[process.arch], endianness: () => 'LE',
   release: () => read('/proc/sys/kernel/osrelease').trim(), version: () => read('/proc/sys/kernel/version').trim(), hostname: () => read('/proc/sys/kernel/hostname').trim(),
   uptime: () => Number(read('/proc/uptime').split(' ')[0]), loadavg: () => read('/proc/loadavg').split(' ').slice(0, 3).map(Number),

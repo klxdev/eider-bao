@@ -141,6 +141,12 @@ Options
   --no-env-file           Reads none
   -e, --eval <code>       Runs TypeScript from the command line; - reads it from standard input
   -p, --print <code>      Prints the value of an expression, or of the last statement
+  -c, --check             Only checks that the file can be read as JavaScript or TypeScript
+  -r, --require <module>  Loads this module before the program; --import does the same
+  --unhandled-rejections=<mode>   throw, strict, warn, none or warn-with-error-codes
+  --no-warnings, --disable-warning=<code|type>, --trace-warnings, --redirect-warnings=<file>
+  --no-deprecation, --trace-deprecation, --throw-deprecation, --stack-trace-limit=<n>, --expose-gc
+                          As in Node. Others of its options that change nothing here are taken, too
   --max-http-header-size <bytes>  How long the head of an HTTP/1 message may be in node:http
   --insecure-http-parser  node:http takes messages that break the rules, too
   -v, --version           Prints bao's version
@@ -151,6 +157,31 @@ Options
 {
     fprintf(stderr, "error: %s\n\n%s", why.c_str(), kUsage);
     bao::finish(2);
+}
+
+// Options of Node's that the prelude reads (js/process.js), and those that bao has no need of: what they
+// ask for is so already, or is about an engine that is not here.
+static bool isNodeOption(std::string_view option)
+{
+    static constexpr std::string_view kKnown[] = {
+        "--insecure-http-parser", "--pending-deprecation", "--no-warnings", "--warnings", "--trace-warnings", "--no-deprecation", "--trace-deprecation",
+        "--throw-deprecation", "--trace-uncaught", "--expose-gc", "--expose_gc", "--enable-source-maps", "--use-system-ca", "--node-snapshot",
+        "--no-node-snapshot", "--abort-on-uncaught-exception", "--verify-base-objects", "--no-addons", "--track-heap-objects", "--experimental-strip-types",
+        "--no-experimental-strip-types", "--experimental-transform-types", "--experimental-vm-modules", "--experimental-worker", "--experimental-require-module",
+        "--no-experimental-require-module", "--experimental-detect-module", "--experimental-eventsource", "--experimental-websocket", "--experimental-fetch",
+        "--experimental-global-webcrypto", "--experimental-import-meta-resolve", "--experimental-test-coverage", "--async-context-frame",
+    };
+    static constexpr std::string_view kWithValue[] = {
+        "--max-http-header-size=", "--unhandled-rejections=", "--disable-warning=", "--redirect-warnings=", "--stack-trace-limit=", "--stack_trace_limit=",
+        "--title=", "--require=", "--import=", "--max-old-space-size=", "--max_old_space_size=", "--max-semi-space-size=", "--input-type=",
+    };
+    for (auto known : kKnown)
+        if (option == known)
+            return true;
+    for (auto known : kWithValue)
+        if (option.starts_with(known))
+            return true;
+    return false;
 }
 
 // With one CPU, JavaScript and the tasks of the server take turns on it. By default a
@@ -230,6 +261,15 @@ static bool isFile(const std::string& name)
     return !eider_resolve_module(name.c_str(), "", 0);
 }
 
+static std::string readInput()
+{
+    std::string all;
+    char buffer[65536];
+    for (size_t n; (n = fread(buffer, 1, sizeof buffer, stdin)) > 0;)
+        all.append(buffer, n);
+    return all;
+}
+
 int main(int argc, char** argv)
 {
     // Writing to a pipe that nobody reads is an error, not the end. A handler, as programs that
@@ -256,7 +296,7 @@ int main(int argc, char** argv)
     bool node = called == "node" || called.ends_with("/node");
     if (arguments.size() == 2 && arguments[0] == "--write-bytecode")
         bao::finish(writeBytecode(arguments[1]));
-    bool watch = false, eval = false;
+    bool watch = false, eval = false, print = false, check = false;
     std::string env = node ? "-" : ""; // which `.env` files to read
     size_t at = 0;
     std::string code;
@@ -270,20 +310,36 @@ int main(int argc, char** argv)
             fputs(kUsage, stdout);
             bao::finish(0);
         }
-        if (option == "-e" || option == "--eval" || option == "-p" || option == "--print" || option == "-pe") {
-            if (at + 1 == arguments.size())
+        if (option == "-p" || option == "--print" || option == "-pe") {
+            print = true;
+            if (at + 1 < arguments.size() && (arguments[at + 1] == "-e" || arguments[at + 1] == "--eval" || arguments[at + 1].starts_with("--eval=")))
+                continue;
+        }
+        if (print || option == "-e" || option == "--eval" || option.starts_with("--eval=")) {
+            if (option.starts_with("--eval="))
+                code = option.substr(7);
+            else if (at + 1 == arguments.size())
                 misuse(option + " needs code");
-            code = arguments[++at];
-            if (option.starts_with("-p") || option == "--print")
-                code = "console.log((" + code + "\n))";
+            else
+                code = arguments[++at];
             eval = true;
             at++;
+            // More options may follow; the first that is not one of these is the program's.
+            while (at < arguments.size()) {
+                if (isNodeOption(arguments[at]))
+                    bao::nodeOptions.push_back(arguments[at++]);
+                else if ((arguments[at] == "-r" || arguments[at] == "--require" || arguments[at] == "--import") && at + 1 < arguments.size()) {
+                    bao::nodeOptions.push_back(arguments[at++]);
+                    bao::nodeOptions.push_back(arguments[at++]);
+                } else
+                    break;
+            }
+            if (at < arguments.size() && arguments[at] == "--")
+                at++;
             break;
         }
         if (option == "-") {
-            char buffer[65536];
-            for (size_t n; (n = fread(buffer, 1, sizeof buffer, stdin)) > 0;)
-                code.append(buffer, n);
+            code = readInput();
             eval = true;
             at++;
             break;
@@ -303,15 +359,34 @@ int main(int argc, char** argv)
                 env.clear();
             env.append(option == "--env-file" ? arguments[++at] : option.substr(11)).push_back('\0');
         }
-        else if (option == "--insecure-http-parser" || option == "--pending-deprecation" || option.starts_with("--max-http-header-size="))
+        else if (option == "-c" || option == "--check")
+            check = true;
+        else if (isNodeOption(option))
             bao::nodeOptions.push_back(option);
-        else if (option == "--max-http-header-size") {
+        else if (option == "--max-http-header-size" || option == "--unhandled-rejections" || option == "--disable-warning" || option == "--redirect-warnings" || option == "--title") {
             if (at + 1 == arguments.size())
-                misuse(option + " needs a number of bytes");
+                misuse(option + " needs a value");
             bao::nodeOptions.push_back(option + "=" + arguments[++at]);
+        } else if (option == "-r" || option == "--require" || option == "--import") {
+            if (at + 1 == arguments.size())
+                misuse(option + " needs a module");
+            bao::nodeOptions.push_back(option);
+            bao::nodeOptions.push_back(arguments[++at]);
         } else if (!node)
             misuse("unknown option " + option);
     }
+    // A program can come from standard input.
+    if (!eval && at == arguments.size() && !watch && !isatty(STDIN_FILENO)) {
+        code = readInput();
+        eval = true;
+    }
+    for (auto& option : bao::nodeOptions) {
+        static constexpr std::string_view kModes[] = { "throw", "strict", "warn", "none", "warn-with-error-codes" };
+        if (option.starts_with("--unhandled-rejections=") && std::find(std::begin(kModes), std::end(kModes), std::string_view(option).substr(23)) == std::end(kModes))
+            misuse("invalid value for --unhandled-rejections");
+    }
+    if (print)
+        code = "console.log((" + code + "\n))";
     std::string command = eval || at == arguments.size() ? "" : arguments[at];
     std::vector<std::string> rest(arguments.begin() + static_cast<ptrdiff_t>(std::min(at + !eval, arguments.size())), arguments.end());
     // `bao run --watch main.ts` and `bao test --watch` too.
@@ -342,6 +417,14 @@ int main(int argc, char** argv)
     }
     if (command.empty())
         misuse("which program?");
+    if (check) {
+        if (!isFile(command)) {
+            fprintf(stderr, "error: there is no file %s\n", command.c_str());
+            bao::finish(1);
+        }
+        rest = { command };
+        runProgram("node:bao:check", std::move(rest));
+    }
     if (node)
         runProgram(command, std::move(rest));
 

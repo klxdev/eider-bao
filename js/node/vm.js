@@ -13,14 +13,37 @@ const globalOf = (context) => {
   if (!found) throw check.invalidType('contextifiedObject', 'vm.Context', context);
   return found;
 };
+const checkData = (data) => { if (data !== undefined && !ArrayBuffer.isView(data)) throw check.invalidType('options.cachedData', ['Buffer', 'TypedArray', 'DataView'], data); };
 const optionsOf = (options, file = 'evalmachine.<anonymous>') => {
   if (typeof options === 'string') options = { filename: options };
   else check.object(options, 'options');
-  const { filename = file, lineOffset = 0, columnOffset = 0 } = options;
+  const { filename = file, lineOffset = 0, columnOffset = 0, cachedData, produceCachedData = false } = options;
   check.string(filename, 'options.filename');
   check.integer(lineOffset, 'options.lineOffset', -(2 ** 31), 2 ** 31 - 1);
   check.integer(columnOffset, 'options.columnOffset', -(2 ** 31), 2 ** 31 - 1);
+  checkData(cachedData);
+  check.boolean(produceCachedData, 'options.produceCachedData');
   return [filename, lineOffset, columnOffset];
+};
+const checkRun = (options = {}) => {
+  check.object(options, 'options');
+  const { timeout, displayErrors = true, breakOnSigint = false } = options;
+  if (timeout !== undefined) check.integer(timeout, 'options.timeout', 1, 2 ** 32 - 1);
+  check.boolean(displayErrors, 'options.displayErrors');
+  check.boolean(breakOnSigint, 'options.breakOnSigint');
+};
+// What runInNewContext is told of the context that it makes.
+const contextOptions = (options) => {
+  if (!options || typeof options === 'string') return {};
+  const { contextName, contextOrigin, contextCodeGeneration, microtaskMode } = options;
+  if (contextName !== undefined) check.string(contextName, 'options.contextName');
+  if (contextOrigin !== undefined) check.string(contextOrigin, 'options.contextOrigin');
+  if (contextCodeGeneration !== undefined) {
+    check.object(contextCodeGeneration, 'options.contextCodeGeneration');
+    for (const kind of ['strings', 'wasm']) if (contextCodeGeneration[kind] !== undefined) check.boolean(contextCodeGeneration[kind], `options.contextCodeGeneration.${kind}`);
+  }
+  if (microtaskMode !== undefined) check.string(microtaskMode, 'options.microtaskMode');
+  return { microtaskMode };
 };
 
 class Script {
@@ -30,13 +53,13 @@ class Script {
     this.#place = optionsOf(options);
     checkSyntax(this.#code, ...this.#place);
   }
-  runInThisContext(options) { if (options !== undefined) check.object(options, 'options'); return run(undefined, this.#code, ...this.#place); }
+  runInThisContext(options) { checkRun(options); return run(undefined, this.#code, ...this.#place); }
   runInContext(context, options) {
     const global = globalOf(context);
-    if (options !== undefined) check.object(options, 'options');
+    checkRun(options);
     return run(global, this.#code, ...this.#place);
   }
-  runInNewContext(context, options) { return this.runInContext(createContext(context), options); }
+  runInNewContext(context, options) { return this.runInContext(createContext(context, contextOptions(options)), options); }
   createCachedData() { return Buffer.alloc(0); }
 }
 
@@ -48,17 +71,45 @@ function createContext(context = {}, options = {}) {
   }
   if (isContext(context)) return context;
   check.object(options, 'options');
+  const { name, origin, codeGeneration, microtaskMode } = options;
+  if (name !== undefined) check.string(name, 'options.name');
+  if (origin !== undefined) check.string(origin, 'options.origin');
+  if (codeGeneration !== undefined) {
+    check.object(codeGeneration, 'options.codeGeneration');
+    for (const kind of ['strings', 'wasm']) if (codeGeneration[kind] !== undefined) check.boolean(codeGeneration[kind], `options.codeGeneration.${kind}`);
+  }
+  check.oneOf(microtaskMode, 'options.microtaskMode', ['afterEvaluate', undefined]);
   contexts.set(context, make(context));
   return context;
 }
 function isContext(context) { check.object(context, 'object', ANY); return contexts.has(context); }
 
+const runOptions = (options) => (typeof options === 'string' ? undefined : options);
+
+function compileFunction(code, params, options = {}) {
+  check.string(code, 'code');
+  check.object(options, 'options');
+  if (params !== undefined) {
+    check.array(params, 'params');
+    params.forEach((name, i) => check.string(name, `params[${i}]`));
+  }
+  const [filename, lineOffset, columnOffset] = optionsOf(options, ''), { parsingContext, contextExtensions = [] } = options;
+  if (parsingContext !== undefined && (typeof parsingContext !== 'object' || parsingContext === null || !isContext(parsingContext))) throw check.invalidType('options.parsingContext', 'Context', parsingContext);
+  check.array(contextExtensions, 'options.contextExtensions');
+  contextExtensions.forEach((extension, i) => { if (extension !== null) check.object(extension, `options.contextExtensions[${i}]`); });
+  const names = (params ?? []).join(',');
+  new Function(names, code); // so that the code cannot end the function that is put around it
+  const scopes = contextExtensions.filter(Boolean), before = `(function (${scopes.map((_, i) => `$${i}`)}) { ${scopes.map((_, i) => `with ($${i}) `).join('')}return function (${names}) {`;
+  const make = run(parsingContext && globalOf(parsingContext), `${before}${code}\n}})`, filename, lineOffset, columnOffset - before.length);
+  return Object.defineProperty(make(...scopes), 'name', { value: '', configurable: true });
+}
+
 module.exports = {
   Script, createContext, isContext,
   createScript: (code, options) => new Script(code, options),
-  runInThisContext: (code, options) => { check.string(code, 'code'); return new Script(code, options).runInThisContext(); },
-  runInContext: (code, context, options) => { check.string(code, 'code'); globalOf(context); return new Script(code, options).runInContext(context); },
-  runInNewContext: (code, context, options) => { check.string(code, 'code'); return new Script(code, options).runInContext(createContext(context)); },
-  compileFunction: (code, names = []) => new Function(...names, code),
+  runInThisContext: (code, options) => { check.string(code, 'code'); return new Script(code, options).runInThisContext(runOptions(options)); },
+  runInContext: (code, context, options) => { check.string(code, 'code'); globalOf(context); return new Script(code, options).runInContext(context, runOptions(options)); },
+  runInNewContext: (code, context, options) => { check.string(code, 'code'); context = createContext(context, contextOptions(options)); return new Script(code, options).runInContext(context, runOptions(options)); },
+  compileFunction,
   constants: Object.freeze({ __proto__: null, USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol('vm_dynamic_import_main_context_default'), DONT_CONTEXTIFY }),
 };

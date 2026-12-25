@@ -111,5 +111,6 @@ const matchesGlob = (path, pattern) => {
 };
 const posix = { sep, delimiter, isAbsolute, normalize, join, resolve, dirname, basename, extname, relative, parse, format, toNamespacedPath, matchesGlob };
 posix.posix = posix;
+posix._makeLong = toNamespacedPath;
 Object.defineProperty(posix, 'win32', { get: () => require('path/win32'), enumerable: true, configurable: true });
 module.exports = posix;

@@ -53,7 +53,9 @@ run on the server and in the browser.
   `trustedDependencies`.
 - **Scripts.** `bao run <name>` runs a script with its `pre` and `post` scripts, or a command from
   `node_modules/.bin`; `bao <name>` does too when there is no such file. Commands written for
-  Node run on `bao` when there is no Node on the PATH. `-e` and `-p` take code, `-` reads it.
+  Node run on `bao` when there is no Node on the PATH. `-e` and `-p` take code, `-` or a pipe gives it.
+  Options that people use with `node` work too, among them `-r`, `--import`, `--check`,
+  `--unhandled-rejections` and those about warnings; `bao --help` lists them.
 - **Bundles.** `bao build main.ts --outfile app.js` puts a program and its packages in one file, for
   `bao`, Node or browsers (`--target`), without the parts that are not used, also of what `import()` loads. `--minify`,
   `--sourcemap`, `--external`, `--define` and `--format` (`esm`, `cjs`, `iife`) are as in Bun, and

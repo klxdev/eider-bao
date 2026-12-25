@@ -173,4 +173,12 @@ module.exports = {
   isPartialDeepStrictEqual: (a, b) => isDeepEqual(a, b, 'partial'),
   stripVTControlCharacters(text) { check.string(text, 'str'); return withoutColors(text); },
   toUSVString: (text) => String(text).toWellFormed(), TextEncoder, TextDecoder,
+  markPromiseAsHandled(promise) { if (!types.isPromise(promise)) throw check.invalidType('promise', 'Promise', promise); Promise.prototype.then.call(promise, undefined, () => {}); },
 };
+// What few programs use is loaded when they do.
+for (const [from, names] of Object.entries({ 'bao:args': ['parseArgs'], 'bao:mime': ['MIMEType', 'MIMEParams'], 'bao:diff': ['diff'], 'bao:rates': ['debounce', 'throttle'] })) {
+  for (const name of names) Object.defineProperty(module.exports, name, {
+    get() { const value = require(from)[name]; Object.defineProperty(module.exports, name, { value, writable: true, enumerable: true, configurable: true }); return value; },
+    set(value) { Object.defineProperty(module.exports, name, { value, writable: true, enumerable: true, configurable: true }); }, enumerable: true, configurable: true,
+  });
+}

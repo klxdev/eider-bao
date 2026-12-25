@@ -303,8 +303,6 @@ if (booted) {
     for (const name of ['abort', 'chdir', ...(channel ? ['send', 'disconnect'] : []), 'setuid', 'seteuid', 'setgid', 'setegid', 'setgroups', 'initgroups']) process[name] = Object.assign(refuse(`${name}()`), { disabled: true });
     if (channel) for (const name of ['channel', 'connected']) Object.defineProperty(process, name, { get: refuse(name), configurable: true });
     process._fatalException = (error) => dealWith(error);
-    process.traceProcessWarnings ||= execArgv.includes('--trace-warnings');
-    if (execArgv.includes('--no-warnings')) env.NODE_NO_WARNINGS = '1';
   }
   control.postMessage({ type: 'online' });
   // The scope of a worker in the web. Its events are those of the port.

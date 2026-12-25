@@ -426,12 +426,45 @@ signalled = (number) => {
   process.emit(name, name, number);
 };
 
+// What the options of Node's (host/main.cpp) say of warnings and rejections.
+let rejections = 'throw', warningsFile;
+const quiet = new Set();
+const isQuiet = ({ name, code }) => process.env.NODE_NO_WARNINGS === '1' || quiet.has('all') || quiet.has(name) || (code !== undefined && quiet.has(code));
+const tellWarning = (text) => {
+  if (warningsFile) try { return void requireBuiltin('fs').appendFileSync(warningsFile, text); } catch { warningsFile = undefined; /* so it is told here */ }
+  internal.write(2, text);
+};
+const applyOptions = (options) => {
+  for (const option of options) {
+    if (option === '--no-warnings') quiet.add('all');
+    else if (option === '--warnings') quiet.delete('all');
+    else if (option === '--trace-warnings') process.traceProcessWarnings = true;
+    else if (option === '--no-deprecation') process.noDeprecation = true;
+    else if (option === '--trace-deprecation') process.traceDeprecation = true;
+    else if (option === '--throw-deprecation') process.throwDeprecation = true;
+    else if (option.startsWith('--disable-warning=')) quiet.add(option.slice(18));
+    else if (/^--expose[-_]gc$/.test(option)) Object.defineProperty(globalThis, 'gc', { value: () => { __bao_collect(); }, writable: true, configurable: true });
+  }
+  rejections = optionOf(options, '--unhandled-rejections') ?? rejections;
+  warningsFile = optionOf(options, '--redirect-warnings') ?? (env.NODE_REDIRECT_WARNINGS || undefined);
+  const limit = Number(optionOf(options, '--stack-trace-limit') ?? optionOf(options, '--stack_trace_limit'));
+  if (limit >= 0) Error.stackTraceLimit = limit;
+  const title = optionOf(options, '--title');
+  if (title !== undefined) process.title = title;
+};
+// Modules to load before the program, each once.
+const preload = (options) => {
+  const load = requireFrom(`${process.cwd()}/_`);
+  internal.preloading = true;
+  options.forEach((option, i) => { const name = /^(?:-r|--require|--import)$/.test(option) ? options[i + 1] : /^--(?:require|import)=(.*)$/s.exec(option)?.[1]; if (name) load(name.startsWith('file:') ? requireBuiltin('url').fileURLToPath(name) : name); });
+  internal.preloading = false;
+};
+
 const [execPath, ...programArguments] = __bao_arguments();
 const nodeOptions = __bao_system('options').split('\0').slice(0, -1);
-for (const option of nodeOptions) {
-  if (option === '--insecure-http-parser') internal.insecureHttp = true;
-  else if (Number(option.split('=')[1]) > 0) internal.http1Limit = Math.floor(Number(option.split('=')[1]));
-}
+const optionOf = (options, name) => options.findLast((option) => option.startsWith(`${name}=`))?.slice(name.length + 1);
+if (nodeOptions.includes('--insecure-http-parser')) internal.insecureHttp = true;
+if (Number(optionOf(nodeOptions, '--max-http-header-size')) > 0) internal.http1Limit = Math.floor(Number(optionOf(nodeOptions, '--max-http-header-size')));
 // An error of the system, as Node writes it.
 const systemError = (number, syscall, path) => {
   const [code, why] = { 1: ['EPERM', 'operation not permitted'], 2: ['ENOENT', 'no such file or directory'], 3: ['ESRCH', 'no such process'], 7: ['E2BIG', 'argument list too long'], 8: ['ENOEXEC', 'exec format error'], 13: ['EACCES', 'permission denied'], 20: ['ENOTDIR', 'not a directory'], 22: ['EINVAL', 'invalid argument'], 36: ['ENAMETOOLONG', 'name too long'] }[number] ?? [`E${number}`, 'failed'];
@@ -699,7 +732,7 @@ const process = {
       if (process.throwDeprecation) return void process.nextTick(() => { throw warning; });
     }
     process.nextTick(() => {
-      if (process.env.NODE_NO_WARNINGS !== '1') internal.write(2, `(bao) ${warning.code ? `[${warning.code}] ` : ''}${(process.traceProcessWarnings || (process.traceDeprecation && warning.name === 'DeprecationWarning')) && warning.stack ? `${warning.name}: ${warning.message}\n${warning.stack}` : typeof warning.toString === 'function' ? warning : Error.prototype.toString.call(warning)}${typeof warning.detail === 'string' ? `\n${warning.detail}` : ''}\n`);
+      if (!isQuiet(warning)) tellWarning(`(bao) ${warning.code ? `[${warning.code}] ` : ''}${(process.traceProcessWarnings || (process.traceDeprecation && warning.name === 'DeprecationWarning')) && warning.stack ? `${warning.name}: ${warning.message}\n${warning.stack}` : typeof warning.toString === 'function' ? warning : Error.prototype.toString.call(warning)}${typeof warning.detail === 'string' ? `\n${warning.detail}` : ''}\n`);
       process.emit('warning', warning);
     });
   },
@@ -735,9 +768,22 @@ Object.defineProperty(process, 'addTo', {
   },
 });
 Object.defineProperty(process, Symbol.toStringTag, { value: 'process' });
+const warnOfRejection = (error) => {
+  if (rejections === 'none') return true;
+  const warning = new Error('Unhandled promise rejection. This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). To terminate the process on unhandled promise rejection, use the CLI flag `--unhandled-rejections=strict` (see https://nodejs.org/api/cli.html#cli_unhandled_rejections_mode).');
+  warning.name = 'UnhandledPromiseRejectionWarning';
+  process.emitWarning(Error.isError(error) ? `${error.name}: ${error.message}\n${error.stack}` : internal.inspect(error), 'UnhandledPromiseRejectionWarning');
+  process.emitWarning(warning);
+  if (rejections === 'warn-with-error-codes') process.exitCode = 1;
+  return true;
+};
 // Whether the program itself deals with an error that nothing caught.
 const dealWith = (error, promise) => {
-  if (promise && process.listenerCount('unhandledRejection')) return process.emit('unhandledRejection', error, promise);
+  if (promise && rejections !== 'strict' && process.listenerCount('unhandledRejection')) {
+    process.emit('unhandledRejection', error, promise);
+    return rejections === 'warn' ? warnOfRejection(error) : true;
+  }
+  if (promise && rejections !== 'throw' && rejections !== 'strict') return warnOfRejection(error);
   const origin = promise ? 'unhandledRejection' : 'uncaughtException';
   process.emit('uncaughtExceptionMonitor', error, origin);
   const handled = () => { internal.hooks?.settle(); return true; };

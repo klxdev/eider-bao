@@ -49,6 +49,7 @@ class Module {
     parent?.children.push(this);
   }
   require(name) { return requireFrom(this.filename, this)(name); }
+  get isPreloading() { return !!internal.preloading; }
 }
 
 const loadCommonJS = (path, parent, actual = false) => {
@@ -177,9 +178,7 @@ if (env.NODE_CHANNEL_FD && !internal.worker) {
   if (env.NODE_UNIQUE_ID && process.connected) requireBuiltin('cluster');
 }
 
-// What a worker of node:worker_threads is to load before its program: `--require` in its options.
-if (internal.worker) {
-  const { execArgv } = process, load = requireFrom(`${process.cwd()}/_`);
-  execArgv.forEach((option, i) => { const name = /^(?:-r|--require)$/.test(option) ? execArgv[i + 1] : /^--require=(.*)$/s.exec(option)?.[1]; if (name) load(name); });
-}
+// What Node's options ask for before the program runs.
+applyOptions(process.execArgv);
+if (process.execArgv.length) preload(process.execArgv);
 internal.readyAt = __bao_now();

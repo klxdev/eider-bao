@@ -241,6 +241,19 @@ JSC_DEFINE_HOST_FUNCTION(checkScript, (JSGlobalObject* globalObject, CallFrame* 
     return JSValue::encode(jsUndefined());
 }
 
+// __bao_syntax(code, file): throws a SyntaxError if it is not a module
+JSC_DEFINE_HOST_FUNCTION(checkModule, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    String code = callFrame->argument(0).toWTFString(globalObject), file = callFrame->argument(1).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    SourceCode source = makeSource(code, SourceOrigin { URL::fileURLWithFileSystemPath(file) }, SourceTaintedOrigin::Untainted, file, TextPosition(), SourceProviderSourceType::Module);
+    ParserError error;
+    if (!checkModuleSyntax(globalObject, source, error))
+        throwException(globalObject, scope, error.toErrorObject(globalObject, source));
+    return JSValue::encode(jsUndefined());
+}
+
 // __bao_vm_run(context, code, file, line, column): runs a script in a context, or in the
 // program's own global scope for undefined
 JSC_DEFINE_HOST_FUNCTION(runScriptIn, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -271,6 +284,7 @@ void addContextFunctions(VM& vm, JSGlobalObject* globalObject)
     };
     add("__bao_vm_context"_s, newContext, 1);
     add("__bao_vm_check"_s, checkScript, 4);
+    add("__bao_syntax"_s, checkModule, 2);
     add("__bao_vm_run"_s, runScriptIn, 5);
 }
 
