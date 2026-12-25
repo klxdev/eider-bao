@@ -68,7 +68,7 @@ failed=0
 for one in "${suites[@]-}"; do
   [ -n "$one" ] || continue
   started=$SECONDS
-  if "tests/$one" > "$tmp/log" 2>&1; then echo "ok   $one ($((SECONDS - started)) s)"; else echo "FAIL $one"; tail -40 "$tmp/log"; failed=1; fi
+  if "tests/$one" > "$tmp/log" 2>&1; then echo "ok   $one ($((SECONDS - started)) s)"; else echo "FAIL $one"; grep -v "^ok " "$tmp/log" | tail -100; failed=1; fi
 done
 if [ -s "$tmp/list" ]; then started=$SECONDS; LIST=$tmp/list tests/nodejs/run.sh || failed=1; echo "Node's tests: $((SECONDS - started)) s"; fi
 exit $failed
