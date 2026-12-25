@@ -54,13 +54,16 @@ crypto=("$toolchain"/lib/crypto/*/libeider_crypto.a)
 # engine takes bytecode only from a program with the same build id, so both get one made of what
 # decides the bytecode.
 id=$(cat "$root/engine/pin.sh" "$root/engine/build.sh" "$root"/engine/patches/*.patch "$out/prelude.h" "$root/host/main.cpp" | sha1sum | cut -c1-40)
+# Few systems have libatomic installed, so it goes into the program where the compiler has it to link.
+atomic=$(clang++ -print-file-name=libatomic.a)
+[ -f "$atomic" ] || atomic=-latomic
 link() { # program bytecode
   printf '.section .rodata\n.balign 16\n.globl bao_bytecode, bao_bytecode_end\nbao_bytecode:\n.incbin "%s"\nbao_bytecode_end:\n.byte 0\n.section .note.GNU-stack,"",%%progbits\n' "$2" > "$out/bytecode.s"
   clang++ -c "$out/bytecode.s" -o "$out/bytecode.o"
   clang++ "${objects[@]}" "$out/bytecode.o" "$out/libbaocore.a" "${crypto[0]}" \
     -Wl,--start-group "$engine"/lib/libJavaScriptCoreObjects.a "$engine"/lib/libJavaScriptCore.a \
     "$engine"/lib/libWTF.a "$engine"/lib/libbmalloc.a -Wl,--end-group -Wl,--build-id="0x$id" \
-    -Wl,--gc-sections "$engine"/lib/libicu{i18n,uc,data}.a -lpthread -ldl -latomic -lm -o "$1"
+    -Wl,--gc-sections "$engine"/lib/libicu{i18n,uc,data}.a -lpthread -ldl "$atomic" -lm -o "$1"
 }
 : > "$out/bytecode.none"
 link "$out/bao-first" "$out/bytecode.none"
