@@ -23,6 +23,7 @@ const inspectError = (error, inner) => {
 };
 
 const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
+  depth ??= Infinity;
   const parents = [], circular = new Set();
   let deepest = 0; // the level of the object shown last
   const show = (v, level) => {
@@ -36,7 +37,7 @@ const inspect = (value, { depth = 2, breakLength = 80 } = {}) => {
     if (parents.includes(v)) { circular.add(v); return '[Circular *1]'; }
     const custom = v[Symbol.for('nodejs.util.inspect.custom')];
     if (typeof custom === 'function') {
-      const answer = custom.call(v, depth - level, {}, inspect);
+      const answer = custom.call(v, depth - level, { depth, breakLength }, inspect);
       if (answer !== v) return typeof answer === 'string' ? answer : show(answer, level);
     }
     parents.push(v);

@@ -78,7 +78,7 @@ const tag = (value) => Object.prototype.toString.call(value).slice(8, -1);
 const typed = (name) => (value) => ArrayBuffer.isView(value) && !(value instanceof DataView) && value[Symbol.toStringTag] === name;
 const types = {
   isKeyObject: (value) => !!globalThis.__bao_internal.keyObjects?.isKey(value),
-  isCryptoKey: (value) => value instanceof CryptoKey,
+  isCryptoKey: (value) => globalThis.__bao_internal.keys.isWebKey(value),
   isDate: (v) => isA(v, Date), isRegExp: (v) => isA(v, RegExp), isMap: (v) => isA(v, Map), isSet: (v) => isA(v, Set), isPromise: (v) => isA(v, Promise),
   isWeakMap: (v) => isA(v, WeakMap), isWeakSet: (v) => isA(v, WeakSet), isNativeError: (v) => Error.isError?.(v) ?? v instanceof Error, isDataView: (v) => v instanceof DataView,
   isArrayBuffer: (v) => isA(v, ArrayBuffer), isAnyArrayBuffer: (v) => isA(v, ArrayBuffer) || tag(v) === 'SharedArrayBuffer', isSharedArrayBuffer: (v) => tag(v) === 'SharedArrayBuffer',

@@ -120,11 +120,12 @@ const atob = (text) => {
 };
 
 const getRandomValues = (view) => {
-    if (!ArrayBuffer.isView(view) || !/^(?:Big)?(?:Int|Uint)/.test(view[Symbol.toStringTag])) {
-      throw new DOMException('getRandomValues: expected an array of integers', 'TypeMismatchError');
+    if (!ArrayBuffer.isView(view) || !/^(?:Big)?(?:Int|Uint)/.test(inner.kind(view))) {
+      throw new DOMException('The data argument must be an integer-type TypedArray', 'TypeMismatchError');
     }
-    if (view.byteLength > 65536) throw new QuotaExceededError('getRandomValues: more than 65536 bytes');
-    return __bao_random(view);
+    if (inner.byteLength(view) > 65536) throw new QuotaExceededError('The requested length exceeds 65,536 bytes');
+    __bao_random(new Uint8Array(inner.buffer(view), inner.byteOffset(view), inner.byteLength(view)));
+    return view;
 };
 const randomUUID = () => {
     const bytes = __bao_random(new Uint8Array(16));
@@ -200,7 +201,7 @@ const cloneWith = (value, transfer) => {
       }
       if (v instanceof File) return keep(new File([v], v.name, { type: v.type, lastModified: v.lastModified }));
       if (v instanceof Blob) return keep(giveBlob(blobBytes(v), v.type));
-      if (v instanceof CryptoKey) return keep(copyKey(v));
+      if (isWebKey(v)) return keep(copyKey(v));
       if (internal.keyObjects?.is(v)) return keep(internal.keyObjects.make(internal.keyObjects.parts(v)));
       if (v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet || v instanceof WeakRef) refuse(Object.prototype.toString.call(v));
       for (let p = prototype; p; p = Object.getPrototypeOf(p)) if (platform.has(p)) refuse(Object.prototype.toString.call(v));

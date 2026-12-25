@@ -38,7 +38,7 @@ const pack = ({ data, ports }) => {
       if (v instanceof File) return ['f', put(blobBytes(v).slice().buffer), v.type, v.name, v.lastModified];
       if (v instanceof Blob) return ['b', put(blobBytes(v).slice().buffer), v.type];
       if (isA(v, Boolean) || isA(v, Number) || isA(v, String) || isA(v, BigInt)) return ['w', put(v.valueOf())];
-      if (v instanceof CryptoKey) return ['c', put(structuredClone(partsOfKey(v)))];
+      if (isWebKey(v)) return ['c', put(structuredClone(partsOfKey(v)))];
       if (internal.keyObjects?.is(v)) return ['k', put(structuredClone(internal.keyObjects.parts(v)))];
     }
     return ['o', ...Object.keys(v).flatMap((key) => [key, put(v[key])])];

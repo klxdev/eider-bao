@@ -1,0 +1,65 @@
+SHA-1 baf34551fecb48acc3da868eb85e1b6dac9de356
+SHA-512 e1645e7492f032fb62c674db75500be7b260bfc0daa965821ddb3f8a49b5d33788ee3f046744e2b95afb5c3d8f2500c549ca89d79fc6890885d28e055007424f
+SHA3-256 5933e9273166934a6ebaaf58171074479309a7de84607c450b01c265b3081712
+SHA3-512 23c8dddfb3ef7ae5d6411aa66363c168a3fa3d762aaaa3d4d33a263492d197eec2a4122974dc950d73e63f2162fe2267443e453f61f8b7f037f5425009bbc82b
+cSHAKE128 8f571b7031960aa4c8001d0a2cae309b9d279d47f1976d021860563cdee307b04881585994ed239037f896fb03107558
+cSHAKE256 88276641423b69d3455423f96f173ebf47d66e4714c78fd2d0b3da79b71c1ee6775cb6b93110c1ea245e42eea653aab7
+TurboSHAKE128 7ef5791ded3362c141949ba7036a8defc392b89022a7e0f0e200eaf2782f6355d8bd612a2ebbbf2982f952ee5c3b6475
+TurboSHAKE256 cb2284f677a126207605f53b3eab28af5e73cce7158586dc5ae91831049dd91596b1449b195b12f6c907168815777cbb
+KT128 1595c03a21b4317b306ec462c06a180623e8c61ddd49cb647318065100a7787e026f226131774af0c157392f8c6ff16f
+KT256 6c7120a57d95f9126037db57ce8994b827a9d5c14904016b342ace3b67b5c99004f75b46ea9fe530072be0ed227c68e7
+AES-GCM 74b9a42c6a33a089b2b37f88f0236b561dd3cac539ed5c775f A256GCM true
+changed OperationError 0 The operation failed for an operation-specific reason
+AES-OCB de8bb402e454ce15ea894f4e379fa97955b62377df7e583f48 A256OCB true
+changed OperationError 0 The operation failed for an operation-specific reason
+ChaCha20-Poly1305 95739f4badc789ae10ea3848da4c0c25d289a2440067f370af C20P true
+changed OperationError 0 The operation failed for an operation-specific reason
+KMAC128 97361848a8f3e550e9e49cd05ec8e384a51fe24790fe00abdbd346c07b7ccb4b true false
+KMAC256 9e037c33c1d8e48633ae281680a88c1d04df3e4169dad60bc2e801849e6c0445 true false
+ML-DSA-44 3034020100300b0609608648016503040311042280200101010101010101010101010101010101010101010101010101010101010101 4d53d34c35ff9acbaf695fe75cb20a71d10a5c7c04178eb5634b68f98695faf0 [ 'key_ops', 'ext', 'kty', 'alg', 'pub', 'priv' ] AKP ML-DSA-44
+true false
+ML-DSA-65 3034020100300b0609608648016503040312042280200101010101010101010101010101010101010101010101010101010101010101 0c646e75ddc4c87bf122ae682406659a6d31e79fb93463c3a25df982a083ddea [ 'key_ops', 'ext', 'kty', 'alg', 'pub', 'priv' ] AKP ML-DSA-65
+true false
+ML-DSA-87 3034020100300b0609608648016503040313042280200101010101010101010101010101010101010101010101010101010101010101 4ab47cc942380092ffdafe825757ee974217385a1c83ae504a3d06e1d28ba070 [ 'key_ops', 'ext', 'kty', 'alg', 'pub', 'priv' ] AKP ML-DSA-87
+true false
+ML-KEM-512 CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: { name: 'ML-KEM-512' },
+  usages: [ 'encapsulateKey', 'encapsulateBits' ]
+} 768 true
+ML-KEM-768 CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: { name: 'ML-KEM-768' },
+  usages: [ 'encapsulateKey', 'encapsulateBits' ]
+} 1088 true
+ML-KEM-1024 CryptoKey {
+  type: 'public',
+  extractable: true,
+  algorithm: { name: 'ML-KEM-1024' },
+  usages: [ 'encapsulateKey', 'encapsulateBits' ]
+} 1568 true
+no arguments TypeError ERR_MISSING_ARGS Failed to execute 'digest' on 'SubtleCrypto': 2 arguments required, but only 0 present.
+no such algorithm NotSupportedError 9 Unrecognized algorithm name
+no data TypeError ERR_INVALID_ARG_TYPE Failed to execute 'digest' on 'SubtleCrypto': 2nd argument is not instance of ArrayBuffer, Buffer, TypedArray, or DataView.
+bad length OperationError 0 AES key length must be 128, 192, or 256 bits
+too long TypeError ERR_OUT_OF_RANGE Failed to normalize algorithm: length in passed algorithm is outside the expected range of 0 to 65535.
+no length TypeError ERR_MISSING_OPTION Failed to normalize algorithm: passed algorithm cannot be converted to 'AesKeyGenParams' because 'length' is required in 'AesKeyGenParams'.
+no usages SyntaxError 12 Usages cannot be empty when creating a key.
+wrong usage SyntaxError 12 Unsupported key usage for HMAC key
+no such usage TypeError ERR_INVALID_ARG_VALUE Failed to execute 'generateKey' on 'SubtleCrypto': 3rd argument[0] 'sing' is not a valid enum value of type KeyUsage.
+no such curve NotSupportedError 9 Unrecognized namedCurve
+not a key TypeError ERR_INVALID_ARG_TYPE Failed to execute 'exportKey' on 'SubtleCrypto': 2nd argument is not of type CryptoKey.
+not extractable InvalidAccessError 15 key is not extractable
+wrong receiver TypeError ERR_INVALID_THIS Value of "this" must be of type SubtleCrypto
+constructor TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+digest true
+encrypt false
+encrypt true
+generateKey true
+encapsulateKey true
+getPublicKey true
+fly false
+deriveBits true
+deriveBits false

@@ -118,6 +118,8 @@ void ECDSA_SIG_free(ecdsa_sig_st*);
 void ECDSA_SIG_get0(const ecdsa_sig_st*, const bignum_st** r, const bignum_st** s);
 int ECDSA_SIG_set0(ecdsa_sig_st*, bignum_st* r, bignum_st* s);
 void ERR_clear_error();
+void AES_decrypt(const uint8_t* in, uint8_t* out, const aes_key_st*);
+void AES_encrypt(const uint8_t* in, uint8_t* out, const aes_key_st*);
 int AES_set_encrypt_key(const uint8_t*, unsigned bits, aes_key_st*);
 int AES_set_decrypt_key(const uint8_t*, unsigned bits, aes_key_st*);
 struct evp_aead_st; struct evp_aead_ctx_st;
@@ -801,6 +803,107 @@ static bool chacha(bool seal, const std::string& key, const std::string& nonce, 
     return true;
 }
 
+// AES-OCB, RFC 7253, which the library does not have
+static bool ocb(bool seal, size_t tagLength, const std::string& key, const std::string& nonce, const std::string& extra, const std::string& in, std::string& out)
+{
+    struct Block { uint8_t b[16] = {}; };
+    alignas(16) uint8_t forward[256], backward[256]; // an AES_KEY is 244 bytes
+    auto* open = reinterpret_cast<aes_key_st*>(forward);
+    auto* shut = reinterpret_cast<aes_key_st*>(backward);
+    unsigned bits = static_cast<unsigned>(key.size() * 8);
+    if (nonce.empty() || nonce.size() > 15 || (!seal && in.size() < tagLength) || AES_set_encrypt_key(data(key), bits, open) || AES_set_decrypt_key(data(key), bits, shut))
+        return false;
+    auto add = [](Block& to, const Block& from) { for (int i = 0; i < 16; i++) to.b[i] ^= from.b[i]; };
+    auto twice = [](const Block& x) {
+        Block y;
+        for (int i = 0; i < 16; i++)
+            y.b[i] = static_cast<uint8_t>(x.b[i] << 1 | (i < 15 ? x.b[i + 1] >> 7 : 0));
+        if (x.b[0] & 0x80)
+            y.b[15] ^= 0x87;
+        return y;
+    };
+    auto encrypt = [&](Block x) { AES_encrypt(x.b, x.b, open); return x; };
+    Block star = encrypt({}), dollar = twice(star);
+    std::vector<Block> l { twice(dollar) };
+    while (l.size() < 40)
+        l.push_back(twice(l.back()));
+    // The hash of the additional data
+    Block sum, offset;
+    size_t at = 0;
+    for (size_t i = 1; at + 16 <= extra.size(); at += 16, i++) {
+        Block x;
+        memcpy(x.b, extra.data() + at, 16);
+        add(offset, l[static_cast<size_t>(__builtin_ctzll(i))]);
+        add(x, offset);
+        add(sum, encrypt(x));
+    }
+    if (at < extra.size()) {
+        Block x;
+        memcpy(x.b, extra.data() + at, extra.size() - at);
+        x.b[extra.size() - at] = 0x80;
+        add(offset, star);
+        add(x, offset);
+        add(sum, encrypt(x));
+    }
+    // The first offset, from the nonce
+    Block start;
+    start.b[0] = static_cast<uint8_t>((tagLength * 8 % 128) << 1);
+    memcpy(start.b + 16 - nonce.size(), nonce.data(), nonce.size());
+    start.b[15 - nonce.size()] |= 1;
+    unsigned bottom = start.b[15] & 63;
+    start.b[15] &= 0xc0;
+    Block top = encrypt(start);
+    uint8_t stretch[25] = {};
+    memcpy(stretch, top.b, 16);
+    for (int i = 0; i < 8; i++)
+        stretch[16 + i] = top.b[i] ^ top.b[i + 1];
+    for (unsigned i = 0; i < 16; i++)
+        offset.b[i] = static_cast<uint8_t>((stretch[i + bottom / 8] << 8 | stretch[i + bottom / 8 + 1]) >> (8 - bottom % 8));
+    size_t size = seal ? in.size() : in.size() - tagLength;
+    std::string made(size, '\0');
+    Block check;
+    at = 0;
+    for (size_t i = 1; at + 16 <= size; at += 16, i++) {
+        Block x;
+        memcpy(x.b, in.data() + at, 16);
+        add(offset, l[static_cast<size_t>(__builtin_ctzll(i))]);
+        if (seal)
+            add(check, x);
+        add(x, offset);
+        (seal ? AES_encrypt : AES_decrypt)(x.b, x.b, seal ? open : shut);
+        add(x, offset);
+        if (!seal)
+            add(check, x);
+        memcpy(made.data() + at, x.b, 16);
+    }
+    if (size_t left = size - at) {
+        add(offset, star);
+        Block pad = encrypt(offset), plain;
+        for (size_t i = 0; i < left; i++) {
+            made[at + i] = static_cast<char>(static_cast<uint8_t>(in[at + i]) ^ pad.b[i]);
+            plain.b[i] = static_cast<uint8_t>(seal ? in[at + i] : made[at + i]);
+        }
+        plain.b[left] = 0x80;
+        add(check, plain);
+    }
+    add(check, offset);
+    add(check, dollar);
+    Block tag = encrypt(check);
+    add(tag, sum);
+    if (seal) {
+        out = std::move(made);
+        out.append(reinterpret_cast<char*>(tag.b), tagLength);
+        return true;
+    }
+    uint8_t wrong = 0;
+    for (size_t i = 0; i < tagLength; i++)
+        wrong |= static_cast<uint8_t>(tag.b[i] ^ static_cast<uint8_t>(in[size + i]));
+    if (wrong)
+        return false;
+    out = std::move(made);
+    return true;
+}
+
 // ML-DSA and ML-KEM. A private key is its seed.
 static bool latticeCall(const std::string& op, const std::string& name, const std::vector<std::string>& a, std::string& out)
 {
@@ -903,6 +1006,8 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
         out = kangaroo(static_cast<size_t>(number(2)), a[0], a[1], strtoul(words[3].c_str(), nullptr, 10));
         return 0;
     }
+    if ((op == "@seal" || op == "@open") && name == "ocb")
+        return verdict(ocb(op == "@seal", static_cast<size_t>(number(2)), a[0], a[1], a[2], a[3], out));
     if ((op == "@seal" || op == "@open") && name == "chacha")
         return verdict(chacha(op == "@seal", a[0], a[1], a[2], a[3], out));
     if (op == "@pkcs12") { // 1 as the second word: with a password

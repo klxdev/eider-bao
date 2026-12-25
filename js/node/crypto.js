@@ -393,7 +393,7 @@ class KeyObject {
     slotsOf = (key) => { if (!isKey(key)) throw check.make(TypeError, 'ERR_INVALID_THIS', 'Value of "this" must be of type KeyObject'); return key.#slots; };
   }
   static from(key) {
-    if (!(key instanceof CryptoKey)) throw check.invalidType('key', 'CryptoKey', key);
+    if (!keys.isWebKey(key)) throw check.invalidType('key', 'CryptoKey', key);
     if (!key.extractable) deprecated('DEP0204', 'Passing a non-extractable CryptoKey to KeyObject.from() is deprecated.');
     return keyFrom(key);
   }
@@ -448,7 +448,11 @@ class PrivateKeyObject extends AsymmetricKeyObject {
 }
 const CLASSES = { __proto__: null, secret: SecretKeyObject, public: PublicKeyObject, private: PrivateKeyObject };
 const makeKey = (type, data, curve = null) => new CLASSES[type](new Handle(data, curve));
-const keyFrom = (key) => makeKey(key.type, keys.dataOf(key), key.type === 'secret' || key.algorithm.name.startsWith('RSA') ? null : key.algorithm.namedCurve ?? key.algorithm.name);
+const keyFrom = (key) => {
+  const { type, algorithm: { name, namedCurve }, data } = keys.partsOfKey(key);
+  if (keys.isLattice(name)) throw new DOMException(`bao has no KeyObject for ${name} keys`, 'NotSupportedError');
+  return makeKey(type, data, type === 'secret' || name.startsWith('RSA') ? null : namedCurve ?? name);
+};
 // The same, for a CryptoKey that is given where a KeyObject belongs
 const slotsOfCryptoKey = (key) => { deprecated('DEP0203', 'Passing a CryptoKey to node:crypto functions is deprecated.'); return slotsOf(keyFrom(key)); };
 
