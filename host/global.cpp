@@ -967,6 +967,12 @@ JSC_DEFINE_HOST_FUNCTION(queueOnly, (JSGlobalObject* globalObject, CallFrame* ca
     RETURN_IF_EXCEPTION(scope, { });
     std::string second = bytesOf(globalObject, callFrame->argument(4));
     RETURN_IF_EXCEPTION(scope, { });
+    // A descriptor that the core takes over never blocks from here on. Not later, by the core: a
+    // child process that gets the same one has made it block again by then.
+    if (constexpr int kAdopt = 22; callFrame->argument(1).asInt32() == kAdopt) {
+        int fd = static_cast<int>(callFrame->argument(2).asAnyInt() / 4);
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    }
     queue({ .kind = static_cast<Op::Kind>(callFrame->argument(1).asInt32()), .id = callFrame->argument(0).asAnyInt(), .number = callFrame->argument(2).asAnyInt(),
         .first = std::move(first), .second = std::move(second) });
     return JSValue::encode(jsUndefined());

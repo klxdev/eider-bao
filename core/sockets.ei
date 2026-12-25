@@ -411,9 +411,8 @@ pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Te
     t.close_now()
 }
 
-/// One end of a pipe, to a child process for example. `way`: 0 to read, 1 to write, 2 for a socket.
+/// One end of a pipe, to a child process for example, which does not block already (`queueOnly` in host/global.cpp). `way`: 0 to read, 1 to write, 2 for a socket.
 pub fn pipe(id: i64, f: i32, way: i32, l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
-    quietly(fd.set_nonblocking(f, true))
     let gone = sync.lock(false)
     let open = sync.lock(true)
     let close = || -> () {

@@ -141,8 +141,12 @@ int64_t spawnProgram(const std::string& what, std::string& answer)
             int null = open("/dev/null", O_RDWR | O_CLOEXEC);
             theirs[i] = lift(null);
             close(null);
-        } else
+        } else {
             theirs[i] = lift(atoi(kind.c_str()));
+            // Programs expect to wait for their input and output.
+            if (int flags = fcntl(theirs[i], F_GETFL); i < 3 && flags >= 0 && flags & O_NONBLOCK)
+                fcntl(theirs[i], F_SETFL, flags & ~O_NONBLOCK);
+        }
     }
     bool detached = !next().empty();
     std::string directory = next(), user = next(), group = next(), name = next();
