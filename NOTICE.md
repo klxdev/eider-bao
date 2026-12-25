@@ -19,13 +19,17 @@ this repository's code and links it. The published engine (`engine/fetch.sh`) is
 [Unicode licence](https://www.unicode.org/license.txt), and parts of it are under others: ICU's own
 `LICENSE` lists them, and the build puts it in `engine/out/licences`.
 
+`node:zlib` uses **zlib**, **Brotli** and **zstd**, linked statically from the releases named in
+[codecs/pin.sh](codecs/pin.sh). zlib is under the zlib licence, Brotli under the MIT licence, and zstd under
+its BSD licence, one of the two it offers. The build puts their texts in `codecs/out/licences`.
+
 ## Programs made with `bao build --compile`
 
 Such an executable is `bao` with your program at its end, so whoever you give it to gets
-JavaScriptCore and ICU too. Your program keeps its own licence, but for these parts:
+JavaScriptCore, ICU and the compression libraries too. Your program keeps its own licence, but for these parts:
 
-- say that the executable contains them, and pass on this file and the licences in `engine/out/licences`,
-  which the published engine has too;
+- say that the executable contains them, and pass on this file and the licences in `engine/out/licences`
+  (which the published engine has too) and `codecs/out/licences`;
 - say where their sources are: `engine/pin.sh`, `engine/patches` and `engine/build.sh` of the version of
   bao that you used;
 - let the people who get it change JavaScriptCore and use the result with your program. They can build

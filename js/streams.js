@@ -1195,7 +1195,7 @@ class TextDecoderStream {
   get writable() { return this.#pair.writable; }
 }
 
-// The coder is node:zlib's, which works in a task of the event loop.
+// The coder is node:zlib's, which works on another thread.
 const codec = (makers) => {
   const pieces = [];
   let coder, failed = null, wake = null, ended = false;
@@ -1219,18 +1219,18 @@ const codec = (makers) => {
 };
 const formatOf = (format, name) => {
   const text = String(format);
-  if (!['gzip', 'deflate', 'deflate-raw'].includes(text)) throw new TypeError(`${name}: there is no format ${text}`);
+  if (!['gzip', 'deflate', 'deflate-raw', 'brotli'].includes(text)) throw internal.check.make(TypeError, 'ERR_INVALID_ARG_VALUE', `Failed to construct '${name}': 1st argument '${text}' is not a valid enum value of type CompressionFormat.`);
   return text;
 };
 class CompressionStream {
   #pair;
-  constructor(format) { const how = formatOf(format, 'CompressionStream'); this.#pair = codec((zlib) => ({ gzip: zlib.createGzip, deflate: zlib.createDeflate, 'deflate-raw': zlib.createDeflateRaw })[how]()); }
+  constructor(format) { const how = formatOf(format, 'CompressionStream'); this.#pair = codec((zlib) => ({ gzip: zlib.createGzip, deflate: zlib.createDeflate, 'deflate-raw': zlib.createDeflateRaw, brotli: zlib.createBrotliCompress })[how]()); }
   get readable() { return this.#pair.readable; }
   get writable() { return this.#pair.writable; }
 }
 class DecompressionStream {
   #pair;
-  constructor(format) { const how = formatOf(format, 'DecompressionStream'); this.#pair = codec((zlib) => ({ gzip: zlib.createGunzip, deflate: zlib.createInflate, 'deflate-raw': zlib.createInflateRaw })[how]()); }
+  constructor(format) { const how = formatOf(format, 'DecompressionStream'); this.#pair = codec((zlib) => ({ gzip: zlib.createGunzip, deflate: zlib.createInflate, 'deflate-raw': zlib.createInflateRaw, brotli: zlib.createBrotliDecompress })[how]({ rejectGarbageAfterEnd: true })); }
   get readable() { return this.#pair.readable; }
   get writable() { return this.#pair.writable; }
 }

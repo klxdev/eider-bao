@@ -1419,6 +1419,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_respond"_s, respond, 4);
     addWorkerFunctions(vm, this);
     addContextFunctions(vm, this);
+    addCodecFunctions(vm, this);
 }
 
 GlobalObject* createGlobalObject(VM& vm)

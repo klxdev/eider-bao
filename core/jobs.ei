@@ -1,5 +1,4 @@
-// Work for the node: modules that is not about files: compression, looking up names and child
-// processes. As for files.ei, JavaScript waits for it or has it done in a task.
+// Work for the node: modules that is not about files: looking up names and child processes. As for files.ei, JavaScript waits for it or has it done in a task.
 import core.sys
 import std.bytes
 import std.chan
@@ -8,25 +7,13 @@ import std.fd
 import std.net
 import std.time
 import http.client
-import compression
-import compression.codec
-import compression.zlib
-import bao_core.sockets
 
-const CODEC: i32 = 100 // path: how (`coder_for`)
 const LOOKUP: i32 = 101 // path: a name; an address on each line
 const WAIT: i32 = 103 // path: a process; "code signal"
 const RUN: i32 = 104 // path: what to start, after a time limit in ms, data: its input; the code, a NUL, how much it wrote, a NUL, its output, its errors
 
 pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock, threads {
     let parts = bytes.split(path, 0)
-    if op == CODEC {
-        let mut c = coder_for(parts)?
-        let mut out: List[u8] = List.new()
-        c.feed(data, inout out)?
-        c.finish(inout out)?
-        return Ok(out)
-    }
     if op == LOOKUP {
         let mut out: List[u8] = List.new()
         for a in client.resolve(parts[0], 80, time.after(time.seconds(30)))? {
@@ -152,71 +139,4 @@ fn stdio(b: List[u8]) -> child.Stdio {
     if bytes.eq(b, "inherit".bytes()) { return child.Inherit }
     if bytes.eq(b, "ignore".bytes()) { return child.Null }
     child.Fd(int(b))
-}
-
-type Coder = { encode: List[codec.Encoder], decode: List[codec.Decoder], partial: bool, fed: bool }
-
-// The format, "1" to decode, the level, and "1" if input that ends early is not an error.
-fn coder_for(parts: List[List[u8]]) -> Result[Coder, String] {
-    let f = parts[0]
-    let format = if bytes.eq(f, "gzip".bytes()) { codec.Gzip } else if bytes.eq(f, "zlib".bytes()) { codec.Zlib }
-        else if bytes.eq(f, "raw".bytes()) { codec.Raw } else if bytes.eq(f, "zstd".bytes()) { codec.Zstd } else { codec.Auto }
-    let mut c = Coder(List.new(), List.new(), parts[3].len() > 0, false)
-    if parts[1].len() > 0 { c.decode.push(codec.decoder(format, compression.unlimited())) } else { c.encode.push(codec.encoder(format, int(parts[2]))) }
-    Ok(c)
-}
-
-fn why[T](r: Result[T, compression.Error]) -> Result[(), String] {
-    match r {
-        Ok(_) => Ok(())
-        Err(e) => Err(e.message)
-    }
-}
-
-impl Coder {
-    fn feed(inout self, data: List[u8], inout out: List[u8]) -> Result[(), String] {
-        if data.len() > 0 { self.fed = true }
-        if self.decode.len() > 0 { why(self.decode[0].feed(data, inout out)) } else { why(self.encode[0].write(data, inout out)) }
-    }
-
-    fn flush(inout self, inout out: List[u8]) -> Result[(), String] {
-        if self.encode.len() > 0 { why(self.encode[0].flush(inout out)) } else { Ok(()) }
-    }
-
-    fn finish(inout self, inout out: List[u8]) -> Result[(), String] {
-        if self.encode.len() > 0 { return why(self.encode[0].finish(inout out)) }
-        if !self.fed { return Ok(()) }
-        let r = why(self.decode[0].finish())
-        if self.partial { Ok(()) } else { r }
-    }
-}
-
-/// A stream that is compressed or decompressed: pieces go in, and what they make is told before
-/// they are settled. A `TEXT` piece asks for a flush.
-pub fn code(id: i64, how: List[u8], l: sockets.Line, tell: sockets.Tell, settle: sockets.Settle) uses io, clock {
-    let mut c = match coder_for(bytes.split(how, 0)) {
-        Ok(c) => c
-        Err(e) => {
-            tell(id, sockets.FAILED, e.bytes())
-            return
-        }
-    }
-    while true {
-        match l.pieces.recv(time.never()) {
-            chan.Value(p) => {
-                if p.kind == sockets.KILL { break }
-                let mut out: List[u8] = List.new()
-                let r = if p.kind == sockets.END { c.finish(inout out) } else if p.kind == sockets.TEXT { c.flush(inout out) } else { c.feed(p.data, inout out) }
-                if out.len() > 0 { tell(id, sockets.GOT_BINARY, out) }
-                match r {
-                    Ok(_) => { settle(p.op, Ok(List.new())) }
-                    Err(e) => { settle(p.op, Err(e)) }
-                }
-                if p.kind == sockets.END { break }
-            }
-            _ => { break }
-        }
-    }
-    sockets.give_up(l, settle)
-    tell(id, sockets.CLOSED, List.new())
 }

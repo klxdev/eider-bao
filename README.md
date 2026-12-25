@@ -64,8 +64,8 @@ run on the server and in the browser.
   `AbortController`, events, `structuredClone`, `performance`, timers, `console`, `MessageChannel`,
   `BroadcastChannel`, `WebSocket`, `reportError` and `crypto` with `crypto.subtle`. The body of a
   `fetch` response is read as it comes; that of a request is sent whole. `tests/wpt/run.sh` runs
-  the web platform tests: 95% pass, and `tests/wpt/expected.json` lists the rest, such as Brotli
-  and the curves X448 and Ed448.
+  the web platform tests: 95% pass, and `tests/wpt/expected.json` lists the rest, such as
+  the curves X448 and Ed448.
 - **`Bao.serve({ port, hostname, unix, tls, routes, fetch, error, websocket })`**, on 127.0.0.1 unless
   told otherwise. Routes have `:name` parts, `*`, and a handler for each method, or are a fixed
   response or file. With `tls` it speaks HTTP/2 too. `requestCert` with `ca` admits only clients with a
@@ -84,8 +84,8 @@ run on the server and in the browser.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
   `readline`, `dns`, `dgram`, `http2` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. How many of Node's own tests pass for each module is in
-  [RESULTS.md](tests/nodejs/RESULTS.md). Missing: Brotli,
-  sending sockets to a forked program, and dictionaries in `zlib`. TLS is version 1.3 only; it can start
+  [RESULTS.md](tests/nodejs/RESULTS.md). Missing:
+  sending sockets to a forked program, and the experimental ZIP archives of `zlib`. TLS is version 1.3 only; it can start
   on a connection that is open (STARTTLS), and `tls` and `https` servers can have several certificates (SNI).
   `node:http` speaks strict HTTP/1.1 over `node:net` on both sides; `--max-http-header-size` and
   `--insecure-http-parser` work as in Node. `crypto` has no DSA, X448, Ed448 or post-quantum keys.
@@ -103,6 +103,7 @@ run on the server and in the browser.
 | Directory | Language | What it does |
 |---|---|---|
 | `engine/` | shell | Builds JavaScriptCore from a pinned WebKit release and the patches in `engine/patches` |
+| `codecs/` | shell | Builds zlib, Brotli and zstd, which `node:zlib` uses, from pinned releases |
 | `host/` | C++ | `main`, the module loader, the bridge to Eider |
 | `core/` | Eider | The TypeScript compiler, module resolution, the package installer, the event loop, HTTP |
 | `js/` | JavaScript | The APIs scripts see |

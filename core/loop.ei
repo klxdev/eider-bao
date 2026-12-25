@@ -88,7 +88,6 @@ const CONNECT: i32 = 17 // id, number: port, or -1 for a WebSocket, text: where 
 const LISTEN: i32 = 18 // id, number: what serve.listen answered, text: as for SERVE
 const UNLISTEN: i32 = 19 // id of a LISTEN
 const MORE: i32 = 20 // id of a socket that is ready for its next piece
-const CODER: i32 = 21 // id, text: what a stream of pieces is to become (jobs.ei)
 const WORKER: i32 = 23 // id, number: what __bao_worker answered; settles with its exit code
 const ADOPT: i32 = 22 // id, number: a descriptor times 4, plus 0 to read, 1 to write, 2 for both, 3 for the server's side of TLS with text: as for LISTEN
 const RESECURE: i32 = 24 // id of a LISTEN, text: as for LISTEN, for the connections from now on; nothing for no TLS
@@ -258,11 +257,11 @@ impl Loop {
                 self.lines.insert(id, Line(l, List[spawn(|| -> () {
                     if number < 0 { sockets.dial(id, to, l, tell, settle) } else { sockets.connect(id, number as i32, to, l, tell, settle) }
                 })]))
-            } else if kind == CODER || kind == ADOPT {
+            } else if kind == ADOPT {
                 let (l, how) = (sockets.line(), text(0))
                 let (tell, settle) = (self.tell(), self.settler())
                 self.lines.insert(id, Line(l, List[spawn(|| -> () {
-                    if kind == CODER { jobs.code(id, how, l, tell, settle) } else if number % 4 == 3 { sockets.secured(id, (number / 4) as i32, how, l, tell, settle) } else { sockets.pipe(id, (number / 4) as i32, (number % 4) as i32, l, tell, settle) }
+                    if number % 4 == 3 { sockets.secured(id, (number / 4) as i32, how, l, tell, settle) } else { sockets.pipe(id, (number / 4) as i32, (number % 4) as i32, l, tell, settle) }
                 })]))
             } else if kind == RESECURE {
                 let tls = text(0)

@@ -17,7 +17,7 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | domain | 1 | 48 | 2 % |
 | events | 25 | 33 | 75 % |
 | fs | 226 | 366 | 61 % |
-| http | 388 | 403 | 96 % |
+| http | 389 | 403 | 96 % |
 | http2 | 251 | 263 | 95 % |
 | https | 50 | 67 | 74 % |
 | module | 17 | 49 | 34 % |
@@ -40,8 +40,8 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | vm | 44 | 72 | 61 % |
 | web APIs | 31 | 54 | 57 % |
 | webcrypto | 8 | 60 | 13 % |
-| webstreams | 12 | 17 | 70 % |
+| webstreams | 13 | 17 | 76 % |
 | worker_threads | 53 | 129 | 41 % |
-| zlib | 15 | 92 | 16 % |
+| zlib | 72 | 92 | 78 % |
 | others | 66 | 267 | 24 % |
-| **all** | 2107 | 3618 | 58 % |
+| **all** | 2166 | 3618 | 59 % |

@@ -1,0 +1,24 @@
+gzip gunzip true true true true
+deflate inflate true true true true
+deflateRaw inflateRaw true true true true
+gzip unzip true true true true
+brotliCompress brotliDecompress true true true true
+zstdCompress zstdDecompress true true true true
+deflate dictionary true true
+deflateRaw dictionary true true
+brotliCompress dictionary true true
+zstdCompress dictionary true true
+Error Z_DATA_ERROR -3 incorrect header check
+Error Z_BUF_ERROR -5 unexpected end of file
+1
+2
+TypeError ERR_TRAILING_JUNK_AFTER_STREAM_END  Trailing junk found after the end of the compressed stream
+Error Z_NEED_DICT 2 Missing dictionary
+RangeError ERR_BUFFER_TOO_LARGE  Cannot create a Buffer larger than 1000 bytes
+Error Z_BUF_ERROR -5 unexpected end of file
+Error ZSTD_error_prefix_unknown 10 Unknown frame descriptor
+RangeError ERR_OUT_OF_RANGE  The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10
+first
+second
+3610a686 true e3069283
+true

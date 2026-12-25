@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds build/bao: the engine (once per pin), the Eider core as a static library, then the
+# Builds build/bao: the engine and the codecs (once per pin), the Eider core as a static library, then the
 # C++ host linked to both.
 #
 # Needs what engine/build.sh needs, and an Eider toolchain (`eider` on PATH, or EIDER=...).
@@ -13,6 +13,7 @@ mkdir -p "$out/obj"
 # The published engine if there is one for this pin; BAO_ENGINE=source compiles it in any case.
 [ "${BAO_ENGINE:-}" = source ] || "$root/engine/fetch.sh" || true
 "$root/engine/build.sh"
+"$root/codecs/build.sh"
 
 (cd "$root/core" && "$eider" fetch && "$eider" build --lib lib.ei -o "$out/baocore")
 
@@ -38,7 +39,7 @@ mkdir -p "$out/obj"
 flags=(-std=c++23 -O2 -DNDEBUG -fno-exceptions -fno-rtti -fno-strict-aliasing
   -DBUILDING_JSCONLY__ -DSTATICALLY_LINKED_WITH_JavaScriptCore -DSTATICALLY_LINKED_WITH_WTF
   -DSTATICALLY_LINKED_WITH_bmalloc -DPAS_BMALLOC=1
-  -isystem "$engine/include" -isystem "$engine/include/JavaScriptCore" -I "$root/host" -I "$out")
+  -isystem "$engine/include" -isystem "$engine/include/JavaScriptCore" -isystem "$root/codecs/out/include" -I "$root/host" -I "$out")
 objects=(); jobs=()
 for src in "$root"/host/*.cpp; do
   obj=$out/obj/$(basename "${src%.cpp}").o
@@ -62,7 +63,7 @@ atomic=$(clang++ -print-file-name=libatomic.a)
 link() { # program bytecode
   printf '.section .rodata\n.balign 16\n.globl bao_bytecode, bao_bytecode_end\nbao_bytecode:\n.incbin "%s"\nbao_bytecode_end:\n.byte 0\n.section .note.GNU-stack,"",%%progbits\n' "$2" > "$out/bytecode.s"
   clang++ -c "$out/bytecode.s" -o "$out/bytecode.o"
-  clang++ "${objects[@]}" "$out/bytecode.o" "$out/libbaocore.a" "${crypto[0]}" \
+  clang++ "${objects[@]}" "$out/bytecode.o" "$out/libbaocore.a" "${crypto[0]}" "$root/codecs/out/lib/libcodecs.a" \
     -Wl,--start-group "$engine"/lib/libJavaScriptCoreObjects.a "$engine"/lib/libJavaScriptCore.a \
     "$engine"/lib/libWTF.a "$engine"/lib/libbmalloc.a -Wl,--end-group -Wl,--build-id="0x$id" \
     -Wl,--gc-sections "$engine"/lib/libicu{i18n,uc,data}.a -lpthread -ldl "$atomic" -lm -o "$1"

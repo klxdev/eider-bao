@@ -26,6 +26,7 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
 int64_t spawnProgram(const std::string& what, std::string& answer);
 int64_t sendOn(int fd, const std::string& data, bool wait);
 int64_t duplicate(int fd);
+int64_t codecStep(int64_t id);
 int64_t sharedPort(const std::string& host, int port, bool listening);
 }
 
@@ -34,7 +35,7 @@ enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
-    ChDir = 50, CopyTree, CopyOver, SocketPair, Priority,
+    ChDir = 50, CopyTree, CopyOver, SocketPair, Priority, CodecStep,
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -186,6 +187,8 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
         return result(open(path.c_str(), static_cast<int>(number(0)) | O_CLOEXEC, static_cast<mode_t>(number(1))));
     case Close:
         return result(close(fd));
+    case CodecStep: // of js/node/zlib.js
+        return bao::codecStep(strtoll(path.c_str(), nullptr, 10));
     case Read: {
         size_t length = static_cast<size_t>(std::min(number(1), 1073741824.0));
         double at = number(2);

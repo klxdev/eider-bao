@@ -5,3 +5,5 @@ build/
 *.lock.tmp
 node_modules/
 !tests/commonjs/node_modules/
+codecs/out/
+codecs/work.*/
