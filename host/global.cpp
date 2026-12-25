@@ -1224,6 +1224,16 @@ JSC_DEFINE_HOST_FUNCTION(decode, (JSGlobalObject* globalObject, CallFrame* callF
     return JSValue::encode(jsString(globalObject->vm(), result.isNull() ? emptyString() : result));
 }
 
+// __bao_latin1(bytes): a character for each byte
+JSC_DEFINE_HOST_FUNCTION(latin1Text, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    if (!view || !view->byteLength())
+        return JSValue::encode(jsEmptyString(globalObject->vm()));
+    auto bytes = view->span();
+    return JSValue::encode(jsString(globalObject->vm(), String(std::span { reinterpret_cast<const Latin1Character*>(bytes.data()), bytes.size() })));
+}
+
 // __bao_random(view): fills it from the system's source
 JSC_DEFINE_HOST_FUNCTION(randomBytes, (JSGlobalObject*, CallFrame* callFrame))
 {
@@ -1279,6 +1289,12 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
         return JSValue::encode(state().evalPath.empty() ? jsUndefined() : JSValue(jsString(vm, fromUTF8(state().evalPath))));
     if (name == "env"_s)
         return JSValue::encode(jsString(vm, fromUTF8(state().envFiles)));
+    if (name == "options"_s) {
+        std::string all;
+        for (auto& option : nodeOptions)
+            all.append(option).push_back('\0');
+        return JSValue::encode(jsString(vm, fromUTF8(all)));
+    }
     if (name == "test"_s)
         return JSValue::encode(jsBoolean(!state().testFile.empty()));
     if (name == "arch"_s)
@@ -1372,6 +1388,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_convert"_s, convert, 3);
     add("__bao_converter_end"_s, endConverter, 1);
     add("__bao_decode"_s, decode, 2);
+    add("__bao_latin1"_s, latin1Text, 1);
     add("__bao_random"_s, randomBytes, 1);
     add("__bao_now"_s, now, 0);
     add("__bao_arguments"_s, arguments, 0);

@@ -1587,31 +1587,23 @@ const begin = (server, socket, options) => {
   return session;
 };
 const $server = '_server';
-// HTTP/1 on a port of HTTP/2: node:http's server answers, behind a socket of its own.
+// HTTP/1 on a port of HTTP/2: the server gets what one of node:http has, and answers itself.
 const takeHttp1 = (server, socket) => {
-  const own = server[$];
-  own.http1 ??= new Promise((resolve, reject) => {
-    const inner = require('http').createServer({ ...own.options.http1Options, ...(own.options.Http1IncomingMessage && { IncomingMessage: own.options.Http1IncomingMessage }), ...(own.options.Http1ServerResponse && { ServerResponse: own.options.Http1ServerResponse }) });
-    for (const name of ['request', 'upgrade', 'checkContinue', 'checkExpectation', 'connect', 'clientError']) if (name === 'request' || server.listenerCount(name)) inner.on(name, (...args) => { if (name === 'request' || name === 'upgrade') for (const [key, value] of [['encrypted', true], ['alpnProtocol', false]]) Object.defineProperty(args[0].socket, key, { value, configurable: true }); server.emit(name, ...args); });
-    const path = require('path').join(require('os').tmpdir(), `bao-http1-${process.pid}-${Math.random().toString(36).slice(2)}`);
-    inner.on('error', reject).listen(path, () => resolve({ inner, path }));
-    inner.unref?.();
-  });
-  own.http1.then(({ path }) => {
-    const through = net.connect(path);
-    through.on('error', () => socket.destroy());
-    socket.on('error', () => through.destroy());
-    socket.on('close', () => through.destroy());
-    through.on('close', () => socket.end());
-    socket.pipe(through).pipe(socket);
-  }, () => socket.destroy());
+  const http = require('_http_server'), own = server[$], { http1Options, Http1IncomingMessage, Http1ServerResponse } = own.options;
+  if (!own.http1) {
+    own.http1 = true;
+    const { timeout } = server;
+    http.storeHTTPOptions.call(server, { ...http1Options, ...(Http1IncomingMessage && { IncomingMessage: Http1IncomingMessage }), ...(Http1ServerResponse && { ServerResponse: Http1ServerResponse }) });
+    server.timeout = timeout;
+    http.setupConnectionsTracking.call(server);
+  }
+  http._connectionListener.call(server, socket);
   return true;
 };
 const closeAll = (server) => {
   const own = server[$];
   for (const session of own.sessions) session.close();
-  own.http1?.then(({ inner }) => { inner.close(); inner.closeAllConnections?.(); }, () => {});
-  own.http1 = undefined;
+  if (own.http1) require('_http_server').httpServerPreClose(server);
 };
 const shared = {
   setTimeout(ms, callback) {

@@ -109,6 +109,8 @@ struct Program {
     std::string path, source;
 };
 extern Program program;
+// The options that are Node's own, for JavaScript to read; for every thread.
+inline std::vector<std::string> nodeOptions;
 // Makes this thread's engine and runs the prelude in it; and gives its memory back.
 bool createEngine();
 void dropEngine();

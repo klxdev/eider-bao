@@ -143,6 +143,7 @@ class Timeout {
   ref() { this.#ref = true; refTimer(this.#id, true); return this; }
   unref() { this.#ref = false; refTimer(this.#id, false); return this; }
   hasRef() { return this.#ref; }
+  get _destroyed() { return !waiting.has(this.#id); }
   [Symbol.dispose]() { this.close(); }
   [Symbol.toPrimitive]() { return this.#id; }
 }

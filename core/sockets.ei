@@ -255,28 +255,6 @@ fn serve_socket(id: i64, c: ws.Conn, l: Line, gone: sync.Lock[bool], tell: Tell,
     tell(id, CLOSED, last)
 }
 
-/// An upgrade to a protocol that JavaScript speaks itself: bytes both ways after the head.
-pub fn raw_upgrade(id: i64, status: i32, headers: List[http.Header], l: Line, tell: Tell, settle: Settle) -> http.Response uses io, clock, threads {
-    let mut r = http.response(status)
-    r.headers = headers
-    r.stream = Some(http.Stream(guarded(id, l, tell, settle, |plain: http.Duplex| -> () {
-        let gone = sync.lock(false)
-        let d = watched(plain, gone, LOOK / 20)
-        carry(id, List.new(), l, tell, settle, || -> Result[List[u8], String] {
-            match d.read_by(65536, time.never()) {
-                Ok(b) => Ok(b)
-                Err(e) => if gone.get() { Ok(List.new()) } else { Err(e.message) }
-            }
-        }, |b: List[u8]| -> Result[(), String] {
-            match d.write(b) {
-                Ok(_) => Ok(())
-                Err(e) => Err(e.message)
-            }
-        }, || { gone.reset(true) }, || { gone.reset(true) }, |how: List[u8]| -> () {})
-    }), true))
-    r
-}
-
 /// Bytes both ways until both sides have ended. `read` answers no bytes at the end; `finish`
 /// tells the other side that nothing more comes, and `kill` makes a waiting `read` fail.
 fn carry(id: i64, hello: List[u8], l: Line, tell: Tell, settle: Settle, read: fn() -> Result[List[u8], String], write: fn(List[u8]) -> Result[(), String], finish: fn(), kill: fn(), tune: fn(List[u8])) uses io, clock, threads {
@@ -509,7 +487,8 @@ pub fn tls_for(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses
 
 fn client_tls(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses fs {
     // The first, unless it is empty, has four parts with a byte 1 between them: "insecure",
-    // "unnamed" (only for `reach`, whose caller verifies the chain itself) or nothing, certificates in PEM to trust instead of the system's, and the program's own
+    // "unnamed" (only for `reach`, whose caller verifies the chain itself; both words, when the caller
+    // checks the name and only wants to know what is wrong) or nothing, certificates in PEM to trust instead of the system's, and the program's own
     // certificate and key.
     if options.len() == 0 || options[0].len() == 0 { return secure.client_system() }
     let parts = bytes.split(options[0], 1)
@@ -554,7 +533,7 @@ fn doubts(t: transport.Transport, parts: List[List[u8]]) -> List[u8] uses fs, cl
     if t.sec.is_none() { return List.new() }
     let unnamed = bytes.starts_with(parts[3], "unnamed".bytes())
     if !unnamed && !bytes.starts_with(parts[3], "insecure".bytes()) { return List.new() }
-    let name = if unnamed { None } else { Some(parts[2].copy()) }
+    let name = if unnamed || bytes.starts_with(parts[3], "insecure unnamed".bytes()) { None } else { Some(parts[2].copy()) }
     let ca = bytes.split(parts[3], 1)[1]
     let read = if ca.len() > 0 { x509.store_from_pem(ca) } else { x509.system_store() }
     let store = match read {

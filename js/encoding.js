@@ -31,11 +31,7 @@ const concat = (parts) => {
   for (const part of parts) { out.set(part, at); at += part.length; }
   return out;
 };
-const latin1 = (bytes) => {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-  return out;
-};
+const latin1 = __bao_latin1;
 const ENCODINGS = new Map(Object.entries(ENCODING_LABELS).flatMap(([name, labels]) => labels.split(' ').map((label) => [label, name])));
 const converters = new FinalizationRegistry((id) => __bao_converter_end(id));
 // How many bytes at the end begin a UTF-8 sequence that is not complete, but may become valid.

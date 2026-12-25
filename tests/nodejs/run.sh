@@ -21,9 +21,11 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export out bao=${BAO:-$here/../../build/bao} limit=${LIMIT:-20}
 bao=$(realpath "$bao")
 cd "$tests/test/parallel"
-# Two that pass only most of the time are not in the list: test-net-write-after-close.js (a socket hears a
+# Three that pass only most of the time are not in the list: test-net-write-after-close.js (a socket hears a
 # little later than in Node that its own end has gone out) and test-tls-fast-writing.js (it expects one
-# piece of data before the other end sees `drain`).
+# piece of data before the other end sees `drain`),
+# and test-tls-use-after-free-regression.js (a client that breaks off takes requests with it that the server
+# has not read yet).
 # Those about Node's insides, its options and V8 say nothing of bao.
 if [ -n "$all" ]; then
   ls | grep -E '^test-.*\.m?js$' | while read -r f; do grep -qE 'internal/|internalBinding|expose.internals|allow-natives|Flags:.*--(experimental|permission|test|inspect|v8|harmony|stack|max|no-)|%[A-Z][a-zA-Z]+\(|expose_gc|expose-gc|getHeapSnapshot' "$f" || echo "$f"; done

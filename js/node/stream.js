@@ -41,7 +41,7 @@ const shared = {
       if (error) state.errored ??= error;
     }
     const done = (failed) => {
-      const final = failed ?? error;
+      const final = failed; // what `_destroy` keeps to itself nobody hears
       if (final) for (const state of [r, w]) if (state) state.errored ??= final;
       callback?.(final);
       later(() => {
@@ -52,7 +52,7 @@ const shared = {
           this.emit('error', final);
         }
         for (const state of [r, w]) if (state) state.closed = true;
-        if ((r ?? w).emitClose) this.emit('close');
+        if ((r ?? w).emitClose) { if (this.hadError === undefined) this.emit('close'); else this.emit('close', this.hadError); } // a socket says how it ended
       });
     };
     let called = false;
@@ -472,11 +472,11 @@ const advance = (stream) => {
   const state = stream._writableState;
   while (!state.writing && !state.corked && state.buffer.length && state.constructed && !state.destroyed && !state.errored) {
     let entries;
-    if (state.buffer.length > 1 && stream._writev) entries = state.buffer.splice(0);
-    else entries = [state.buffer.shift()];
+    if (state.buffer.length === 1 || stream._writev) { entries = state.buffer; state.buffer = []; } else entries = [state.buffer.shift()];
     state.writing = true;
     state.sync = true;
-    const size = entries.reduce((n, e) => n + e.size, 0);
+    let size = 0;
+    for (const entry of entries) size += entry.size;
     let called = false;
     const done = (error) => {
       if (called) return fail(stream, coded('ERR_MULTIPLE_CALLBACK', 'Callback called multiple times'));
@@ -680,23 +680,24 @@ const finished = (stream, options, callback) => {
   const r = stream._readableState, w = stream._writableState;
   const wantRead = options?.readable !== false && (r ? r.endEmitted || stream.readable !== false || r.destroyed : !!stream.readable);
   const wantWrite = options?.writable !== false && (w ? true : !!stream.writable);
-  let reading = wantRead && !(r?.endEmitted), writing = wantWrite && !(w?.finished), over = false;
+  const closes = !w && stream.req && stream._closed === false; // the answer of a server
+  let reading = wantRead && !(r?.endEmitted), writing = wantWrite && !(w ? w.finished : stream.writableFinished), over = false;
   const done = (error) => { if (!over) { over = true; stop(); callback.call(stream, error); } };
   const early = () => coded('ERR_STREAM_PREMATURE_CLOSE', 'Premature close');
   const check = () => { if (!reading && !writing) done(); };
   const listeners = {
     end() { reading = false; check(); },
-    finish() { writing = false; check(); },
+    finish() { writing = false; if (!closes) check(); },
     error(error) { done(error); },
-    close() { if (reading && !r?.endEmitted || writing && !w?.finished) done(r?.errored ?? w?.errored ?? early()); else done(); },
-    aborted() { done(early()); },
+    close() { if (reading && !r?.endEmitted || writing && !w?.finished) done(r?.errored ?? w?.errored ?? stream.errored ?? early()); else done(); },
+    aborted() { if (typeof stream.abort === 'function') done(early()); },
   };
   const stop = () => { for (const [name, listener] of Object.entries(listeners)) stream.removeListener(name, listener); };
   for (const [name, listener] of Object.entries(listeners)) if (name !== 'error' || options?.error !== false) stream.on(name, listener);
-  const failed = r?.errored ?? w?.errored;
+  const failed = r?.errored ?? w?.errored ?? (w ? undefined : stream.errored);
   if (failed) later(() => done(failed));
   else if (!reading && !writing) later(() => done());
-  else if (r?.closed || w?.closed) later(() => done(early()));
+  else if (r?.closed || w?.closed || (!r && !w && stream.closed)) later(() => done(early()));
   options?.signal?.addEventListener('abort', () => done(abortError(options.signal)), { once: true });
   return stop;
 };

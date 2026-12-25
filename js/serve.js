@@ -1,5 +1,5 @@
 // Bao.serve.
-const servers = new Map(); // by id: { object, options }, or { raw } for node:http
+const servers = new Map(); // by id: { object, options }
 let lastServer = 0;
 
 const fail = (id, error) => {
@@ -11,7 +11,7 @@ const fail = (id, error) => {
 // Requests that were answered with an upgrade, until their handler returns.
 const upgraded = new Set();
 // Ways to answer (core/serve.ei), times 1000.
-const STREAMED = 1000, WEBSOCKET = 2000, RAW = 3000, SENT_FILE = 4000, CUT = 5000;
+const STREAMED = 1000, WEBSOCKET = 2000, SENT_FILE = 4000;
 
 // Sends a body as it comes. One that is over before the program waits for anything is sent
 // whole, with its length.
@@ -149,8 +149,7 @@ const routed = (tree, request, method, target, server) => {
   return handler instanceof Blob ? new Response(handler) : handler.clone();
 };
 const receive = (id, server, method, target, headers, body) => {
-  const { object, options, raw } = servers.get(server) ?? {};
-  if (raw) return raw(id, method, target, headers, body); // node:http
+  const { object, options } = servers.get(server) ?? {};
   if (!object) return fail(id, new Error('a request came after the server stopped'));
   const request = makeRequest(method, target, headers, body, object, id);
   const recover = (error) => {
@@ -291,4 +290,4 @@ expose({
     },
   },
 });
-internal.http = { servers, lastServer: () => ++lastServer, receive, tlsText, trustText, refuseTls, pemText, systemAuthorities, extraAuthorities, setAuthorities: (text) => { authorities = text; }, getAuthorities: defaultAuthorities, STREAMED, RAW, CUT, removeSocket, stop: (id) => operation(STOP, id, '') };
+internal.http = { tlsText, trustText, refuseTls, pemText, systemAuthorities, extraAuthorities, setAuthorities: (text) => { authorities = text; }, getAuthorities: defaultAuthorities, removeSocket };

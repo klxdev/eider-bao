@@ -50,6 +50,7 @@ const socketPath = (path) => {
 const blocked = (address) => check.make(Error, 'ERR_IP_BLOCKED', `IP(${address}) is blocked by net.BlockList`);
 // (port, host, callback), (path, callback) or (options, callback)
 const normalize = (args) => {
+  if (Array.isArray(args[0])) return args[0]; // these are what this function made
   const callback = typeof args.at(-1) === 'function' ? args.at(-1) : undefined, [first, second] = args;
   if (first !== null && typeof first === 'object') return [{ ...first }, callback];
   if (typeof first === 'string' && !(Number(first) >= 0) && !/^[\s-]/.test(first)) return [{ path: first }, callback];
@@ -94,7 +95,7 @@ class Socket extends Duplex {
     for (const name of ['objectMode', 'readableObjectMode', 'writableObjectMode']) if (options[name]) throw check.invalidValue(`options.${name}`, options[name], 'is not supported');
     if (options.fd !== undefined) check.int32(options.fd, 'options.fd', 0);
     optional(options.keepAliveInitialDelay, check.number, 'options.keepAliveInitialDelay');
-    super({ allowHalfOpen: options.allowHalfOpen ?? false, highWaterMark: options.highWaterMark, readable: options.readable, writable: options.writable, emitClose: true });
+    super({ allowHalfOpen: options.allowHalfOpen ?? false, highWaterMark: options.highWaterMark, readableHighWaterMark: options.readableHighWaterMark, writableHighWaterMark: options.writableHighWaterMark, readable: options.readable, writable: options.writable, emitClose: true });
     this.connecting = false;
     this.bytesRead = 0;
     this.server = options.server;
@@ -130,6 +131,7 @@ class Socket extends Duplex {
   #handle() { return new Handle(this, (how) => { if (this.#open && !this.#closed) tuneConnection(this.#id, how); }); }
   connect(...args) {
     const [options, callback] = normalize(args), given = options[Socket.GIVEN];
+    options.path ??= undefined; // node:http says null for none
     if (options.path === undefined && given === undefined) {
       if (options.port === undefined || (options.port === null && !('port' in options))) throw check.make(TypeError, 'ERR_MISSING_ARGS', 'The "options" or "port" or "path" argument must be specified');
       if (typeof options.port !== 'number' && typeof options.port !== 'string') throw check.invalidType('options.port', ['number', 'string'], options.port);
@@ -279,6 +281,7 @@ class Socket extends Duplex {
       this.#asked = false;
       this.bytesRead += bytes.length;
       if (this.destroyed) return;
+      if (this._idle) return void this.destroy(); // of an Agent, between two requests
       if (this.#onread) this.#hand(bytes);
       else this.push(Buffer.from(bytes.buffer));
     } else if (kind === TOLD.ended) {
@@ -337,10 +340,9 @@ class Socket extends Duplex {
     this.once('bao:open', opened);
     this.once('close', closed);
   }
-  _write(chunk, encoding, callback) { this._writev([{ chunk, encoding }], callback); }
-  _writev(chunks, callback) {
-    if (this.connecting || !this.#id) return void this.#whenOpen(() => this._writev(chunks, callback), callback);
-    let data = chunks.length === 1 ? chunks[0].chunk : Buffer.concat(chunks.map(({ chunk }) => chunk));
+  _writev(chunks, callback) { this._write(chunks.length === 1 ? chunks[0].chunk : Buffer.concat(chunks.map(({ chunk }) => chunk)), 'buffer', callback); }
+  _write(data, encoding, callback) {
+    if (this.connecting || !this.#id) return void this.#whenOpen(() => this._write(data, encoding, callback), callback);
     if (this.#head) {
       this.#head.text += data.toString('latin1');
       const at = this.#head.text.indexOf('\r\n\r\n');
@@ -370,7 +372,6 @@ class Socket extends Duplex {
   // Nothing can come any more: only what is still being sent keeps the program alive.
   #over = false;
   #keep() { if (this.#id && !this.#closed) __bao_hold(this.#id, this.#ref && (!this.#over || this.#flying > 0)); }
-  emit(name, ...args) { return name === 'close' && !args.length ? super.emit('close', !!this.hadError) : super.emit(name, ...args); }
   _destroy(error, callback) {
     this.hadError = !!error;
     this.connecting = false;
@@ -395,17 +396,20 @@ class Socket extends Duplex {
     this.#last = performance.now();
     if (!this.#timer) this.#watch(this.#timeout);
   }
+  #due = 0; // when the timer looks
   _unrefTimer() { this.#touch(); }
   setTimeout(ms, callback) {
     if (this.destroyed) return this;
     check.number(ms, 'msecs');
     if (!(ms >= 0 && Number.isFinite(ms))) throw check.outOfRange('msecs', 'a non-negative finite number', ms);
     if (callback !== undefined) check.function(callback, 'callback');
-    clearTimeout(this.#timer);
     this.#timeout = this.timeout = ms;
     if (callback) ms ? this.once('timeout', callback) : this.removeListener('timeout', callback);
     if (!ms) return this;
     this.#last = performance.now();
+    // A timer that is set already looks early enough: node:http changes the time with each request.
+    if (this.#timer && this.#due <= this.#last + ms) return this;
+    clearTimeout(this.#timer);
     this.#watch(ms);
     return this;
   }
@@ -413,10 +417,12 @@ class Socket extends Duplex {
   #watch(ms) {
     if (this.destroyed) return;
     const look = () => {
-      const left = this.#last + ms - performance.now();
-      this.#timer = left > 1 ? setTimeout(look, left).unref() : undefined;
-      if (!this.#timer) this.emit('timeout');
+      this.#timer = undefined;
+      if (!this.#timeout) return;
+      const now = performance.now(), left = this.#last + this.#timeout - now;
+      if (left > 1) { this.#due = now + left; this.#timer = setTimeout(look, left).unref(); } else this.emit('timeout');
     };
+    this.#due = performance.now() + ms;
     this.#timer = setTimeout(look, ms).unref();
   }
   // bao does not delay small pieces unless it is told to.
@@ -457,6 +463,8 @@ class Socket extends Duplex {
   get bytesWritten() { return !(#sent in this) ? undefined : this.#sent - this.#flying + this.writableLength; }
   get bufferSize() { return this._handle ? this.writableLength : undefined; }
   get _bytesDispatched() { return #sent in this ? this.#sent : undefined; }
+  // Whether a little more goes out at once: what node:http need not wait for.
+  get _quick() { return this.#open && !this.#closed && !this.destroyed && this.writableLength < 65536; }
   get _connecting() { return this.connecting; }
   get pending() { return !this._handle || this.connecting; }
   get readyState() { return this.connecting ? 'opening' : this.readable && this.writable ? 'open' : this.readable ? 'readOnly' : this.writable ? 'writeOnly' : 'closed'; }
@@ -523,6 +531,8 @@ class Server extends EventEmitter {
       const socket = new Socket({ id: Number(line), peer, allowHalfOpen: this.allowHalfOpen, server: this, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark });
       if (local?.family) socket._isAt(local);
       this.#sockets.add(socket);
+      // Node would not have taken this one any more: the program is not to fall over what becomes of it.
+      if (this.#leaving) socket.on('error', () => {});
       if (this.pauseOnConnect) socket.pause();
       this._announce(socket);
       if (!this.pauseOnConnect) socket.read(0);
@@ -604,9 +614,9 @@ const bind = ({ port, host, path, reusePort, exclusive, fd, readableAll, writabl
 };
 
 const connect = (...args) => {
-  const [options, callback] = normalize(args), socket = new Socket(options);
+  const both = normalize(args), [options] = both, socket = new Socket(options);
   if (options.timeout) socket.setTimeout(options.timeout);
-  return socket.connect(options, callback);
+  return socket.connect(both); // as Node does, for programs that put a `connect` of their own in between
 };
 
 const familySettings = {

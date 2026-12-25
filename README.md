@@ -86,8 +86,9 @@ run on the server and in the browser.
   and undici give the same results as on Node. How many of Node's own tests pass for each module is in
   [RESULTS.md](tests/nodejs/RESULTS.md). Missing: Brotli,
   sending sockets to a forked program, and dictionaries in `zlib`. TLS is version 1.3 only; it can start
-  on a connection that is open (STARTTLS), and a `tls` server can have several certificates (SNI), an
-  `https` one only one. `crypto` has no DSA, X448, Ed448 or post-quantum keys.
+  on a connection that is open (STARTTLS), and `tls` and `https` servers can have several certificates (SNI).
+  `node:http` speaks strict HTTP/1.1 over `node:net` on both sides; `--max-http-header-size` and
+  `--insecure-http-parser` work as in Node. `crypto` has no DSA, X448, Ed448 or post-quantum keys.
   `AsyncLocalStorage` follows promises and `await`. `vm` contexts have a global object and classes of
   their own, enough for happy-dom to run a page's scripts; `timeout` has no effect, and there are no
   `vm` modules.

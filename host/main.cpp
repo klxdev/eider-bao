@@ -140,6 +140,8 @@ Options
   --no-env-file           Reads none
   -e, --eval <code>       Runs TypeScript from the command line; - reads it from standard input
   -p, --print <code>      Prints the value of an expression
+  --max-http-header-size <bytes>  How long the head of an HTTP/1 message may be in node:http
+  --insecure-http-parser  node:http takes messages that break the rules, too
   -v, --version           Prints bao's version
   -h, --help              Prints this
 )";
@@ -296,7 +298,13 @@ int main(int argc, char** argv)
                 env.clear();
             env.append(option == "--env-file" ? arguments[++at] : option.substr(11)).push_back('\0');
         }
-        else if (!node)
+        else if (option == "--insecure-http-parser" || option.starts_with("--max-http-header-size="))
+            bao::nodeOptions.push_back(option);
+        else if (option == "--max-http-header-size") {
+            if (at + 1 == arguments.size())
+                misuse(option + " needs a number of bytes");
+            bao::nodeOptions.push_back(option + "=" + arguments[++at]);
+        } else if (!node)
             misuse("unknown option " + option);
     }
     std::string command = eval || at == arguments.size() ? "" : arguments[at];
@@ -315,6 +323,7 @@ int main(int argc, char** argv)
         else
             for (size_t from = 0, to; (to = env.find('\0', from)) != std::string::npos; from = to + 1)
                 again.push_back("--env-file=" + env.substr(from, to - from));
+        again.insert(again.end(), bao::nodeOptions.begin(), bao::nodeOptions.end());
         again.push_back(command);
         again.insert(again.end(), rest.begin(), rest.end());
         bao::watch(std::move(again));

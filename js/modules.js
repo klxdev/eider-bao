@@ -155,7 +155,14 @@ Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module, act
 
 // Code that is not in a file is a module, and has `require` too, as in Node.
 const evaluated = __bao_system('eval');
-if (evaluated) Object.defineProperty(globalThis, 'require', { value: requireFrom(evaluated), writable: true, configurable: true });
+if (evaluated) {
+  Object.defineProperty(globalThis, 'require', { value: requireFrom(evaluated), writable: true, configurable: true });
+  // And the modules of Node by their names.
+  for (const name of requireBuiltin('module').builtinModules) {
+    if (name.includes('/') || name in globalThis) continue;
+    Object.defineProperty(globalThis, name, { get: () => requireBuiltin(name), set(value) { Object.defineProperty(globalThis, name, { value, writable: true, configurable: true }); }, configurable: true });
+  }
+}
 
 // This program was forked by another (js/bao/channel.js), and maybe as a worker of node:cluster.
 if (env.NODE_CHANNEL_FD && !internal.worker) {

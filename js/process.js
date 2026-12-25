@@ -224,8 +224,13 @@ signalled = (number) => {
 };
 
 const [execPath, ...programArguments] = __bao_arguments();
+const nodeOptions = __bao_system('options').split('\0').slice(0, -1);
+for (const option of nodeOptions) {
+  if (option === '--insecure-http-parser') internal.insecureHttp = true;
+  else if (Number(option.split('=')[1]) > 0) internal.http1Limit = Math.floor(Number(option.split('=')[1]));
+}
 const process = {
-  title: 'bao', argv: [execPath, ...programArguments], argv0: 'bao', execPath, execArgv: [], env,
+  title: 'bao', argv: [execPath, ...programArguments], argv0: 'bao', execPath, execArgv: nodeOptions, env,
   pid: __bao_system('pid'), platform: 'linux', arch: __bao_system('arch'), version: `v${VERSIONS.node}`, versions: VERSIONS, release: { name: 'node' },
   get stdin() { return standard.stdin(); },
   get stdout() { return standard.stdout(); },
@@ -251,7 +256,7 @@ const process = {
   uptime: () => performance.now() / 1000,
   hrtime,
   memoryUsage: Object.assign(() => ({ rss: __bao_system('rss') }), { rss: () => __bao_system('rss') }),
-  nextTick(callback, ...args) { queueMicrotask(() => callback(...args)); },
+  nextTick(callback, ...args) { queueMicrotask(args.length === 0 ? () => callback() : args.length === 1 ? () => callback(args[0]) : () => callback(...args)); },
   exit(code) {
     if (code !== undefined) process.exitCode = code;
     if (!exiting) {

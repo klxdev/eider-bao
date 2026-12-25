@@ -72,8 +72,6 @@ pub type Answer = { status: i32, headers: List[u8], body: List[u8], way: i32, id
 pub const WHOLE: i32 = 0
 pub const STREAMED: i32 = 1
 pub const WEBSOCKET: i32 = 2 // the body is the subprotocol
-pub const RAW: i32 = 3
-pub const CUT: i32 = 5 // no answer: the connection ends
 pub const FILE: i32 = 4 // the body is a path, where to start and how much to send, each ended by a NUL
 
 /// `stop` makes the task end: no new connections, and the requests in progress are answered.
@@ -168,7 +166,6 @@ fn response(q: http.Request, a: Answer, tell: sockets.Tell, settle: sockets.Sett
     match a.line {
         Some(l) => {
             if a.way == WEBSOCKET { return sockets.upgrade(a.id, q, headers, a.body, l, tell, settle) }
-            if a.way == RAW { return sockets.raw_upgrade(a.id, a.status, headers, l, tell, settle) }
             r.stream = Some(http.Stream(sockets.answer(a.id, l, tell, settle), false))
         }
         None => {
@@ -228,10 +225,7 @@ pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: socke
         let reply: chan.Channel[Answer] = chan.bounded(2) // an answer, and before it perhaps that it takes long
         pass(Call(id, q.method, q.target, host_first(q.headers, who(q)), q.body, reply))
         match answered(q, reply, tell) {
-            chan.Value(a) => {
-                if a.way == CUT { let done = server.cut(q) }
-                response(q, a, tell, settle)
-            }
+            chan.Value(a) => response(q, a, tell, settle)
             _ => http.text(500, "no response")
         }
     }

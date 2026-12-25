@@ -33,10 +33,21 @@ const openKey = (key, passphrase) => {
 class SecureContext {
   constructor(options) { this.context = options; }
 }
+const PEM = ['string', 'Buffer', 'TypedArray', 'DataView'];
+// Keys and certificates: text or bytes, or a list of those. `false` stands for none.
+const checkPem = (options) => {
+  for (const name of ['cert', 'key', 'ca']) {
+    const value = options[name], isPem = (one) => typeof one === 'string' || ArrayBuffer.isView(one) || one instanceof ArrayBuffer;
+    if (!value) continue;
+    for (const one of Array.isArray(value) ? value : [value]) if (!isPem(one) && !(Array.isArray(value) && name === 'key' && isPem(one?.pem))) throw check.invalidType(`options.${name}`, PEM, one);
+  }
+};
 const createSecureContext = (options = {}) => {
   options ??= {};
   checkOptions(options);
+  checkPem(options);
   options = { ...options };
+  for (const name of ['key', 'cert', 'ca']) if (!options[name]) delete options[name];
   if (options.key) options.key = openKey(options.key, options.passphrase);
   const cert = host.pemText(options.cert), key = host.pemText(options.key);
   if (cert) {
@@ -47,7 +58,7 @@ const createSecureContext = (options = {}) => {
 };
 // The options, with those of `secureContext` for what they do not say themselves.
 const merged = (options) => {
-  const { secureContext } = options, own = Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined && value !== null));
+  const { secureContext } = options, own = Object.fromEntries(Object.entries(options).filter(([name, value]) => value !== undefined && value !== null && !(value === false && (name === 'key' || name === 'cert' || name === 'ca'))));
   if (own.key) own.key = openKey(own.key, own.passphrase);
   return secureContext ? { ...secureContext.context, ...own } : own;
 };
@@ -82,7 +93,7 @@ const peerCertificate = (chain, detailed) => {
 // What a server's socket says of the client. A certificate that is not from an authority of `ca`
 // ends the handshake, so the ones that get here are good.
 const describe = (socket, chain) => Object.assign(socket, {
-  encrypted: true, authorized: chain.length > 0, authorizationError: chain.length ? null : 'UNABLE_TO_GET_ISSUER_CERT',
+  encrypted: true, _secureEstablished: true, authorized: chain.length > 0, authorizationError: chain.length ? null : 'UNABLE_TO_GET_ISSUER_CERT',
   getPeerCertificate: (detailed) => peerCertificate(chain, detailed), getPeerX509Certificate: () => chained(chain), getProtocol: () => 'TLSv1.3',
 });
 
@@ -108,8 +119,16 @@ const under = (stream, over) => {
   return theirs;
 };
 
+let warned = false;
+const allowsAnybody = () => {
+  if (process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0') return false;
+  if (!warned) process.emitWarning("Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.");
+  return (warned = true);
+};
 class TLSSocket extends net.Socket {
   #chain = []; #own; #options; #parent; #started = false; #under = false;
+  // The connections of a server are plain sockets here when the core does the handshake.
+  static [Symbol.hasInstance](one) { return Function.prototype[Symbol.hasInstance].call(this, one) || (one instanceof net.Socket && one.encrypted === true && one._secureEstablished !== undefined); }
   constructor(socket, options) {
     const stream = socket instanceof Duplex ? socket : undefined;
     options = { ...options };
@@ -133,6 +152,9 @@ class TLSSocket extends net.Socket {
   connect(...args) {
     const [options, callback] = globalThis.__bao_internal.netNormalize(args);
     this.#started = true;
+    // The core speaks TLS over TCP only: a Unix socket is a stream like others.
+    const path = options.path ?? this.#options.path;
+    if (!this.#parent && path) this.#parent = this._parent = net.connect({ path });
     if (!this.#parent) return super.connect({ ...this.#options, ...options }, callback);
     this.#under = true;
     return super.connect({ ...this.#options, ...options, path: undefined, port: undefined, host: options.host ?? this.#options.host, [net.Socket.GIVEN]: under(this.#parent, this) }, callback);
@@ -164,7 +186,7 @@ class TLSSocket extends net.Socket {
   _final(callback) { if (this.#waits) this.once('bao:started', () => super._final(callback)); else super._final(callback); }
   _destroy(error, callback) {
     // Without a handshake nothing else ends the stream below.
-    if (this.#parent && !this.#under) this.#parent.destroy();
+    if (#parent in this && this.#parent && !this.#under) this.#parent.destroy(); // a signal may end it before there is one
     super._destroy(error, callback);
   }
   #opened(bytes) {
@@ -184,7 +206,8 @@ class TLSSocket extends net.Socket {
     if (options.checkServerIdentity !== undefined) check.function(options.checkServerIdentity, 'options.checkServerIdentity');
     // Certificates of one's own authorities may have the name only in their subject, as Node's check allows.
     this._own = options.checkServerIdentity ?? (options.ca || options.secureContext ? checkServerIdentity : undefined);
-    this._checks = options.rejectUnauthorized !== false && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0';
+    // The variable is for programs that say nothing themselves.
+    this._checks = options.rejectUnauthorized !== undefined ? options.rejectUnauthorized !== false : !allowsAnybody();
     return ['1', this.servername, host.trustText({ ...this.#own, rejectUnauthorized: this._checks, unnamed: this._own !== undefined }), protocolText(options.ALPNProtocols)];
   }
   // The chain and the name have been verified by now, unless the program does not want that: then
@@ -197,6 +220,7 @@ class TLSSocket extends net.Socket {
     this.alpnProtocol = alpn || false;
     this.authorized = !note;
     if (note) this.authorizationError = codeOfRefusal(note) ?? note;
+    if (this.authorizationError === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' && chain.length === 1) { const only = new X509Certificate(chain[0]); if (only.issuer === only.subject) this.authorizationError = 'DEPTH_ZERO_SELF_SIGNED_CERT'; }
     if (!this._own || note) return true;
     let error;
     try { error = this._own(this.servername, this.getPeerCertificate(true)); } catch (thrown) { error = thrown ?? new Error('The certificate was refused'); }
@@ -213,6 +237,7 @@ class TLSSocket extends net.Socket {
     this.emit('secure');
     this.emit('secureConnect');
   }
+  get _secureEstablished() { return !this.secureConnecting; }
   getProtocol() { return this.secureConnecting ? null : 'TLSv1.3'; }
   getCipher() { return { name: 'TLS_AES_128_GCM_SHA256', standardName: 'TLS_AES_128_GCM_SHA256', version: 'TLSv1.3' }; }
   getPeerCertificate(detailed) { return peerCertificate(this.#chain, detailed); }
@@ -342,7 +367,10 @@ class Server extends net.Server {
       check.function(this.#options.ALPNCallback, 'options.ALPNCallback');
       if (this.#options.ALPNProtocols) throw check.make(TypeError, 'ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS', 'The ALPNCallback and ALPNProtocols TLS options are mutually exclusive');
     }
+    checkPem(this.#options);
     if (this.#options.cert || this.#options.key) createSecureContext(this.#options);
+    if (this.#options.ALPNProtocols) this.ALPNProtocols = protocolBytes(this.#options.ALPNProtocols);
+    this.ALPNCallback = this.#options.ALPNCallback;
     // A program may hand over a connection from elsewhere, too.
     this.on('connection', (socket) => { if (socket !== this.#announced) this.#secure(socket); });
     if (listener) this.on('secureConnection', listener);
@@ -365,11 +393,14 @@ class Server extends net.Server {
     this.#announced = undefined;
     if (this.#asks) return this.#secure(socket);
     socket.encrypted = true;
-    socket.authorized = false;
+    socket.authorized = socket._secureEstablished = false;
     let shaken = false;
+    const late = setTimeout(() => { this.emit('tlsClientError', check.make(Error, 'ERR_TLS_HANDSHAKE_TIMEOUT', 'TLS handshake timeout'), socket); socket.destroy(); }, this.#options.handshakeTimeout || 120000).unref();
+    socket.once('close', () => clearTimeout(late));
     socket.on('bao:open', (bytes) => {
       const { alpn, note, chain } = readGreeting(bytes);
       shaken = true;
+      clearTimeout(late);
       Object.assign(describe(socket, chain), { alpnProtocol: alpn || false, servername: note || false });
       this.emit('secureConnection', socket);
     });

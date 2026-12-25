@@ -515,7 +515,7 @@ const trustText = (options) => {
   refuseTls(options);
   const { rejectUnauthorized = true } = options, ca = pemText(options.ca) || defaultAuthorities(), cert = pemText(options.cert), key = pemText(options.key);
   if (!cert !== !key) throw new TypeError('tls: `cert` and `key` are needed together');
-  return rejectUnauthorized !== false && !options.unnamed && !ca && !cert ? '' : [rejectUnauthorized !== false ? (options.unnamed ? 'unnamed' : '') : 'insecure', ca, cert, key].join('\x01');
+  return rejectUnauthorized !== false && !options.unnamed && !ca && !cert ? '' : [rejectUnauthorized !== false ? (options.unnamed ? 'unnamed' : '') : options.unnamed ? 'insecure unnamed' : 'insecure', ca, cert, key].join('\x01');
 };
 
 const NO_BODY = [101, 103, 204, 205, 304];

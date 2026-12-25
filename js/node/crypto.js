@@ -448,7 +448,7 @@ const readKey = (input) => {
     }
     let bytes = bytesOf(key ?? '', options.encoding), label = { spki: 'PUBLIC KEY', pkcs8: 'PRIVATE KEY', pkcs1: 'RSA', sec1: 'EC PRIVATE KEY' }[type];
     if (format !== 'der') {
-      const pem = /-----BEGIN ([A-Z0-9 ]+)-----([^]*?)-----END \1-----/.exec(buffer(bytes).toString('latin1'));
+      const pem = /-----BEGIN ((?!EC PARAMETERS)[A-Z0-9 ]+)-----([^]*?)-----END \1-----/.exec(buffer(bytes).toString('latin1'));
       if (!pem) throw unsupported();
       label = pem[1];
       if (label.endsWith('CERTIFICATE')) return new X509Certificate(pem[0]).publicKey;

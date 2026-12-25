@@ -92,6 +92,11 @@ Object.assign(EventEmitter.prototype, {
       throw Object.assign(new Error(`Unhandled error. (${text})`), { code: 'ERR_UNHANDLED_ERROR', context: error });
     }
     const capture = capturing.get(this);
+    if (!capture && list.length === 1) {
+      const [listener] = list;
+      if (args.length === 0) listener.call(this); else if (args.length === 1) listener.call(this, args[0]); else if (args.length === 2) listener.call(this, args[0], args[1]); else listener.apply(this, args);
+      return true;
+    }
     for (const listener of list) {
       const result = listener.apply(this, args);
       if (capture && result !== undefined && result !== null) {

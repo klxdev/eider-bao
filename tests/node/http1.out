@@ -1,0 +1,35 @@
+/chunks "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n8\r\none two \r\n5\r\nlater\r\n0\r\n\r\n"
+/known "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nbody"
+/cork "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nÃ©b\r\n0\r\n\r\n"
+/hints "HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+old "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\none two later"
+head "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"
+in order "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nTransfer-Encoding: chunked\r\n\r\n8\r\none two \r\n5\r\nlater\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nbody"
+pieces "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\nPOST abcde"
+length twice "HTTP/1.1 400 Bad Request"
+length and chunks "HTTP/1.1 400 Bad Request"
+chunks first "HTTP/1.1 400 Bad Request"
+length +1 "HTTP/1.1 400 Bad Request"
+space before colon "HTTP/1.1 400 Bad Request"
+line feed only "HTTP/1.1 400 Bad Request"
+control character "HTTP/1.1 400 Bad Request"
+folded line "HTTP/1.1 400 Bad Request"
+no host "HTTP/1.1 400 Bad Request"
+chunk size "HTTP/1.1 400 Bad Request"
+too long "HTTP/1.1 431 Request Header Fields Too Large"
+method "HTTP/1.1 400 Bad Request"
+HPE_INVALID_METHOD 1 Oops
+
+told "HTTP/1.1 400 No\r\n\r\n"
+1
+/read "HTTP/1.1 101 Switching Protocols\r\n\r\n0 150000 first last!"
+/unread "HTTP/1.1 101 Switching Protocols\r\n\r\n0 0 first last!"
+false true
+200 300002
+false true
+200 300002
+false true
+200 300002
+1
+true /tls true
+true
