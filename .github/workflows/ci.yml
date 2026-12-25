@@ -1,5 +1,5 @@
-# A fresh machine builds bao from the scripts and runs the tests. The engine is built once
-# per pin (engine/pin.sh, engine/build.sh), cached, and kept as an artifact with checksums.
+# A fresh machine builds bao from the scripts and runs the tests. The engine is
+# the published one, or built here when there is none yet, and cached.
 name: CI
 on:
   push:
@@ -46,13 +46,3 @@ jobs:
         run: tests/wpt/run.sh
       - name: Node's tests
         run: tests/nodejs/run.sh
-      - name: Pack the engine
-        run: |
-          mkdir -p artifact
-          name="engine-$(. engine/pin.sh; echo "$WEBKIT_TAG")-fedora44-x86_64.tar.gz"
-          tar -C engine/out -czf "artifact/$name" .
-          (cd artifact && sha256sum "$name" > "$name.sha256")
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: engine-fedora44-x86_64
-          path: artifact/

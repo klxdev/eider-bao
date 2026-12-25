@@ -1,5 +1,6 @@
 engine/work/
 engine/out/
+engine/fetch.*/
 build/
 *.lock.tmp
 node_modules/

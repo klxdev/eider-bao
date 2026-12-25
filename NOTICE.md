@@ -11,10 +11,10 @@ each file says; none of its source is kept in this repository.
 
 The LGPL lets you change the library and relink the program. Everything needed to do that is
 here: `engine/build.sh` fetches and builds the pinned source, and `scripts/build.sh` compiles
-this repository's code and links it. To use a changed engine, edit the files in
-`engine/work/src`, delete `engine/out`, and run `scripts/build.sh` again.
+this repository's code and links it. The published engine (`engine/fetch.sh`) is made the same way. To use a changed engine, edit the files in
+`engine/work/src`, delete `engine/out`, and run `BAO_ENGINE=source scripts/build.sh` again.
 
 `bao` also links statically to **ICU** with all its data, from the
 [ICU](https://github.com/unicode-org/icu) release named in [engine/pin.sh](engine/pin.sh). It is under the
 [Unicode licence](https://www.unicode.org/license.txt), and parts of it are under others: ICU's own
-`LICENSE` lists them, and the build puts it in `engine/out/LICENSE-ICU`.
+`LICENSE` lists them, and the build puts it in `engine/out/licences`.

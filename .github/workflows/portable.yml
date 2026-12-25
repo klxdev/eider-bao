@@ -1,9 +1,10 @@
 # Builds the engine and bao on an old distribution, so that they work on newer ones too, and
-# starts that bao on several.
+# starts that bao on several. Then publishes the engine for engine/fetch.sh, once per stamp. Its
+# checksum, which the last job prints, goes into engine/prebuilt by hand.
 name: Portable build
 on:
   push:
-    branches: [bundler]
+    branches: [main, bundler]
     paths: [engine/**, scripts/build.sh, .github/workflows/portable.yml]
   workflow_dispatch:
 permissions:
@@ -37,6 +38,8 @@ jobs:
           sh /tmp/install.sh --version "$EIDER_VERSION" --toolchain-version "$EIDER_VERSION"
           echo "$HOME/.eider/bin" >> "$GITHUB_PATH"
       - name: Build
+        env:
+          BAO_ENGINE: source
         run: scripts/build.sh
       - name: What it needs of the system
         run: |
@@ -48,6 +51,16 @@ jobs:
         with:
           name: bao-el9-x86_64
           path: build/bao
+          retention-days: 3
+      - name: Pack the engine
+        run: |
+          mkdir artifact && cp NOTICE.md engine/out/
+          tar -C engine/out -czf "artifact/engine-$(cat engine/out/STAMP)-linux-x86_64.tar.gz" .
+          rm engine/out/NOTICE.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-el9-x86_64
+          path: artifact/
           retention-days: 3
   start:
     needs: build
@@ -64,3 +77,29 @@ jobs:
         run: |
           chmod +x bao
           docker run --rm -v "$PWD/bao:/bao:ro" "${{ matrix.image }}" /bao -e 'console.log(process.version, new Intl.DateTimeFormat("ja-JP", { dateStyle: "full", timeZone: "Asia/Tokyo" }).format(0))'
+  publish:
+    needs: start
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: engine-el9-x86_64
+          path: artifact
+      - name: Publish the engine, unless it is already
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=$(basename artifact/engine-*.tar.gz)
+          stamp=${file#engine-}; stamp=${stamp%%-*}
+          . engine/pin.sh
+          if ! gh release view "engine-$stamp" > /dev/null 2>&1; then
+            printf '%s\n' "JavaScriptCore from $WEBKIT_TAG ($WEBKIT_COMMIT) with the patches in \`engine/patches\`, and ICU $ICU_VERSION, as static libraries. \`scripts/build.sh\` downloads them; this is not a release of bao." \
+              "" "Built by \`engine/build.sh\` on AlmaLinux 9 (glibc 2.34). The sources are at $WEBKIT_REPO and $ICU_URL. For the licences see \`NOTICE.md\` and \`licences/\` in the archive." > notes.md
+            gh release create "engine-$stamp" "artifact/$file" --target "$GITHUB_SHA" --title "Engine $WEBKIT_TAG, ICU $ICU_VERSION ($stamp)" --notes-file notes.md --latest=false
+          fi
+          rm "artifact/$file"
+          gh release download "engine-$stamp" --pattern "$file" --dir artifact
+          echo "for engine/prebuilt: $stamp linux-x86_64 $(sha256sum "artifact/$file" | cut -d' ' -f1)"

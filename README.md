@@ -119,9 +119,9 @@ $ scripts/build.sh      # build/bao
 $ tests/test.sh
 ```
 
-The first build fetches part of WebKit and compiles JavaScriptCore, which takes about five
-minutes on 4 cores and 1 GB of disk. Later builds reuse `engine/out`. CI keeps each engine
-build as a workflow artifact with its checksum.
+The first build downloads the engine, which is published for x86-64 Linux with glibc 2.34 or newer.
+Where there is none, or with `BAO_ENGINE=source`, it fetches part of WebKit and compiles
+JavaScriptCore, which takes several minutes and 1 GB of disk. Later builds reuse `engine/out`.
 
 ## Licence
 

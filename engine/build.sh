@@ -86,7 +86,12 @@ cp "$work/build/cmakeconfig.h" "$out/include/"
 cp "$work/build/lib/libJavaScriptCore.a" "$work/build/lib/libWTF.a" "$work/build/lib/libbmalloc.a" "$out/lib/"
 cp "$icu"/install/lib/libicu{i18n,uc,data}.a "$out/lib/"
 cp -r "$icu/install/include/unicode" "$out/include/unicode"
-cp "$icu/icu/LICENSE" "$out/LICENSE-ICU"
+# The licences of what is in the libraries, for whoever passes them on.
+mkdir "$out/licences"
+cp "$icu/icu/LICENSE" "$out/licences/ICU"
+(cd "$work/src/Source" && for file in JavaScriptCore/COPYING.LIB WTF/LICENSE-*.txt WTF/wtf/{dtoa,fast_float,simdutf}/{LICENSE,COPYING}*; do
+  [ ! -f "$file" ] || cp "$file" "$out/licences/${file//\//-}"
+done)
 # CMake leaves the JIT and more as loose objects outside libJavaScriptCore.a. Archive every object
 # the engine's own shell links, apart from the shell itself.
 (cd "$work/build" && ninja -t commands bin/jsc | tail -1 | tr ' ' '\n' | grep '\.o$' | grep -v '/shell/CMakeFiles/' \

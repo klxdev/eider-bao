@@ -10,6 +10,8 @@ out=$root/build
 engine=$root/engine/out
 mkdir -p "$out/obj"
 
+# The published engine if there is one for this pin; BAO_ENGINE=source compiles it in any case.
+[ "${BAO_ENGINE:-}" = source ] || "$root/engine/fetch.sh" || true
 "$root/engine/build.sh"
 
 (cd "$root/core" && "$eider" fetch && "$eider" build --lib lib.ei -o "$out/baocore")
