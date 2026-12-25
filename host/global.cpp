@@ -48,6 +48,8 @@
 #include "baocore.h"
 #include "prelude.h"
 
+extern "C" bool bao_arm(); // host/bridge.cpp
+
 using namespace JSC;
 
 namespace bao {
@@ -1260,6 +1262,8 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
         return JSValue::encode(jsString(vm, fromUTF8(state().envFiles)));
     if (name == "test"_s)
         return JSValue::encode(jsBoolean(!state().testFile.empty()));
+    if (name == "arch"_s)
+        return JSValue::encode(jsNontrivialString(vm, bao_arm() ? "arm64"_s : "x64"_s));
     if (name == "pid"_s)
         return JSValue::encode(jsNumber(getpid()));
     if (name.startsWith("tty"_s))

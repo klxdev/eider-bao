@@ -225,7 +225,7 @@ signalled = (number) => {
 const [execPath, ...programArguments] = __bao_arguments();
 const process = {
   title: 'bao', argv: [execPath, ...programArguments], argv0: 'bao', execPath, execArgv: [], env,
-  pid: __bao_system('pid'), platform: 'linux', arch: 'x64', version: `v${VERSIONS.node}`, versions: VERSIONS, release: { name: 'node' },
+  pid: __bao_system('pid'), platform: 'linux', arch: __bao_system('arch'), version: `v${VERSIONS.node}`, versions: VERSIONS, release: { name: 'node' },
   get stdin() { return standard.stdin(); },
   get stdout() { return standard.stdout(); },
   get stderr() { return standard.stderr(); },

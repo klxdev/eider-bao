@@ -29,7 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL -o /tmp/install.sh "https://raw.githubusercontent.com/klxdev/eider-lang/v$EIDER_VERSION/install.sh"
+          curl -fsSL --retry 5 -o /tmp/install.sh "https://raw.githubusercontent.com/klxdev/eider-lang/v$EIDER_VERSION/install.sh"
           sh /tmp/install.sh --version "$EIDER_VERSION" --toolchain-version "$EIDER_VERSION"
           echo "$HOME/.eider/bin" >> "$GITHUB_PATH"
       - name: Build

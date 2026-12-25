@@ -373,6 +373,15 @@ void bao_fail(const uint8_t* p, uint64_t n)
     state().failed = true;
 }
 
+bool bao_arm()
+{
+#if defined(__aarch64__)
+    return true;
+#else
+    return false;
+#endif
+}
+
 void bao_exit()
 {
     bao::lastTurn();

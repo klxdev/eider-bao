@@ -147,8 +147,15 @@ fn allows(list: List[List[u8]], here: str) -> bool {
     named || !positive
 }
 
-fn runs_here(systems: List[List[List[u8]]]) -> bool {
-    systems.len() < 3 || (allows(systems[0], "linux") && allows(systems[1], "x64") && allows(systems[2], "glibc"))
+extern "c" fn bao_arm() -> bool
+
+fn arch() -> str uses ffi {
+    let arm = unsafe { bao_arm() }
+    if arm { "arm64" } else { "x64" }
+}
+
+fn runs_here(systems: List[List[List[u8]]]) -> bool uses ffi {
+    systems.len() < 3 || (allows(systems[0], "linux") && allows(systems[1], arch()) && allows(systems[2], "glibc"))
 }
 
 fn systems_of(d: json.Doc, id: u32) -> List[List[List[u8]]] {
@@ -725,7 +732,7 @@ fn resolve(p: Project, inout reg: Registry, locked: Map[List[u8], List[List[u8]]
             if !valid_name(need.name) { return Err(say(List[need.name, b(" is not a package name")])) }
             let systems = systems_of(f.d, f.id)
             // One that is optional is in the lock for the systems that it is for.
-            if !need.optional && !runs_here(systems) { return Err(say(List[need.name, b(" does not run on Linux x64")])) }
+            if !need.optional && !runs_here(systems) { return Err(say(List[need.name, b(" does not run on Linux "), b(arch())])) }
             let place = t.place(from, need.name)
             let node = t.nodes.len()
             let mut n = plain(need.name, f.package, f.version, place)

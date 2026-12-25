@@ -21,7 +21,7 @@ const userInfo = () => {
 };
 module.exports = {
   EOL: '\n', devNull: '/dev/null', constants: { signals, errno: {}, priority: {} },
-  platform: () => 'linux', type: () => 'Linux', arch: () => process.arch, machine: () => 'x86_64', endianness: () => 'LE',
+  platform: () => 'linux', type: () => 'Linux', arch: () => process.arch, machine: () => ({ x64: 'x86_64', arm64: 'aarch64' })[process.arch], endianness: () => 'LE',
   release: () => read('/proc/sys/kernel/osrelease').trim(), version: () => read('/proc/sys/kernel/version').trim(), hostname: () => read('/proc/sys/kernel/hostname').trim(),
   uptime: () => Number(read('/proc/uptime').split(' ')[0]), loadavg: () => read('/proc/loadavg').split(' ').slice(0, 3).map(Number),
   totalmem: () => memory('MemTotal'), freemem: () => memory('MemAvailable'), availableParallelism: () => cpus().length || 1, cpus,

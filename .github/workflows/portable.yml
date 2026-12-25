@@ -11,7 +11,11 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     container:
       image: almalinux:9
       options: --init
@@ -29,12 +33,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/out
-          key: engine-el9-x86_64-${{ hashFiles('engine/pin.sh', 'engine/build.sh', 'engine/patches/*') }}
+          key: engine-el9-${{ matrix.arch }}-${{ hashFiles('engine/pin.sh', 'engine/build.sh', 'engine/patches/*') }}
       - name: Install Eider
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL -o /tmp/install.sh "https://raw.githubusercontent.com/klxdev/eider-lang/v$EIDER_VERSION/install.sh"
+          curl -fsSL --retry 5 -o /tmp/install.sh "https://raw.githubusercontent.com/klxdev/eider-lang/v$EIDER_VERSION/install.sh"
           sh /tmp/install.sh --version "$EIDER_VERSION" --toolchain-version "$EIDER_VERSION"
           echo "$HOME/.eider/bin" >> "$GITHUB_PATH"
       - name: Build
@@ -53,7 +57,7 @@ jobs:
           build/bao build hello.mjs --compile --outfile build/hello
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bao-el9-x86_64
+          name: bao-el9-${{ matrix.arch }}
           path: |
             build/bao
             build/hello
@@ -61,24 +65,27 @@ jobs:
       - name: Pack the engine
         run: |
           mkdir artifact && cp NOTICE.md engine/out/
-          tar -C engine/out -czf "artifact/engine-$(cat engine/out/STAMP)-linux-x86_64.tar.gz" .
+          tar -C engine/out -czf "artifact/engine-$(cat engine/out/STAMP)-linux-${{ matrix.arch }}.tar.gz" .
           rm engine/out/NOTICE.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: engine-el9-x86_64
+          name: engine-el9-${{ matrix.arch }}
           path: artifact/
           retention-days: 3
   start:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
         image: ["almalinux:9", "debian:12", "ubuntu:22.04", "ubuntu:24.04", "fedora:44", "archlinux:latest"]
+        exclude:
+          - { arch: aarch64, image: "archlinux:latest" } # there is no such image
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: bao-el9-x86_64
+          name: bao-el9-${{ matrix.arch }}
       - name: Start bao and a compiled program on ${{ matrix.image }}
         run: |
           chmod +x bao hello
@@ -87,26 +94,32 @@ jobs:
   publish:
     needs: start
     runs-on: ubuntu-24.04
+    concurrency: publish-engine
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: engine-el9-x86_64
+          pattern: engine-el9-*
+          merge-multiple: true
           path: artifact
       - name: Publish the engine, unless it is already
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          file=$(basename artifact/engine-*.tar.gz)
+          first=(artifact/engine-*.tar.gz); file=$(basename "${first[0]}")
           stamp=${file#engine-}; stamp=${stamp%%-*}
           . engine/pin.sh
           if ! gh release view "engine-$stamp" > /dev/null 2>&1; then
             printf '%s\n' "JavaScriptCore from $WEBKIT_TAG ($WEBKIT_COMMIT) with the patches in \`engine/patches\`, and ICU $ICU_VERSION, as static libraries. \`scripts/build.sh\` downloads them; this is not a release of bao." \
               "" "Built by \`engine/build.sh\` on AlmaLinux 9 (glibc 2.34). The sources are at $WEBKIT_REPO and $ICU_URL. For the licences see \`NOTICE.md\` and \`licences/\` in the archive." > notes.md
-            gh release create "engine-$stamp" "artifact/$file" --target "$GITHUB_SHA" --title "Engine $WEBKIT_TAG, ICU $ICU_VERSION ($stamp)" --notes-file notes.md --latest=false
+            gh release create "engine-$stamp" --target "$GITHUB_SHA" --title "Engine $WEBKIT_TAG, ICU $ICU_VERSION ($stamp)" --notes-file notes.md --latest=false
           fi
-          rm "artifact/$file"
-          gh release download "engine-$stamp" --pattern "$file" --dir artifact
-          echo "for engine/prebuilt: $stamp linux-x86_64 $(sha256sum "artifact/$file" | cut -d' ' -f1)"
+          # What is there already stays: its checksum may be in engine/prebuilt.
+          have=$(gh release view "engine-$stamp" --json assets --jq '.assets[].name')
+          for file in artifact/engine-*.tar.gz; do
+            name=$(basename "$file"); system=${name#engine-$stamp-}; system=${system%.tar.gz}
+            grep -qxF "$name" <<< "$have" || gh release upload "engine-$stamp" "$file"
+            gh release download "engine-$stamp" --pattern "$name" --output - | sha256sum | sed "s/ .*//; s/^/for engine\/prebuilt: $stamp $system /"
+          done
