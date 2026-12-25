@@ -1,8 +1,9 @@
 // child_process.fork, its messages, and more than three streams. Node prints the same.
+// Whether `exit` or `disconnect` comes first is chance: here `exit` is last.
 import { fork, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 const file = new URL('./fork/child.cjs', import.meta.url);
-const ends = async (child, ...names) => { const list = []; for (const name of ['message', 'disconnect', 'exit', 'error']) child.on(name, (...args) => list.push(name === 'message' ? args[0] : [name, ...args])); await once(child, 'close'); return list; };
+const ends = async (child, ...names) => { const list = []; for (const name of ['message', 'disconnect', 'exit', 'error']) child.on(name, (...args) => list.push(name === 'message' ? args[0] : [name, ...args])); await once(child, 'close'); return list.sort((a, b) => (a[0] === 'exit') - (b[0] === 'exit')); };
 
 const echo = fork(file, ['echo', 'a', 'b c']);
 console.log((await once(echo, 'message'))[0], echo.connected);

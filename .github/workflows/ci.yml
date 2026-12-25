@@ -16,15 +16,27 @@ permissions:
 jobs:
   needed:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       run: ${{ steps.look.outputs.run }}
+      base: ${{ steps.look.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           run=yes
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(git log -1 --format=%ct)" -lt "$(date -d '25 hours ago' +%s)" ]; then run=no; fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          # What changed since the last commit on main whose tests passed: one that failed counts again.
+          for sha in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=20" --jq '.workflow_runs[].head_sha'); do
+            if git merge-base --is-ancestor "$sha" HEAD; then echo "base=$sha" >> "$GITHUB_OUTPUT"; break; fi
+          done
   linux:
     needs: needed
     if: needs.needed.outputs.run == 'yes'
@@ -61,7 +73,7 @@ jobs:
       - name: Tests of what changed
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ needs.needed.outputs.base || github.event.pull_request.base.sha || github.event.before }}
         run: |
           git config --global --add safe.directory "$PWD"
           tests/changed.sh "$BASE"
