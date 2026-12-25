@@ -937,8 +937,20 @@ JSC_DEFINE_HOST_FUNCTION(hold, (JSGlobalObject*, CallFrame* callFrame))
 }
 JSC_DEFINE_HOST_FUNCTION(signalWanted, (JSGlobalObject*, CallFrame* callFrame))
 {
-    if (!state().worker) // they are the main thread's
-        queue({ .kind = Op::Signal, .id = callFrame->argument(0).asAnyInt(), .number = callFrame->argument(1).isTrue() });
+    if (state().worker) // they are the main thread's
+        return JSValue::encode(jsUndefined());
+    int64_t id = callFrame->argument(0).asAnyInt();
+    bool on = callFrame->argument(1).isTrue();
+    // One that takes back another still waiting leaves things as they are: the signal must not be
+    // caught for a moment in which no one listens.
+    auto& ops = state().ops;
+    for (size_t i = ops.size(); i--;) {
+        if (ops[i].kind == Op::Signal && ops[i].id == id && !!ops[i].number != on) {
+            ops.erase(ops.begin() + i);
+            return JSValue::encode(jsUndefined());
+        }
+    }
+    queue({ .kind = Op::Signal, .id = id, .number = on });
     return JSValue::encode(jsUndefined());
 }
 
