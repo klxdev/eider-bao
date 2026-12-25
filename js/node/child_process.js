@@ -178,10 +178,12 @@ class ChildProcess extends EventEmitter {
     }
     const wait = operation(FILE, WAIT, String(pid)), watch = this.#watch = operation.last();
     this._handle = { pid, kill: (signal) => -__bao_kill(pid, signal), ref: () => __bao_hold(watch, true), unref: () => __bao_hold(watch, false), hasRef: () => true };
-    wait.then((text) => { const [code, signal] = decode(text).split(' ').map(Number); this.#ended(signal ? 0 : code, signal); }, (error) => this.emit('error', error));
+    wait.then((text) => { const [code, signal] = decode(text).split(' ').map(Number); this.#ended(signal ? 0 : code, signal, 2); }, (error) => this.emit('error', error));
     return 0;
   }
-  #ended(code, signal) {
+  #ended(code, signal, rounds) {
+    // What the channel still has, and its end, come first.
+    if (this.connected && rounds) return void setImmediate(() => this.#ended(code, signal, rounds - 1));
     if (signal) this.signalCode = signalName(signal); else this.exitCode = code;
     this.stdin?.destroy();
     this._handle = null;

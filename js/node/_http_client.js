@@ -276,7 +276,7 @@ function onAnswerEnd() {
     if (socket.writable) { if (typeof socket.destroySoon === 'function') socket.destroySoon(); else socket.end(); }
   } else if (request.writableFinished && !this.aborted) release(request);
 }
-function onRequestFinish() { if (this.shouldKeepAlive && this._ended) release(this); }
+function onRequestFinish() { if (this.shouldKeepAlive && this._ended && !this.destroyed) release(this); }
 // Request and answer are over: the connection can be used again.
 const release = (request) => {
   const { socket, res } = request;
@@ -345,6 +345,7 @@ const members = {
     if (this.destroyed) return this;
     this.destroyed = true;
     this.res?._dump();
+    if (this.writableFinished && this.res?.complete) return this; // the connection is about to be somebody else's
     this[kErrored] = error ?? null;
     this.socket?.destroy(error);
     return this;

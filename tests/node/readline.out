@@ -1,0 +1,42 @@
+words "\u001b[1G\u001b[0J> \u001b[3Gab cd\u001b[1D\u001b[1G\u001b[0J> ab cXd\u001b[8G\u001b[5D\u001b[6C\u001b[3D"
+"ab cXd" 3 { cols: 5, rows: 0 }
+cut and yank "\u001b[1G\u001b[0J> ab \u001b[6G\u001b[1G\u001b[0J> \u001b[3Gab \u001b[1G\u001b[0J> cXd\u001b[6G"
+"cXd" 3 { cols: 5, rows: 0 }
+undo and redo "\u001b[1G\u001b[0J> \u001b[3G\u001b[1G\u001b[0J> ab \u001b[6G\u001b[1G\u001b[0J> \u001b[3G"
+"" 0 { cols: 2, rows: 0 }
+line ""
+enter "\r\n"
+"" 0 { cols: 2, rows: 0 }
+history "th\u001b[1G\u001b[0J> three four\u001b[13G\u001b[1G\u001b[0J> th\u001b[5G\u001b[1G\u001b[0J> three four\u001b[13G"
+"three four" 10 { cols: 12, rows: 0 }
+delete "\u001b[1G\u001b[0J> three \u001b[9G\u001b[1G\u001b[0J> three\u001b[8G\u001b[1G\u001b[0J> thre\u001b[7G"
+"thre" 4 { cols: 6, rows: 0 }
+history [ 'thre', 'three four', 'one' ]
+line "thre"
+line ""
+again "\r\n\r\n"
+"" 0 { cols: 2, rows: 0 }
+complete ".hel"
+".hel" 4 { cols: 6, rows: 0 }
+all of them "\r\n.help   .hello\r\n\r\n\u001b[1G\u001b[0J> .hel\u001b[7G\r\n.help   .hello\r\n\r\n\u001b[1G\u001b[0J> .hel\u001b[7G"
+".hel" 4 { cols: 6, rows: 0 }
+wide "\u001b[1G\u001b[0J> \u001b[3G古池 😀 a very long line that wraps"
+"古池 😀 a very long line that wraps" 33 { cols: 7, rows: 1 }
+history [ 'a', 'thre', 'three four', 'one' ]
+line "a"
+history [ 'b', 'a', 'thre', 'three four', 'one' ]
+line "b"
+several lines at once "\u001b[1G\u001b[0J> \u001b[3Ga\r\nb\r\nc"
+"c" 1 { cols: 3, rows: 0 }
+closed
+end "\u001b[1G\u001b[0J> \u001b[3G"
+"" 0 { cols: 2, rows: 0 }
+Bo
+[ 'AbortError', 'ABORT_ERR' ]
+Aborted with Ctrl+C true
+all "\u001b[1G\u001b[0JName? \u001b[7GBo\r\n\u001b[1G\u001b[0JAnd? \u001b[6G\r\n\u001b[1G\u001b[0JSure? \u001b[7G"
+[["a","a",""],["A","a","s"],[".",null,""],["\u0001","a","c"],[null,"b","m"],[null,"up","s"],[null,"f1",""],[null,"f12","c"],[null,"tab","s"],[null,"delete","c"],["é",null,""],[null,"paste-start",""]]
+[ 'four' ]
+true [ 0 ]
+[1GERR_INVALID_CURSOR_POS
+sent

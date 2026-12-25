@@ -6,6 +6,7 @@ import std.path
 import std.bytes
 import bao_core.commonjs
 import bao_core.packages
+import bao_core.syntax
 import bao_core.typescript
 
 extern "c" fn bao_result(data: List[u8])
@@ -182,6 +183,7 @@ pub fn names(file: List[u8], js: List[u8]) -> i32 uses fs, ffi {
 /// and a name for the text in errors, each ended by a NUL.
 pub fn transpile(settings: List[u8], text: List[u8]) -> i32 uses ffi {
     let parts = bytes.split(settings, 0)
+    if bytes.eq(parts[0], sys.lit("tree")) { return tree(text) }
     let mut options = typescript.options()
     options.ts = bytes.starts_with(parts[0], sys.lit("ts"))
     options.jsx = bytes.ends_with(parts[0], sys.lit("x"))
@@ -190,6 +192,38 @@ pub fn transpile(settings: List[u8], text: List[u8]) -> i32 uses ffi {
         Ok(js) => done(0, js)
         Err(e) => done(2, place(parts[2], text, e))
     }
+}
+
+// The tree of a script in numbers, for js/bao/code.js: the root, how many there are in `kids`,
+// these, and then eight for each node.
+fn tree(text: List[u8]) -> i32 uses ffi {
+    match syntax.parse(text, true) {
+        Ok(t) => {
+            let mut out: List[u8] = List.new()
+            number(inout out, t.root)
+            number(inout out, t.kids.len() as i32)
+            for kid in t.kids { number(inout out, kid) }
+            for n in t.nodes {
+                number(inout out, n.k as i32)
+                number(inout out, n.f)
+                number(inout out, n.s)
+                number(inout out, n.e)
+                number(inout out, n.a)
+                number(inout out, n.b)
+                number(inout out, n.c)
+                number(inout out, n.d)
+            }
+            done(0, out)
+        }
+        Err(e) => done(2, place(sys.lit("code"), text, typescript.Fail(e.at, e.msg)))
+    }
+}
+
+fn number(inout out: List[u8], n: i32) {
+    if out.len() > 0 { out.push(32) }
+    if n < 0 { out.push(45) }
+    let size = if n < 0 { 0 - n } else { n }
+    bytes.append(inout out, bytes.from_u64(size as u64))
 }
 
 // The error, then file:line:column and the source line with a mark, as host/global.cpp

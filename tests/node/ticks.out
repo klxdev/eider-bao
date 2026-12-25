@@ -1,0 +1,21 @@
+tick 1
+tick in async 0
+kept
+undefined
+tick 2
+promise 1
+microtask 2
+async 0
+microtask 1
+promise 2
+async 1
+tick 3
+tick in async 1
+kept too
+timer 1
+tick
+promise
+timer 2
+an error
+after it
+tick of the listener

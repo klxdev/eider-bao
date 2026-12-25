@@ -5,7 +5,7 @@ const { __bao_vm_context: create, __bao_vm_check: checkSyntax, __bao_vm_run: run
 const contexts = new WeakMap(); // of an object that is a context: its global object
 const make = (sandbox) => { internal.contexts = true; return create(sandbox); };
 const ANY = { functions: true, array: true };
-const DONT_CONTEXTIFY = Symbol('vm_dont_contextify');
+const DONT_CONTEXTIFY = Symbol('vm_dont_contextify'), DEFAULT_LOADER = Symbol('vm_dynamic_import_main_context_default');
 
 const globalOf = (context) => {
   check.object(context, 'contextifiedObject', ANY);
@@ -14,6 +14,14 @@ const globalOf = (context) => {
   return found;
 };
 const checkData = (data) => { if (data !== undefined && !ArrayBuffer.isView(data)) throw check.invalidType('options.cachedData', ['Buffer', 'TypedArray', 'DataView'], data); };
+// The file from which `import()` in a script starts: with the program's own loader, the script's if it has
+// a path, or one in the current directory. Without that a script cannot import.
+const importsFrom = (how, filename) => {
+  if (how === undefined) return undefined;
+  if (how !== DEFAULT_LOADER) { if (typeof how !== 'symbol') check.function(how, 'options.importModuleDynamically'); return undefined; }
+  if (filename.startsWith('file:')) return require('url').fileURLToPath(filename);
+  return filename.startsWith('/') ? filename : require('path').resolve('vm.js');
+};
 const optionsOf = (options, file = 'evalmachine.<anonymous>') => {
   if (typeof options === 'string') options = { filename: options };
   else check.object(options, 'options');
@@ -23,7 +31,7 @@ const optionsOf = (options, file = 'evalmachine.<anonymous>') => {
   check.integer(columnOffset, 'options.columnOffset', -(2 ** 31), 2 ** 31 - 1);
   checkData(cachedData);
   check.boolean(produceCachedData, 'options.produceCachedData');
-  return [filename, lineOffset, columnOffset];
+  return [filename, lineOffset, columnOffset, importsFrom(options.importModuleDynamically, filename)];
 };
 const checkRun = (options = {}) => {
   check.object(options, 'options');
@@ -31,6 +39,7 @@ const checkRun = (options = {}) => {
   if (timeout !== undefined) check.integer(timeout, 'options.timeout', 1, 2 ** 32 - 1);
   check.boolean(displayErrors, 'options.displayErrors');
   check.boolean(breakOnSigint, 'options.breakOnSigint');
+  return [timeout, breakOnSigint];
 };
 // What runInNewContext is told of the context that it makes.
 const contextOptions = (options) => {
@@ -53,11 +62,11 @@ class Script {
     this.#place = optionsOf(options);
     checkSyntax(this.#code, ...this.#place);
   }
-  runInThisContext(options) { checkRun(options); return run(undefined, this.#code, ...this.#place); }
+  runInThisContext(options) { const limits = checkRun(options); return run(undefined, this.#code, ...this.#place, ...limits); }
   runInContext(context, options) {
     const global = globalOf(context);
-    checkRun(options);
-    return run(global, this.#code, ...this.#place);
+    const limits = checkRun(options);
+    return run(global, this.#code, ...this.#place, ...limits);
   }
   runInNewContext(context, options) { return this.runInContext(createContext(context, contextOptions(options)), options); }
   createCachedData() { return Buffer.alloc(0); }
@@ -84,6 +93,7 @@ function createContext(context = {}, options = {}) {
 }
 function isContext(context) { check.object(context, 'object', ANY); return contexts.has(context); }
 
+internal.globalOf = (context) => contexts.get(context); // for node:repl
 const runOptions = (options) => (typeof options === 'string' ? undefined : options);
 
 function compileFunction(code, params, options = {}) {
@@ -93,14 +103,14 @@ function compileFunction(code, params, options = {}) {
     check.array(params, 'params');
     params.forEach((name, i) => check.string(name, `params[${i}]`));
   }
-  const [filename, lineOffset, columnOffset] = optionsOf(options, ''), { parsingContext, contextExtensions = [] } = options;
+  const [filename, lineOffset, columnOffset, from] = optionsOf(options, ''), { parsingContext, contextExtensions = [] } = options;
   if (parsingContext !== undefined && (typeof parsingContext !== 'object' || parsingContext === null || !isContext(parsingContext))) throw check.invalidType('options.parsingContext', 'Context', parsingContext);
   check.array(contextExtensions, 'options.contextExtensions');
   contextExtensions.forEach((extension, i) => { if (extension !== null) check.object(extension, `options.contextExtensions[${i}]`); });
   const names = (params ?? []).join(',');
   new Function(names, code); // so that the code cannot end the function that is put around it
   const scopes = contextExtensions.filter(Boolean), before = `(function (${scopes.map((_, i) => `$${i}`)}) { ${scopes.map((_, i) => `with ($${i}) `).join('')}return function (${names}) {`;
-  const make = run(parsingContext && globalOf(parsingContext), `${before}${code}\n}})`, filename, lineOffset, columnOffset - before.length);
+  const make = run(parsingContext && globalOf(parsingContext), `${before}${code}\n}})`, filename, lineOffset, columnOffset - before.length, from);
   return Object.defineProperty(make(...scopes), 'name', { value: '', configurable: true });
 }
 
@@ -111,5 +121,5 @@ module.exports = {
   runInContext: (code, context, options) => { check.string(code, 'code'); globalOf(context); return new Script(code, options).runInContext(context, runOptions(options)); },
   runInNewContext: (code, context, options) => { check.string(code, 'code'); context = createContext(context, contextOptions(options)); return new Script(code, options).runInContext(context, runOptions(options)); },
   compileFunction,
-  constants: Object.freeze({ __proto__: null, USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol('vm_dynamic_import_main_context_default'), DONT_CONTEXTIFY }),
+  constants: Object.freeze({ __proto__: null, USE_MAIN_CONTEXT_DEFAULT_LOADER: DEFAULT_LOADER, DONT_CONTEXTIFY }),
 };

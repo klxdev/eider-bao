@@ -297,10 +297,13 @@ const open = (target, fd, advanced, over) => {
       if (options.swallowErrors) return;
       process.nextTick(() => { if (typeof callback === 'function') callback(error); else this.emit('error', error); });
     };
-    const result = pipe.write(whole, fd, (error) => {
+    const written = (error) => {
       control.unrefCounted();
       if (error) failed(error); else if (typeof callback === 'function') callback(null);
-    });
+    };
+    let result = pipe.write(whole, fd, written);
+    // The other side of a connection has hung up, and it is closed already: only the message goes.
+    if (result.code === 'EBADF' && fd >= 0 && pipe.fd >= 0) { fd = undefined; result = pipe.write(message, fd, written); }
     if (result instanceof Error) failed(result);
     else {
       if (fd >= 0) {

@@ -3,6 +3,9 @@
 const requireCache = Object.create(null), builtinCache = new Map();
 let mainModule, mainPath;
 
+// What the `node:` modules use stays theirs when a program, or somebody at the prompt, gives such a name
+// to something else. The names are in host/global.cpp too, in this order.
+const OWN = [process, Buffer, URL, URLSearchParams, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate, queueMicrotask, performance, AbortController, AbortSignal, Event, EventTarget, TextEncoder, TextDecoder];
 const requireBuiltin = (key) => {
   const name = key.startsWith('node:') ? key.slice(5) : key;
   let module = builtinCache.get(name);
@@ -10,7 +13,7 @@ const requireBuiltin = (key) => {
     module = { exports: {} };
     builtinCache.set(name, module);
     const run = __bao_builtin(name);
-    if (run) run(module.exports, requireBuiltin, module, name, '');
+    if (run) run(...OWN)(module.exports, requireBuiltin, module, name, '');
     else module.exports = missingModule(name);
   }
   return module.exports;
@@ -57,7 +60,8 @@ const loadCommonJS = (path, parent, actual = false) => {
   const known = requireCache[path];
   if (known) return known.exports;
   const module = requireCache[path] = new Module(path, parent);
-  if (path === mainPath && !mainModule) {
+  const isMain = path === mainPath && !mainModule;
+  if (isMain) {
     mainModule = module;
     module.id = '.';
   }
@@ -77,6 +81,7 @@ const loadCommonJS = (path, parent, actual = false) => {
       else module.exports = fromESModule(__bao_require_module(path, actual));
     }
     module.loaded = done = true;
+    if (isMain) runTicks(); // before promises, as in Node, where the program is no promise's work
   } finally {
     // A module that failed runs again when it is asked for again.
     if (!done) Reflect.deleteProperty(requireCache, path);

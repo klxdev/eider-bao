@@ -33,6 +33,7 @@ check "--unhandled-rejections of another kind" 2 "$("$bao" --unhandled-rejection
 check "--no-warnings" "" "$("$bao" --no-warnings -e 'process.emitWarning("x")' 2>&1)"
 check "--disable-warning" "(bao) [B] Warning: y" "$("$bao" --disable-warning=A -e 'process.emitWarning("x", { code: "A" }); process.emitWarning("y", { code: "B" })' 2>&1)"
 check "--expose-gc" function "$("$bao" --expose-gc -p 'typeof gc')"
+check "--interactive" $'Welcome to bao\nType ".help" for more information.\n> undefined\n> \'/\'\n> 5\n> undefined\n> 5\n> \'object\'\n> ' "$(printf 'import { sep } from "path"\nsep\nlet n: number = await 5; n\nvar process = 1, Buffer = 2, URL = 3\nearly\ntypeof require("http")\n' | "$bao" -i -e 'globalThis.early = 5' | sed 's/ v[0-9.]*$//')"
 check "a script with pre and post" $'$ echo pre $npm_lifecycle_event\npre prehello\n$ echo hello \'a b\' \'it\'\\\'\'s\'\nhello a b it\'s\n$ echo post $npm_package_name $npm_package_version\npost cli-test 1.2.3' "$("$bao" run hello 'a b' "it's" 2>&1)"
 check "a script's exit code" 4 "$("$bao" run fail 2> /dev/null; echo $?)"
 check "a pre script that fails" 3 "$("$bao" run stop 2> /dev/null; echo $?)"

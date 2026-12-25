@@ -1,7 +1,7 @@
 one port true true
 [ 'one', 'two' ]
 hello from 1
-SIGKILL false true [ '2' ]
+SIGKILL false true true
 true
 true 0 [
   'disconnect 1', 'disconnect 2',

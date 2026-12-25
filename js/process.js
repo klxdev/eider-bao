@@ -387,6 +387,22 @@ const loadEnv = (files, needed) => {
   } else if (given !== '-') loadEnv(given.split('\0').slice(0, -1), true);
 }
 const listeners = new Map();
+// What process.nextTick is given runs when what runs now is done, before promises, and again when they are.
+const ticks = []; // callback, arguments and context of each
+let nextTicks = 0;
+const runTicks = () => {
+  while (nextTicks < ticks.length) {
+    const callback = ticks[nextTicks], args = ticks[nextTicks + 1];
+    context.now = ticks[nextTicks + 2];
+    nextTicks += 3;
+    if (nextTicks > 3000) { ticks.splice(0, nextTicks); nextTicks = 0; }
+    try { callback(...args); } catch (error) { uncaught(error); }
+  }
+  ticks.length = nextTicks = 0;
+  context.now = undefined;
+};
+__bao_on_ticks(runTicks);
+
 let exitCode, exiting = false;
 const checkCode = (code) => (code === undefined || code === null ? 0 : Number(code));
 // The standard streams are made when they are first used: they need node:stream.
@@ -601,7 +617,8 @@ const process = {
     callable('nextTick', callback);
     if (exiting) return;
     if (internal.hooks) { callback = internal.hooks.wrap('TickObject', { callback, args }, callback, true); }
-    queueMicrotask(args.length === 0 ? () => callback() : args.length === 1 ? () => callback(args[0]) : () => callback(...args));
+    if (ticks.length === nextTicks) __bao_tick();
+    ticks.push(callback, args, context.now);
   },
   exit(code) {
     if (arguments.length !== 0) process.exitCode = code;
@@ -793,6 +810,10 @@ const dealWith = (error, promise) => {
   return internal.worker ? internal.workerFailed(error) ?? true : false;
 };
 __bao_on_error((error, promise) => {
+  // With what AsyncLocalStorage had in the callback that the error left.
+  const { thrown } = context, stores = !promise && thrown && Object.is(thrown.error, error) ? thrown.stores : undefined;
+  context.thrown = null;
+  if (stores) context.now = stores;
   if (!internal.worker) return dealWith(error, promise);
   if (internal.worker.kind === 'node' && typeof process._fatalException !== 'function') process.reallyExit(6);
   try { return dealWith(error, promise); } catch (thrown) { return internal.workerFailed(thrown, true) ?? true; }

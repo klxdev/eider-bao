@@ -143,18 +143,29 @@ const first = (target, name, signal) => new Promise((resolve, reject) => {
   signal?.addEventListener('abort', stop, { once: true });
 });
 
-// An endless async iterator of the arguments of each event.
+// An endless async iterator of the arguments of each event; for node:readline, of the first one.
+const FIRST = Symbol.for('nodejs.kFirstEventParam');
 const on = (target, name, options) => {
   const signal = signalOf(options), close = options?.close ?? [];
   targetOf(target);
   if (signal?.aborted) throw aborted(signal);
+  const high = options?.highWaterMark ?? options?.highWatermark ?? Number.MAX_SAFE_INTEGER, low = options?.lowWaterMark ?? options?.lowWatermark ?? 1;
+  checks.integer(high, 'options.highWaterMark', 1);
+  checks.integer(low, 'options.lowWaterMark', 1);
   const events = [], reads = [];
-  let failed, ended = false;
-  const event = (...args) => { reads.length ? reads.shift().resolve({ value: args, done: false }) : events.push(args); };
+  let failed, ended = false, paused = false;
+  const single = !!options?.[FIRST];
+  const event = (...args) => {
+    if (single) [args] = args;
+    if (reads.length) return void reads.shift().resolve({ value: args, done: false });
+    if (!paused && events.length >= high) { paused = true; target.pause(); }
+    events.push(args);
+  };
   const fail = (error) => { reads.length ? reads.shift().reject(error) : failed = { error }; finish(); };
   const stop = () => fail(aborted(signal));
   const finish = () => {
     ended = true;
+    paused = false;
     forget(target, name, event);
     forget(target, 'error', fail);
     for (const other of close) forget(target, other, finish);
@@ -166,10 +177,14 @@ const on = (target, name, options) => {
   for (const other of close) listen(target, other, finish);
   signal?.addEventListener('abort', stop, { once: true });
   return {
-    async next() {
-      if (events.length) return { value: events.shift(), done: false };
-      if (failed) { const { error } = failed; failed = undefined; throw error; }
-      if (ended) return { value: undefined, done: true };
+    next() {
+      if (events.length) {
+        const value = events.shift();
+        if (paused && events.length < low) { paused = false; target.resume(); }
+        return Promise.resolve({ value, done: false });
+      }
+      if (failed) { const { error } = failed; failed = undefined; return Promise.reject(error); }
+      if (ended) return Promise.resolve({ value: undefined, done: true });
       const read = Promise.withResolvers();
       reads.push(read);
       return read.promise;
@@ -177,6 +192,7 @@ const on = (target, name, options) => {
     async return() { finish(); return { value: undefined, done: true }; },
     async throw(error) { fail(error); return { value: undefined, done: true }; },
     [Symbol.asyncIterator]() { return this; },
+    [Symbol.for('nodejs.watermarkData')]: { get size() { return events.length; }, low, high, get isPaused() { return paused; } },
   };
 };
 

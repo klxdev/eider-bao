@@ -73,11 +73,17 @@ struct State {
     JSC::Strong<JSC::JSObject> event;      // the one that hears of connections
     JSC::Strong<JSC::JSObject> describe;   // the one that writes the ES module for a CommonJS one
     JSC::Strong<JSC::JSObject> atExit;     // and the one that runs when nothing is left to do
+    JSC::Strong<JSC::JSObject> runTicks;   // runs what process.nextTick was given
+    bool ticks = false;                    // whether there is any
     JSC::Strong<JSC::JSObject> onError;    // the one that is told of errors nothing caught
     std::deque<Op> ops;                    // queued by JavaScript, not yet collected
     Op op;                                 // the one the loop is looking at
     std::unordered_map<int64_t, JSC::Strong<JSC::JSPromise>> promises; // by operation id
-    std::vector<JSC::Strong<JSC::JSPromise>> rejected; // in this turn, with no handler yet
+    struct Rejection {
+        JSC::Strong<JSC::JSPromise> promise;
+        JSC::Strong<JSC::Unknown> stores; // what AsyncLocalStorage had
+    };
+    std::vector<Rejection> rejected; // in this turn, with no handler yet
     int64_t engineAt = INT64_MAX;          // when the engine's next timer is due
     JSC::Strong<JSC::JSObject> onMessage;  // the one that hears from other threads
     bool failed = false;                   // an error ended the program
@@ -141,6 +147,7 @@ bool watchEngine(); // false if the process may open no more files
 // Loads and evaluates the program's module, as the first turn.
 void start(const char* file);
 [[noreturn]] void finish(int code);
+void restoreTerminal(); // from raw mode
 
 // host/cli.cpp. What `bao run <name>` runs: a script or a package's command. Does not return, or
 // answers false if there is no such name.

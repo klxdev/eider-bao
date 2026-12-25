@@ -109,7 +109,7 @@ void bao::dropEngine()
     {
         VM& vm = *s.vm;
         JSLockHolder lock(vm); // and it goes when this lock does
-        for (auto* function : { &s.fire, &s.dispatch, &s.event, &s.describe, &s.atExit, &s.onError, &s.onMessage })
+        for (auto* function : { &s.fire, &s.dispatch, &s.event, &s.describe, &s.atExit, &s.onError, &s.runTicks, &s.onMessage })
             function->clear();
         s.entry.clear();
         s.promises.clear();
@@ -141,6 +141,7 @@ Options
   --no-env-file           Reads none
   -e, --eval <code>       Runs TypeScript from the command line; - reads it from standard input
   -p, --print <code>      Prints the value of an expression, or of the last statement
+  -i, --interactive       Runs what is typed, line by line; so does bao alone, in a terminal
   -c, --check             Only checks that the file can be read as JavaScript or TypeScript
   -r, --require <module>  Loads this module before the program; --import does the same
   --unhandled-rejections=<mode>   throw, strict, warn, none or warn-with-error-codes
@@ -296,7 +297,7 @@ int main(int argc, char** argv)
     bool node = called == "node" || called.ends_with("/node");
     if (arguments.size() == 2 && arguments[0] == "--write-bytecode")
         bao::finish(writeBytecode(arguments[1]));
-    bool watch = false, eval = false, print = false, check = false;
+    bool watch = false, eval = false, print = false, check = false, interactive = false;
     std::string env = node ? "-" : ""; // which `.env` files to read
     size_t at = 0;
     std::string code;
@@ -326,7 +327,10 @@ int main(int argc, char** argv)
             at++;
             // More options may follow; the first that is not one of these is the program's.
             while (at < arguments.size()) {
-                if (isNodeOption(arguments[at]))
+                if (arguments[at] == "-i" || arguments[at] == "--interactive") {
+                    interactive = true;
+                    at++;
+                } else if (isNodeOption(arguments[at]))
                     bao::nodeOptions.push_back(arguments[at++]);
                 else if ((arguments[at] == "-r" || arguments[at] == "--require" || arguments[at] == "--import") && at + 1 < arguments.size()) {
                     bao::nodeOptions.push_back(arguments[at++]);
@@ -350,6 +354,8 @@ int main(int argc, char** argv)
         }
         if (option == "--watch")
             watch = true;
+        else if (option == "-i" || option == "--interactive")
+            interactive = true;
         else if (option == "--no-env-file")
             env = "-";
         else if (option == "--env-file" || option.starts_with("--env-file=")) {
@@ -375,8 +381,10 @@ int main(int argc, char** argv)
         } else if (!node)
             misuse("unknown option " + option);
     }
-    // A program can come from standard input.
-    if (!eval && at == arguments.size() && !watch && !isatty(STDIN_FILENO)) {
+    // A program can come from standard input; without one there is a prompt.
+    if (!eval && at == arguments.size() && !watch && !check && isatty(STDIN_FILENO))
+        interactive = true;
+    if (!eval && !interactive && at == arguments.size() && !watch && !isatty(STDIN_FILENO)) {
         code = readInput();
         eval = true;
     }
@@ -387,6 +395,17 @@ int main(int argc, char** argv)
     }
     if (print)
         code = "console.log((" + code + "\n))";
+    if (interactive) {
+        if (std::any_of(bao::nodeOptions.begin(), bao::nodeOptions.end(), [](auto& option) { return option.starts_with("--input-type"); })) {
+            fputs("Cannot specify --input-type for REPL\n", stderr);
+            bao::finish(9);
+        }
+        bao::state().envFiles = env;
+        std::vector<std::string> rest;
+        if (eval)
+            rest.push_back(std::move(code));
+        runProgram("node:bao:repl", std::move(rest));
+    }
     std::string command = eval || at == arguments.size() ? "" : arguments[at];
     std::vector<std::string> rest(arguments.begin() + static_cast<ptrdiff_t>(std::min(at + !eval, arguments.size())), arguments.end());
     // `bao run --watch main.ts` and `bao test --watch` too.

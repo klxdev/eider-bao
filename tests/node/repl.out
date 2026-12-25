@@ -1,0 +1,64 @@
+> 2
+> 4
+> { a: 1 }
+> | | 'in a block'
+> | 'two\nlines'
+> 5
+> undefined
+> 5
+> undefined
+> A { b: 1 }
+>  
+----
+> undefined
+> 5
+> undefined
+> 3
+> Uncaught 'no'
+> undefined
+> 1
+> 5
+>  
+----
+> Uncaught Error: one
+> 'one'
+> undefined
+> Uncaught 5
+> Uncaught { z: 1 }
+> false
+> Uncaught 'late'
+> 'goes on'
+>  
+----
+> Invalid REPL keyword
+> Clearing context...
+> 'object'
+> '/'
+> '\n'
+> Expression assignment to _ now disabled.
+3
+> 4
+> 3
+> '/'
+> '<repl>'
+>  
+----
+> > > 3
+>  
+----
+> <A LINE>
+>  
+----
+lexical.in [["lexical.inner"],"lexical.in"]
+if (1) lexical.inner.de [["if (1) lexical.inner.deep"],"if (1) lexical.inner.de"]
+lexical?.in [["lexical?.inner"],"lexical?.in"]
+other.no. [[],"other.no."]
+f(). [[],null]
+.he [["help"],"he"]
+require('node:repl [["node:repl"],"node:repl"]
+lexi [["lexical"],"lexi"]
+''.at [["''.at"],"''.at"]
+let q = lexical.inn [["lexical.inner"],"lexical.inn"]
+ERR_SCRIPT_EXECUTION_TIMEOUT: Script execution timed out after 20ms 2
+true
+false true true

@@ -47,7 +47,23 @@ void finish(int code)
     // static destructors under them.
     fflush(stdout);
     fflush(stderr);
+    restoreTerminal();
     _exit(code);
+}
+
+// What process.nextTick was given and the microtasks, in turns, until there are none of either.
+static void settle(VM& vm)
+{
+    State& s = state();
+    do {
+        if (std::exchange(s.ticks, false) && s.runTicks) {
+            MarkedArgumentBuffer none;
+            call(global(), s.runTicks.get(), none, "not a function"_s);
+            if (vm.hasPendingTerminationException())
+                return;
+        }
+        vm.drainMicrotasks();
+    } while (s.ticks && !vm.hasPendingTerminationException());
 }
 
 // After a turn. A rejected module ends the program, whatever else is pending, and so does a
@@ -55,13 +71,16 @@ void finish(int code)
 static void checkRejections()
 {
     State& s = state();
-    for (auto& rejection : std::exchange(s.rejected, { })) {
+    for (auto& [rejection, stores] : std::exchange(s.rejected, { })) {
         if (s.stopping)
             return;
         if (rejection->isHandled())
             continue;
-        if (programHandles(global(), rejection->result(), rejection.get())) {
-            s.vm->drainMicrotasks();
+        s.vm->setAsyncContext(stores.get());
+        bool handled = programHandles(global(), rejection->result(), rejection.get());
+        s.vm->setAsyncContext(JSValue());
+        if (handled) {
+            settle(*s.vm);
             continue;
         }
         s.failed = true;
@@ -111,10 +130,12 @@ template<typename Work> static void turn(const Work& work)
             return;
         }
     }
-    vm.drainMicrotasks();
+    settle(vm);
     if (stopped())
         return;
     checkRejections();
+    if (s.ticks)
+        settle(vm);
     fflush(stdout);
 }
 
@@ -356,8 +377,9 @@ int64_t bao_engine(int64_t now)
         if (bao::waitingMessages())
             s.engineWoken = true;
         RunLoop::cycle(); // its timers take the engine lock themselves
+        // What it ran, such as the code after a compile of WebAssembly, may have left ticks and rejections.
+        bao::turn([](VM&, JSGlobalObject*) { });
         JSLockHolder lock(*s.vm);
-        bao::checkRejections();
         s.engineAt = bao::nextEngineTimer(*s.vm, now);
     }
     return s.engineAt;

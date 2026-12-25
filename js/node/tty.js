@@ -35,9 +35,9 @@ class ReadStream extends Readable {
   constructor(fd) {
     super({ highWaterMark: 65536 });
     this.fd = fd;
-    if (isatty(fd)) this.isTTY = true;
+    if (isatty(fd)) { this.isTTY = true; this.isRaw = false; } else this.setRawMode = undefined;
     this.on('pause', () => this.unref());
-    this.on('resume', () => this.ref());
+    this.on('resume', () => { if (!this.isPaused()) this.ref(); }); // it can come after a pause()
   }
   _read() {
     const promise = operation(READ, this.fd);
@@ -56,7 +56,13 @@ class ReadStream extends Readable {
   }
   ref() { return this.#hold(true); }
   unref() { return this.#hold(false); }
-  setRawMode() { return this; }
+  // Keys come one by one and nothing shows them: for programs that do it themselves.
+  setRawMode(on) {
+    const error = __bao_raw(this.fd, !!on);
+    if (error) this.emit('error', Object.assign(new Error(`setRawMode ${error === 5 ? 'EIO' : 'ENOTTY'}`), { errno: -error, code: error === 5 ? 'EIO' : 'ENOTTY', syscall: 'setRawMode' }));
+    else this.isRaw = !!on;
+    return this;
+  }
 }
 
 // Writes at once, so that nothing is lost when the program ends.
@@ -69,10 +75,15 @@ class WriteStream extends Writable {
       callback(Object.assign(new Error(`write ${code}`), { errno: -error, code, syscall: 'write' }));
     } });
     this.fd = fd;
-    if (isatty(fd)) this.isTTY = true;
+    if (!isatty(fd)) return;
+    this.isTTY = true;
+    // The system tells of a new size with a signal.
+    const changed = () => this.emit('resize');
+    this.on('newListener', (name) => { if (name === 'resize' && !this.listenerCount('resize')) process.on('SIGWINCH', changed); });
+    this.on('removeListener', (name) => { if (name === 'resize' && !this.listenerCount('resize')) process.removeListener('SIGWINCH', changed); });
   }
-  get columns() { return __bao_system('columns'); }
-  get rows() { return this.isTTY ? 24 : undefined; }
+  get columns() { return __bao_system(`columns${this.fd}`) ?? (this.isTTY ? 80 : undefined); }
+  get rows() { return __bao_system(`rows${this.fd}`) ?? (this.isTTY ? 24 : undefined); }
   getWindowSize() { return [this.columns, this.rows]; }
   getColorDepth(env = process.env) {
     return colorDepth(env);

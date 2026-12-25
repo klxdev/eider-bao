@@ -570,7 +570,8 @@ const flush = (session) => {
     own.writing++;
     const room = socket.write(data, () => {
       own.writing--;
-      for (const callback of done) callback();
+      const tell = () => { for (const callback of done) callback(); };
+      if (socket instanceof net.Socket) tell(); else setImmediate(tell); // so that a reader in this same program has its turn
       idle.touch(session);
       maybeDone(session);
     });

@@ -17,7 +17,7 @@ if (cluster.isPrimary) {
   // One that is killed is replaced, and the port goes on.
   workers[0].process.kill('SIGKILL');
   const [, signal] = await once(workers[0], 'exit');
-  console.log(signal, workers[0].exitedAfterDisconnect, workers[0].isDead(), Object.keys(cluster.workers));
+  console.log(signal, workers[0].exitedAfterDisconnect, workers[0].isDead(), '2' in cluster.workers);
   const third = cluster.fork({ NAME: 'three' });
   await once(third, 'listening');
   for (let i = 0; i < 200 && !names.has('three'); i++) names.add(await get());

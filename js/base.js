@@ -39,6 +39,7 @@ const codeOf = (message) => {
 const context = {
   get now() { return __bao_context(); },
   set now(stores) { __bao_set_context(stores); },
+  thrown: null, // the last error that left a callback, and what there was in it
 };
 const bindContext = (callback) => {
   const stores = context.now;
@@ -46,7 +47,7 @@ const bindContext = (callback) => {
   return function (...args) {
     const before = context.now;
     context.now = stores;
-    try { return callback.apply(this, args); } finally { context.now = before; }
+    try { return callback.apply(this, args); } catch (error) { context.thrown = { error, stores }; throw error; } finally { context.now = before; }
   };
 };
 // A callback that runs later; the hooks of node:async_hooks hear of it, if there are any.

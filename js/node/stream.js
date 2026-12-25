@@ -1088,7 +1088,7 @@ const end = (stream, error) => {
   // The connection of a request that a server got is still there for the answer.
   if (stream.socket && stream.method && stream.httpVersion) stream.socket = null;
   if (typeof stream.setHeader === 'function' && typeof stream.abort === 'function') stream.abort();
-  else if (isRequest(stream.req ?? {}) && !stream._readableState) stream.req.abort();
+  else if (isRequest(stream.req ?? {})) stream.req.abort();
   else if (typeof stream.destroy === 'function') stream.destroy(error);
   else if (typeof stream.close === 'function') stream.close();
   if (!stream.destroyed) try { stream.destroyed = true; } catch { /* it does not say so */ }

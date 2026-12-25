@@ -17,6 +17,8 @@ check "pipe to stdout" "through=0" "$(printf through | run 'process.stdin.pipe(p
 check "not read: ends" "=0" "$(sleep 3 | { run 'process.stdin; setTimeout(() => {}, 5);'; pkill -P $$ sleep; })"
 check "paused: ends" "one =0" "$({ echo one; sleep 3; } | { run 'process.stdin.once("data", (c) => { console.log(String(c).trim()); process.stdin.pause(); });' | tr '\n' ' '; pkill -P $$ sleep; })"
 check "stopped early" "one =0" "$({ echo one; sleep 3; } | { run 'for await (const c of process.stdin) { console.log(String(c).trim()); break; }' | tr '\n' ' '; pkill -P $$ sleep; })"
+check "a closed readline: ends" "=0" "$(sleep 3 | { run 'import { createInterface } from "readline"; createInterface(process.stdin).close();'; pkill -P $$ sleep; })"
+check "a tick after a compile of WebAssembly" "true =0" "$(run 'const t = setInterval(() => {}, 2000), from = Date.now(); await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); await new Promise((done) => process.nextTick(done)); console.log(Date.now() - from < 1500); clearInterval(t);' | tr '\n' ' ')"
 check "a signal" "SIGTERM 15 =3" "$(run 'process.on("SIGTERM", (name, n) => { console.log(name, n); process.exit(3); }); process.kill(process.pid); setInterval(() => {}, 1000);' | tr '\n' ' ')"
 check "a listener does not keep it alive" "=0" "$(run 'process.on("SIGINT", () => {});')"
 check "once, then the default" "first =143" "$(run 'process.once("SIGTERM", () => { console.log("first"); setTimeout(() => process.kill(process.pid), 20); }); process.kill(process.pid); setInterval(() => {}, 1000);' | tr '\n' ' ')"

@@ -51,6 +51,7 @@
 #include <fstream>
 #include <iterator>
 #include <sys/ioctl.h>
+#include <termios.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #include <unordered_set>
@@ -332,7 +333,8 @@ JSPromise* GlobalObject::importModule(JSGlobalObject* globalObject, JSModuleLoad
         throwException(globalObject, scope, codedError(globalObject, createTypeError(globalObject, "A dynamic import callback was not specified."_s), "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING"_s));
         return rejected();
     }
-    auto* result = JSC::importModule(globalObject, Identifier::fromString(vm, specifier),
+    // A script of another context gets the program's modules.
+    auto* result = JSC::importModule(reinterpret_cast<JSGlobalObject*>(state().global), Identifier::fromString(vm, specifier),
         Identifier::fromString(vm, origin.url().string()), WTF::move(parameters), nullptr, deferred);
     if (scope.exception()) [[unlikely]]
         return rejected();
@@ -476,7 +478,10 @@ JSObject* GlobalObject::importMeta(JSGlobalObject* globalObject, JSModuleLoader*
 void GlobalObject::trackRejection(JSGlobalObject* globalObject, JSPromise* promise, JSPromiseRejectionOperation operation)
 {
     if (operation == JSPromiseRejectionOperation::Reject)
-        state().rejected.emplace_back(globalObject->vm(), promise);
+        {
+        VM& vm = globalObject->vm();
+        state().rejected.push_back({ { vm, promise }, { vm, vm.asyncContext() } });
+    }
 }
 
 // From work the engine ran on its own run loop, such as a FinalizationRegistry callback.
@@ -519,6 +524,19 @@ bool programHandles(JSGlobalObject* globalObject, JSValue value, JSPromise* prom
 }
 
 // __bao_on_error(run): `run(error, promise)` answers whether the program dealt with an error
+JSC_DEFINE_HOST_FUNCTION(onTicks, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    state().runTicks.set(globalObject->vm(), asObject(callFrame->argument(0)));
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_tick(): process.nextTick was given something, and had nothing before
+JSC_DEFINE_HOST_FUNCTION(tick, (JSGlobalObject*, CallFrame*))
+{
+    state().ticks = true;
+    return JSValue::encode(jsUndefined());
+}
+
 JSC_DEFINE_HOST_FUNCTION(onError, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     state().onError.set(globalObject->vm(), asObject(callFrame->argument(0)));
@@ -601,16 +619,20 @@ JSC_DEFINE_HOST_FUNCTION(resolveRequired, (JSGlobalObject* globalObject, CallFra
 // in errors are those of the file. (The engine has no line before the first.) Only the columns of the
 // first line are further on by the length of this.
 static constexpr auto kCommonJSStart = "(function (exports, require, module, __filename, __dirname) {"_s;
+// Around bao's own modules, with js/modules.js's OWN
+static constexpr auto kBuiltinStart = "(function (process, Buffer, URL, URLSearchParams, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate, queueMicrotask, performance, AbortController, AbortSignal, Event, EventTarget, TextEncoder, TextDecoder) { return "_s;
 
 static SourceCode commonJSSource(const std::string& js, const std::string& path, const URL& url)
 {
     std::string_view body = js;
     std::string start = body.starts_with("#!") ? "//" : "";
+    if (path.starts_with("node:"))
+        return makeSource(makeString(kBuiltinStart, kCommonJSStart, fromUTF8(js), "\n})})"_s), SourceOrigin { url }, SourceTaintedOrigin::Untainted, fromUTF8(path));
     return makeSource(makeString(kCommonJSStart, fromUTF8(start + js), "\n})"_s), SourceOrigin { url }, SourceTaintedOrigin::Untainted, fromUTF8(path));
 }
 
 // The rest of a syntax error's place, after the line number: the column, and the line itself.
-static std::string columnAndText(const SourceCode& code, const ParserError& error)
+std::string columnAndText(const SourceCode& code, const ParserError& error)
 {
     String source = code.provider()->source().toString();
     const JSTextPosition& at = error.token().m_startPosition;
@@ -631,6 +653,16 @@ static std::string columnAndText(const SourceCode& code, const ParserError& erro
     for (int i = 0; i < column; i++)
         mark += text[i] == '\t' ? '\t' : ' ';
     return place + "\n    " + utf8(text) + "\n    " + mark + "^";
+}
+
+// file:line:column, the line and a mark below it, for a script that starts anywhere in its file.
+String placeOf(const SourceCode& code, const ParserError& error)
+{
+    int line = code.firstLine().zeroBasedInt() + 1;
+    String before = code.provider()->source().toString().left(std::max(0, error.token().m_startPosition.lineStartOffset));
+    for (unsigned i = 0; i < before.length(); i++)
+        line += before[i] == '\n';
+    return makeString(code.provider()->sourceURL(), ':', line, fromUTF8(columnAndText(code, error)));
 }
 
 static EncodedJSValue commonJSFunction(JSGlobalObject* globalObject, const std::string& js, const std::string& path, const URL& url)
@@ -1546,9 +1578,13 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
             text += (text.empty() ? "" : " ") + std::to_string(one);
         return JSValue::encode(jsString(vm, fromUTF8(text)));
     }
-    if (name == "columns"_s) {
+    if (name.startsWith("columns"_s) || name.startsWith("rows"_s)) { // of the terminal at a descriptor
+        bool columns = name.startsWith("columns"_s);
         winsize size;
-        return JSValue::encode(!ioctl(1, TIOCGWINSZ, &size) && size.ws_col ? jsNumber(size.ws_col) : jsUndefined());
+        if (ioctl(parseInteger<int>(StringView(name).substring(columns ? 7 : 4)).value_or(1), TIOCGWINSZ, &size))
+            return JSValue::encode(jsUndefined());
+        int all = columns ? size.ws_col : size.ws_row;
+        return JSValue::encode(all ? jsNumber(all) : jsUndefined());
     }
     if (name == "heap"_s) { // capacity, what is in use, what is kept outside of it
         auto& heap = globalObject->vm().heap;
@@ -1568,6 +1604,52 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
         return JSValue::encode(jsNumber(usage.ru_maxrss * 1024.0));
     }
     return JSValue::encode(jsUndefined());
+}
+
+// __bao_raw(descriptor, on): whether a terminal gives each key as it is pressed and shows nothing by
+// itself. Answers 0 or the system's error number. The end of the program puts it back.
+static int rawTerminal = -1;
+static termios terminalBefore;
+void restoreTerminal()
+{
+    if (rawTerminal >= 0)
+        tcsetattr(std::exchange(rawTerminal, -1), TCSANOW, &terminalBefore);
+}
+JSC_DEFINE_HOST_FUNCTION(setRaw, (JSGlobalObject*, CallFrame* callFrame))
+{
+    int fd = callFrame->argument(0).asInt32();
+    if (!callFrame->argument(1).isTrue()) {
+        if (rawTerminal == fd)
+            restoreTerminal();
+        return JSValue::encode(jsNumber(0));
+    }
+    if (rawTerminal == fd)
+        return JSValue::encode(jsNumber(0));
+    restoreTerminal();
+    termios now;
+    if (tcgetattr(fd, &now))
+        return JSValue::encode(jsNumber(errno));
+    terminalBefore = now;
+    now.c_iflag &= ~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    now.c_oflag |= ONLCR;
+    now.c_cflag |= CS8;
+    now.c_lflag &= ~(ECHO | ICANON | IEXTEN | ISIG);
+    now.c_cc[VMIN] = 1;
+    now.c_cc[VTIME] = 0;
+    if (tcsetattr(fd, TCSADRAIN, &now))
+        return JSValue::encode(jsNumber(errno));
+    rawTerminal = fd;
+    // Also when somebody ends the program from outside.
+    for (int which : { SIGTERM, SIGHUP }) {
+        struct sigaction action;
+        if (sigaction(which, nullptr, &action) || action.sa_handler != SIG_DFL)
+            continue;
+        action = { };
+        action.sa_flags = SA_RESETHAND | SA_NODEFER;
+        action.sa_handler = [](int number) { restoreTerminal(); raise(number); };
+        sigaction(which, &action, nullptr);
+    }
+    return JSValue::encode(jsNumber(0));
 }
 
 // __bao_identity(what, ...ids): who the process is from now on. An id is a number or a name. Answers 0,
@@ -1761,6 +1843,9 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_arguments"_s, arguments, 0);
     add("__bao_env"_s, environment, 0);
     add("__bao_system"_s, systemFact, 1);
+    add("__bao_raw"_s, setRaw, 2);
+    add("__bao_on_ticks"_s, onTicks, 1);
+    add("__bao_tick"_s, tick, 0);
     add("__bao_identity"_s, setIdentity, 2);
     add("__bao_umask"_s, fileMask, 1);
     add("__bao_collect"_s, collectGarbage, 0);

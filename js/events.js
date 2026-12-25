@@ -126,7 +126,7 @@ class EventTarget {
     // Listeners for the capture phase first, as in the DOM.
     for (const entry of list.some(({ capture }) => capture) ? [...list.filter(({ capture }) => capture), ...list.filter(({ capture }) => !capture)] : list) {
       if (entry.removed || (state.stopped && state.stoppedNow && !entry.always)) continue;
-      if (entry.once) this.removeEventListener(type, entry.listener, entry);
+      if (entry.once) (this instanceof AbortSignal ? EventTarget.prototype : this).removeEventListener.call(this, type, entry.listener, entry); // ports count them
       state.passive = entry.passive;
       try {
         if (typeof entry.listener === 'function') entry.listener.call(this, event);

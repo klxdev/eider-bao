@@ -28,6 +28,7 @@ it needs no other file.
 ```console
 $ bao add hono          # or `bao install`, for what package.json asks
 $ bao main.ts           # TypeScript and JSX, with no build step
+$ bao                   # a prompt, for trying things out
 $ bao --watch main.ts   # again when a file changes
 $ bao --env-file prod.env main.ts   # instead of .env, .env.<NODE_ENV> and .env.local, which are read by themselves
 $ bao run build         # a script of package.json, or a package's command
@@ -54,6 +55,8 @@ run on the server and in the browser.
 - **Scripts.** `bao run <name>` runs a script with its `pre` and `post` scripts, or a command from
   `node_modules/.bin`; `bao <name>` does too when there is no such file. Commands written for
   Node run on `bao` when there is no Node on the PATH. `-e` and `-p` take code, `-` or a pipe gives it.
+  `bao` alone, or with `-i`, runs what is typed, line by line: TypeScript, `import` and `await` work there, and
+  Ctrl+R looks for earlier lines, which are kept in `~/.bao/history` (or where `NODE_REPL_HISTORY` says).
   Options that people use with `node` work too, among them `-r`, `--import`, `--check`,
   `--unhandled-rejections` and those about warnings; `bao --help` lists them.
 - **Bundles.** `bao build main.ts --outfile app.js` puts a program and its packages in one file, for
@@ -104,7 +107,7 @@ run on the server and in the browser.
   object, `SHARE_ENV` and `postMessageToThread` work, and `import` takes `data:` URLs. Missing: `resourceLimits`
   have no effect, and there are no profiles of a worker and no `moveMessagePortToContext`.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
-  `readline`, `dns`, `dgram`, `http2`, `domain` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
+  `readline`, `repl`, `dns`, `dgram`, `http2`, `domain` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. How many of Node's own tests pass for each module is in
   [RESULTS.md](tests/nodejs/RESULTS.md). Missing:
   the experimental ZIP archives of `zlib`. TLS is version 1.3 only; it can start
