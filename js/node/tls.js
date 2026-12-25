@@ -182,7 +182,8 @@ class TLSSocket extends net.Socket {
     this.servername = String(options.servername || options.host || 'localhost');
     if (/[\0\x01]/.test(this.servername)) throw check.invalidValue('options.servername', this.servername);
     if (options.checkServerIdentity !== undefined) check.function(options.checkServerIdentity, 'options.checkServerIdentity');
-    this._own = options.checkServerIdentity;
+    // Certificates of one's own authorities may have the name only in their subject, as Node's check allows.
+    this._own = options.checkServerIdentity ?? (options.ca || options.secureContext ? checkServerIdentity : undefined);
     this._checks = options.rejectUnauthorized !== false && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0';
     return ['1', this.servername, host.trustText({ ...this.#own, rejectUnauthorized: this._checks, unnamed: this._own !== undefined }), protocolText(options.ALPNProtocols)];
   }
@@ -330,7 +331,7 @@ const chooserOf = (options, contexts = []) => async ({ servername, protocols }) 
 };
 
 class Server extends net.Server {
-  #options; #contexts = []; #asks = false;
+  #options; #contexts = []; #asks = false; #announced;
   constructor(options, listener) {
     if (typeof options === 'function') [options, listener] = [{}, options];
     if (options !== undefined && (options === null || typeof options !== 'object')) throw check.invalidType('options', 'Object', options);
@@ -342,7 +343,14 @@ class Server extends net.Server {
       if (this.#options.ALPNProtocols) throw check.make(TypeError, 'ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS', 'The ALPNCallback and ALPNProtocols TLS options are mutually exclusive');
     }
     if (this.#options.cert || this.#options.key) createSecureContext(this.#options);
+    // A program may hand over a connection from elsewhere, too.
+    this.on('connection', (socket) => { if (socket !== this.#announced) this.#secure(socket); });
     if (listener) this.on('secureConnection', listener);
+  }
+  #secure(socket) {
+    const secure = new TLSSocket(socket, { isServer: true, server: this, handshakeTimeout: this.#options.handshakeTimeout, allowHalfOpen: this.#options.allowHalfOpen, chooser: chooserOf(this.#options, this.#contexts) });
+    secure.once('secure', () => this.emit('secureConnection', secure));
+    secure.on('error', (error) => { if (secure.secureConnecting) this.emit('tlsClientError', error, secure); });
   }
   // With one certificate the core shakes hands by itself. Otherwise connections come here plain,
   // and `_announce` looks at what the client asks for.
@@ -352,13 +360,10 @@ class Server extends net.Server {
   }
   // It is announced to the program when the handshake is over.
   _announce(socket) {
+    this.#announced = socket;
     this.emit('connection', socket);
-    if (this.#asks) {
-      const secure = new TLSSocket(socket, { isServer: true, server: this, handshakeTimeout: this.#options.handshakeTimeout, allowHalfOpen: this.#options.allowHalfOpen, chooser: chooserOf(this.#options, this.#contexts) });
-      secure.once('secure', () => this.emit('secureConnection', secure));
-      secure.on('error', (error) => { if (secure.secureConnecting) this.emit('tlsClientError', error, secure); });
-      return;
-    }
+    this.#announced = undefined;
+    if (this.#asks) return this.#secure(socket);
     socket.encrypted = true;
     socket.authorized = false;
     let shaken = false;

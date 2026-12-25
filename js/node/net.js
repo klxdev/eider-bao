@@ -283,6 +283,8 @@ class Socket extends Duplex {
       else this.push(Buffer.from(bytes.buffer));
     } else if (kind === TOLD.ended) {
       this.#asked = false;
+      this.#over = true;
+      this.#keep();
       if (!this.destroyed) this.push(null);
       this.read(0);
     } else {
@@ -353,14 +355,21 @@ class Socket extends Duplex {
     const size = data.length;
     this.#sent += size;
     this.#flying += size;
-    const done = () => { this.#flying -= size; };
+    if (this.#over) this.#keep();
+    const done = () => { this.#flying -= size; if (this.#over) this.#keep(); };
     writePiece(this.#id, PIECE.binary, data).then(() => { done(); this.#touch(); callback(); }, () => { done(); callback(this.destroyed ? null : systemError('Broken pipe', 'write')); });
   }
   _final(callback) {
     if (this.connecting) return void this.#whenOpen(() => this._final(callback), () => callback());
     if (!this.#id || this.#closed) return callback();
-    writePiece(this.#id, PIECE.end).then(() => callback(), () => callback());
+    this.#flying++;
+    if (this.#over) this.#keep();
+    const done = () => { this.#flying--; if (this.#over) this.#keep(); callback(); };
+    writePiece(this.#id, PIECE.end).then(done, done);
   }
+  // Nothing can come any more: only what is still being sent keeps the program alive.
+  #over = false;
+  #keep() { if (this.#id && !this.#closed) __bao_hold(this.#id, this.#ref && (!this.#over || this.#flying > 0)); }
   emit(name, ...args) { return name === 'close' && !args.length ? super.emit('close', !!this.hadError) : super.emit(name, ...args); }
   _destroy(error, callback) {
     this.hadError = !!error;
@@ -433,8 +442,8 @@ class Socket extends Duplex {
     return this;
   }
   getTypeOfService() { return this.#tos ?? 0; }
-  ref() { this.#ref = true; if (this.#id && !this.#closed) __bao_hold(this.#id, true); return this; }
-  unref() { this.#ref = false; if (this.#id && !this.#closed) __bao_hold(this.#id, false); return this; }
+  ref() { this.#ref = true; this.#keep(); return this; }
+  unref() { this.#ref = false; this.#keep(); return this; }
   address() { return this.localAddress === undefined ? {} : { address: this.localAddress, family: this.localFamily, port: this.localPort }; }
   destroySoon() { if (this.writable) this.end(); if (this.writableFinished) this.destroy(); else this.once('finish', () => this.destroy()); }
   // The other side is told that the connection broke, not that it ended.

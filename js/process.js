@@ -306,7 +306,26 @@ const process = {
     return missing.has(found) ? undefined : found;
   },
   config: { variables: {} }, features: { typescript: 'transform' }, allowedNodeEnvironmentFlags: new Set(), report: {},
-  emitWarning(warning) { __bao_write(2, `(bao) ${warning instanceof Error ? warning : `Warning: ${warning}`}\n`); },
+  emitWarning(warning, type, code, above) {
+    let detail;
+    if (type !== null && typeof type === 'object' && !Array.isArray(type)) ({ type, code, detail, ctor: above } = type);
+    else if (typeof type === 'function') [type, code, above] = [undefined, undefined, type];
+    if (type !== undefined) checks.string(type, 'type');
+    if (typeof code === 'function') [code, above] = [undefined, code];
+    else if (code !== undefined) checks.string(code, 'code');
+    if (typeof warning === 'string') {
+      warning = Object.assign(new Error(warning), { name: String(type || 'Warning') }, code !== undefined && { code }, typeof detail === 'string' && { detail });
+      Error.captureStackTrace?.(warning, above ?? process.emitWarning);
+    } else if (!(warning instanceof Error)) throw checks.invalidType('warning', ['Error', 'string'], warning);
+    if (warning.name === 'DeprecationWarning') {
+      if (process.noDeprecation) return;
+      if (process.throwDeprecation) return void process.nextTick(() => { throw warning; });
+    }
+    process.nextTick(() => {
+      if (process.env.NODE_NO_WARNINGS !== '1') __bao_write(2, `(bao) ${warning.code ? `[${warning.code}] ` : ''}${process.traceProcessWarnings && warning.stack ? warning.stack : warning}${typeof warning.detail === 'string' ? `\n${warning.detail}` : ''}\n`);
+      process.emit('warning', warning);
+    });
+  },
 };
 process.addListener = process.on;
 process.removeListener = process.off;

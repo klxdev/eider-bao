@@ -70,6 +70,12 @@ if [ -n "$all" ]; then
   echo "$passed pass, $failed fail, $(grep -c '^skip ' "$out/results") skip themselves"
   exit 0
 fi
+# This one skips itself where no network interface has a link-local address, as on CI's machines.
+if grep -q '^skip test-dgram-udp6-link-local-address.js$' "$out/results"; then
+  echo "test-dgram-udp6-link-local-address.js skips itself on this machine"
+  sed -i '/^skip test-dgram-udp6-link-local-address.js$/d' "$out/results"
+  sed -i '/^test-dgram-udp6-link-local-address.js$/d' "$out/list"
+fi
 grep -v '^0 ' "$out/results" | while read -r code name; do echo "FAIL $name ($code)"; head -c 1500 "$out/$name.log"; echo; done
 echo "$passed of $(wc -l < "$out/list") pass"
 [ "$passed" = "$(wc -l < "$out/list")" ]

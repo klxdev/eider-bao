@@ -2,6 +2,7 @@
 const { check, consoleMethods } = globalThis.__bao_internal;
 const mark = Symbol('bao.console');
 const nothing = () => {};
+const writing = new WeakMap(); // streams and how many messages they have not written yet
 function Console(...args) {
   if (!new.target) return Reflect.construct(Console, args);
   const options = typeof args[0]?.write === 'function' || !args[0] ? { stdout: args[0], stderr: args[1], ignoreErrors: args[2] } : args[0];
@@ -13,8 +14,16 @@ function Console(...args) {
   const methods = consoleMethods((fd, text) => {
     const stream = fd === 2 ? stderr : stdout;
     if (!ignoreErrors) return void stream.write(text);
-    stream.once?.('error', nothing);
-    try { stream.write(text, () => setImmediate(() => stream.removeListener?.('error', nothing))); } catch (error) { if (error instanceof RangeError && /call stack/i.test(error.message)) throw error; stream.removeListener?.('error', nothing); }
+    // One listener for all that is being written, however much it is.
+    const count = writing.get(stream) ?? 0;
+    if (!count) stream.on?.('error', nothing);
+    writing.set(stream, count + 1);
+    const done = () => {
+      const left = writing.get(stream) - 1;
+      writing.set(stream, left);
+      if (!left) stream.removeListener?.('error', nothing);
+    };
+    try { stream.write(text, () => setImmediate(done)); } catch (error) { done(); if (error instanceof RangeError && /call stack/i.test(error.message)) throw error; }
   }, inspectOptions, groupIndentation);
   // The methods work without their object, but a class that extends Console can have its own.
   for (const [name, run] of Object.entries(methods)) {

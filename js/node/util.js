@@ -60,7 +60,7 @@ const warned = new Set();
 const deprecate = (run, message, code) => {
   let done = false;
   const wrapper = function (...args) {
-    if (!done && !(code && warned.has(code)) && !process.noDeprecation) process.emitWarning(`${code ? `[${code}] ` : ''}DeprecationWarning: ${message}`);
+    if (!done && !(code && warned.has(code)) && !process.noDeprecation) process.emitWarning(message, 'DeprecationWarning', code);
     done = true;
     warned.add(code);
     return new.target ? Reflect.construct(run, args, new.target) : run.apply(this, args);

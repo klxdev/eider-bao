@@ -243,11 +243,11 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
     case Link:
         return result(link(path.c_str(), data.c_str()));
     case Chown:
-        return result(chown(path.c_str(), static_cast<uid_t>(number(0)), static_cast<gid_t>(number(1))));
+        return result(chown(path.c_str(), static_cast<uid_t>(static_cast<int64_t>(number(0))), static_cast<gid_t>(static_cast<int64_t>(number(1)))));
     case LChown:
-        return result(lchown(path.c_str(), static_cast<uid_t>(number(0)), static_cast<gid_t>(number(1))));
+        return result(lchown(path.c_str(), static_cast<uid_t>(static_cast<int64_t>(number(0))), static_cast<gid_t>(static_cast<int64_t>(number(1)))));
     case FChown:
-        return result(fchown(fd, static_cast<uid_t>(number(1)), static_cast<gid_t>(number(2))));
+        return result(fchown(fd, static_cast<uid_t>(static_cast<int64_t>(number(1))), static_cast<gid_t>(static_cast<int64_t>(number(2)))));
     case Access:
         return result(access(path.c_str(), static_cast<int>(number(0))));
     case Truncate:
@@ -291,9 +291,9 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
     }
     case Priority: { // data: a process, and the new value if there is one; answers the value
         errno = 0;
-        if (data.find(' ') != std::string::npos && setpriority(PRIO_PROCESS, static_cast<id_t>(number(0)), static_cast<int>(number(1))))
+        if (data.find(' ') != std::string::npos && setpriority(PRIO_PROCESS, static_cast<id_t>(static_cast<int>(number(0))), static_cast<int>(number(1))))
             return -errno;
-        int value = getpriority(PRIO_PROCESS, static_cast<id_t>(number(0)));
+        int value = getpriority(PRIO_PROCESS, static_cast<id_t>(static_cast<int>(number(0))));
         answer = std::to_string(value);
         return value == -1 && errno ? -errno : 0;
     }

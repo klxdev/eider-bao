@@ -82,9 +82,9 @@ run on the server and in the browser.
   `terminate` also stops one that is busy. What a worker prints goes straight to the process's
   output: `stdout: true` and `resourceLimits` have no effect.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
-  `readline`, `dns`, `dgram` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
+  `readline`, `dns`, `dgram`, `http2` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. How many of Node's own tests pass for each module is in
-  [RESULTS.md](tests/nodejs/RESULTS.md). Missing: Brotli, `http2`,
+  [RESULTS.md](tests/nodejs/RESULTS.md). Missing: Brotli,
   sending sockets to a forked program, and dictionaries in `zlib`. TLS is version 1.3 only; it can start
   on a connection that is open (STARTTLS), and a `tls` server can have several certificates (SNI), an
   `https` one only one. `crypto` has no DSA, X448, Ed448 or post-quantum keys.

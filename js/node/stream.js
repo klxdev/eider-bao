@@ -58,6 +58,7 @@ const shared = {
     let called = false;
     const once = (failed) => { if (!called) { called = true; done(failed ?? null); } };
     try { this._destroy(error ?? null, once); } catch (thrown) { once(thrown); }
+    abandon(w);
     return this;
   },
   _destroy(error, callback) { callback(error); },
@@ -459,6 +460,13 @@ const useWritable = (stream, options) => {
   if (typeof options?.writev === 'function') stream._writev = options.writev;
   if (typeof options?.final === 'function') stream._final = options.final;
 };
+// Writes that will not happen any more: whoever waits for them hears so.
+const abandon = (state) => {
+  if (!state || state.writing || !state.buffer.length) return;
+  const waiting = state.buffer.splice(0), error = state.errored ?? coded('ERR_STREAM_DESTROYED', 'Cannot call write after a stream was destroyed');
+  state.length = 0;
+  for (const { callback } of waiting) later(() => callback(error));
+};
 // Writes what waits, one piece at a time, and ends when there is nothing left.
 const advance = (stream) => {
   const state = stream._writableState;
@@ -477,6 +485,7 @@ const advance = (stream) => {
       state.length -= size;
       const after = () => {
         for (const entry of entries) entry.callback(error ?? null);
+        if (state.destroyed) abandon(state);
         if (error) return fail(stream, error);
         if (state.needDrain && !state.length && !state.ending && !state.destroyed) {
           state.needDrain = false;
@@ -535,7 +544,7 @@ const writableMembers = {
     const error = state.ending ? coded('ERR_STREAM_WRITE_AFTER_END', 'write after end') : state.destroyed ? coded('ERR_STREAM_DESTROYED', 'Cannot call write after a stream was destroyed') : null;
     if (error) {
       later(() => callback(error));
-      fail(this, error);
+      if (!state.destroyed) fail(this, error);
       return false;
     }
     const size = sizeOf(state, chunk);

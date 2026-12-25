@@ -1,0 +1,33 @@
+200 1000003 true
+true
+201 4 :path,/headers,:method,GET,:authority,localhost:PORT,:scheme,http,x-one,é 1, 2 [ 'a=1', 'b=2' ] [ 'many', 'many' ] string
+node:http2:
+404 ENOENT
+103 200 late
+body abc
+page
+/pushed from a push
+server stream ERR_HTTP2_STREAM_ERROR Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM
+ERR_HTTP2_STREAM_ERROR Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM 11
+413 too much 0
+TypeError ERR_HTTP2_INVALID_CONNECTION_HEADERS HTTP/1 Connection specific headers are forbidden: "connection"
+TypeError ERR_HTTP2_INVALID_PSEUDOHEADER ":no" is an invalid pseudoheader or is used incorrectly
+TypeError ERR_HTTP2_HEADER_SINGLE_VALUE Header field ":path" must only have a single value
+TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"]
+ping null true 12345678
+1000 16384
+1000003
+ERR_HTTP2_NO_SOCKET_MANIPULATION
+true true
+ERR_HTTP2_INVALID_SESSION
+no preface ERR_HTTP2_ERROR
+data for no stream ERR_HTTP2_ERROR
+an even stream ERR_HTTP2_ERROR
+bad header block ERR_HTTP2_ERROR
+settings of five bytes ERR_HTTP2_ERROR
+202 PUT b something yes
+later
+AbortError
+enough
+000200000000000500004e20 { maxFrameSize: 20000 }
+ERR_HTTP2_INVALID_SETTING_VALUE Invalid value for setting "maxFrameSize": 1
