@@ -22,7 +22,9 @@ if (cluster.isPrimary) {
   await once(third, 'listening');
   for (let i = 0; i < 200 && !names.has('three'); i++) names.add(await get());
   console.log(names.has('three'));
+  const ended = Promise.all([once(third, 'exit'), once(workers[1], 'exit')]);
   await new Promise((resolve) => cluster.disconnect(resolve));
+  await ended;
   while (Object.keys(cluster.workers).length) await new Promise((resolve) => setTimeout(resolve, 5));
   await new Promise((resolve) => setTimeout(resolve, 50));
   console.log(third.exitedAfterDisconnect, third.process.exitCode, seen.sort());
