@@ -9,8 +9,12 @@ on:
 permissions:
   contents: read
 jobs:
-  linux-x86_64:
-    runs-on: ubuntu-24.04
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     container:
       image: fedora:44
       options: --init # something has to end the children of children
@@ -24,7 +28,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/out
-          key: engine-fedora44-x86_64-${{ hashFiles('engine/pin.sh', 'engine/build.sh', 'engine/patches/*') }}
+          key: engine-fedora44-${{ matrix.arch }}-${{ hashFiles('engine/pin.sh', 'engine/build.sh', 'engine/patches/*') }}
       - name: Install Eider
         env:
           GH_TOKEN: ${{ github.token }}
