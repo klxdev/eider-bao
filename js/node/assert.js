@@ -155,23 +155,25 @@ const fail = ({ message, generatedMessage, ...options }) => {
   if (generatedMessage !== undefined) error.generatedMessage = generatedMessage;
   throw error;
 };
-// The call as it stands in the program, for assert(x) without a message.
+// The call as it stands in the program, for assert(x) without a message; only its first line, as in Node.
+const WRAPPER = 61; // what is before a CommonJS file on its first line (kCommonJSStart in host/global.cpp)
 const sourceOf = (caller) => {
   const at = {}, limit = Error.stackTraceLimit;
   try { Error.stackTraceLimit = 1; Error.captureStackTrace(at, caller); } finally { Error.stackTraceLimit = limit; }
   const [, file, row, column] = /^(?:.*@)?(?:file:\/\/)?(\/.*):(\d+):(\d+)$/.exec(String(at.stack).split('\n')[0]) ?? [];
   if (!file) return undefined;
-  let lines;
-  try { lines = require('fs').readFileSync(file, 'utf8').split('\n').slice(row - 1); } catch { return undefined; }
-  const [line] = lines, open = line.lastIndexOf('(', column - 1);
+  let line;
+  try { line = require('fs').readFileSync(file, 'utf8').split('\n')[row - 1]; } catch { return undefined; }
+  if (line === undefined) return undefined;
+  const open = line[column - 1] === '(' ? column - 1 : row === '1' && line[column - 1 - WRAPPER] === '(' ? column - 1 - WRAPPER : line.lastIndexOf('(', column - 1);
   if (open < 0) return undefined;
-  const start = /[\w$.\s?]*$/.exec(line.slice(0, open)).index, text = [line.slice(start).trimStart(), ...lines.slice(1, 50)].join('\n');
+  const text = line.slice(line.slice(0, open).search(/[\w$.?\u0080-\uffff]*$/)).trimStart();
   // To the bracket that closes the call; brackets in texts do not count.
   let depth = 0;
-  for (const { 0: part, index } of text.matchAll(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`|\/\/.*|\/\*[\s\S]*?\*\/|[()[\]{}]/g)) {
-    if ('([{'.includes(part)) depth++; else if (')]}'.includes(part) && !--depth) return text.slice(0, index + 1);
+  for (const { 0: part, index } of text.matchAll(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\/.*|\/\*.*?\*\/|[()]/g)) {
+    if (part === '(') depth++; else if (part === ')' && !--depth) return text.slice(0, index + 1);
   }
-  return undefined;
+  return text;
 };
 const truthy = (caller, args) => {
   if (args[0]) return;

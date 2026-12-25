@@ -575,16 +575,16 @@ JSC_DEFINE_HOST_FUNCTION(resolveRequired, (JSGlobalObject* globalObject, CallFra
     return JSValue::encode(jsString(vm, fromUTF8(state().result)));
 }
 
-// CommonJS runs as the body of a function. Its first line is a line of its own, before the
-// file's, so that places in errors are those of the file.
-static constexpr auto kCommonJSStart = "(function (exports, require, module, __filename, __dirname) {\n"_s;
+// CommonJS runs as the body of a function, which begins on the file's first line, so that the lines
+// in errors are those of the file. (The engine has no line before the first.) Only the columns of the
+// first line are further on by the length of this.
+static constexpr auto kCommonJSStart = "(function (exports, require, module, __filename, __dirname) {"_s;
 
 static SourceCode commonJSSource(const std::string& js, const std::string& path, const URL& url)
 {
     std::string_view body = js;
     std::string start = body.starts_with("#!") ? "//" : "";
-    return makeSource(makeString(kCommonJSStart, fromUTF8(start + js), "\n})"_s), SourceOrigin { url }, SourceTaintedOrigin::Untainted, fromUTF8(path),
-        TextPosition(OrdinalNumber::beforeFirst(), OrdinalNumber()));
+    return makeSource(makeString(kCommonJSStart, fromUTF8(start + js), "\n})"_s), SourceOrigin { url }, SourceTaintedOrigin::Untainted, fromUTF8(path));
 }
 
 // The rest of a syntax error's place, after the line number: the column, and the line itself.
@@ -594,15 +594,19 @@ static std::string columnAndText(const SourceCode& code, const ParserError& erro
     const JSTextPosition& at = error.token().m_startPosition;
     if (at.column() < 0 || at.offset > static_cast<int>(source.length()))
         return { };
-    unsigned end = at.lineStartOffset;
+    unsigned start = at.lineStartOffset;
+    if (!start && source.startsWith(kCommonJSStart) && at.offset >= static_cast<int>(kCommonJSStart.length()))
+        start = kCommonJSStart.length();
+    int column = at.offset - static_cast<int>(start);
+    unsigned end = start;
     while (end < source.length() && source[end] != '\n' && source[end] != '\r')
         end++;
-    String text = source.substring(at.lineStartOffset, end - at.lineStartOffset);
-    std::string place = ":" + std::to_string(at.column() + 1);
+    String text = source.substring(start, end - start);
+    std::string place = ":" + std::to_string(column + 1);
     if (text.length() > 200) // minified code
         return place;
     std::string mark;
-    for (int i = 0; i < at.column(); i++)
+    for (int i = 0; i < column; i++)
         mark += text[i] == '\t' ? '\t' : ' ';
     return place + "\n    " + utf8(text) + "\n    " + mark + "^";
 }
@@ -622,7 +626,7 @@ static EncodedJSValue commonJSFunction(JSGlobalObject* globalObject, const std::
         checkSyntax(vm, code, error);
         if (auto* thrown = dynamicDowncast<ErrorInstance>(exception->value()); thrown && error.isValid()) {
             String before = code.provider()->source().toString().left(std::max(0, error.token().m_startPosition.lineStartOffset));
-            size_t line = 0; // the wrapper's own line is number 0
+            size_t line = 1;
             for (unsigned i = 0; i < before.length(); i++)
                 line += before[i] == '\n';
             thrown->putDirect(vm, vm.propertyNames->stack, jsString(vm, fromUTF8(path + ":" + std::to_string(line) + columnAndText(code, error))), static_cast<unsigned>(PropertyAttribute::DontEnum));

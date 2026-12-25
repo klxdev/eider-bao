@@ -21,9 +21,9 @@ const linesOf = (text) => {
 exports.measure = (raw, cwd) => {
   const out = [];
   for (let i = 0; i < raw.length; i += 3) {
-    const [file, text, numbers] = raw.slice(i, i + 3);
+    const [file, whole, numbers] = raw.slice(i, i + 3), start = /^\(function \(exports, require, module.*?\{/.exec(whole)?.[0].length ?? 0, text = ' '.repeat(start) + whole.slice(start);
     if (!file.startsWith(`${cwd}/`) || file.includes('/node_modules/') || TEST.test(file)) continue;
-    const offset = text.startsWith('(function (exports, require, module') ? 1 : 0, blocks = [], functions = [];
+    const blocks = [], functions = [];
     let n = 1;
     for (let k = 0; k < numbers[0]; k++, n += 3) blocks.push([numbers[n], numbers[n + 1], numbers[n + 2]]);
     for (; n < numbers.length; n += 3) functions.push([numbers[n], numbers[n + 1], numbers[n + 2]]);
@@ -33,10 +33,10 @@ exports.measure = (raw, cwd) => {
     counts.fill(1);
     for (const [start, end, count] of ranges) counts.fill(count, Math.max(0, start), Math.min(text.length, end + 1));
     const starts = [], lines = {};
-    linesOf(text).forEach(({ at, code }, index) => { starts.push(at); if (code && index >= offset) lines[index + 1 - offset] = counts[at]; });
-    if (offset) { const last = text.split('\n').length - offset; Reflect.deleteProperty(lines, last); }
-    const lineAt = (place) => { let low = 0, high = starts.length - 1; while (low < high) { const middle = (low + high + 1) >> 1; if (starts[middle] <= place) low = middle; else high = middle - 1; } return low + 1 - offset; };
-    out.push({ file, lines, functions: functions.filter(([start]) => !offset || start > 1).map(([start, end, ran]) => [lineAt(start), start, ran]) });
+    linesOf(text).forEach(({ at, code }, index) => { starts.push(at); if (code) lines[index + 1] = counts[at]; });
+    if (start) Reflect.deleteProperty(lines, text.split('\n').length); // the end of the function around it
+    const lineAt = (place) => { let low = 0, high = starts.length - 1; while (low < high) { const middle = (low + high + 1) >> 1; if (starts[middle] <= place) low = middle; else high = middle - 1; } return low + 1; };
+    out.push({ file, lines, functions: functions.filter(([from]) => !start || from > 1).map(([start, end, ran]) => [lineAt(start), start, ran]) });
   }
   return out;
 };

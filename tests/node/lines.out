@@ -1,0 +1,5 @@
+2
+The expression evaluated to a falsy value:
+
+  ok(1 > 2)
+ 4
