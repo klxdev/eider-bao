@@ -255,7 +255,11 @@ const process = {
   },
   uptime: () => performance.now() / 1000,
   hrtime,
-  memoryUsage: Object.assign(() => ({ rss: __bao_system('rss') }), { rss: () => __bao_system('rss') }),
+  memoryUsage: Object.assign(() => {
+    const [heapTotal, heapUsed, external] = __bao_system('heap').split(' ').map(Number);
+    // The engine counts buffers with everything else that is outside of its heap.
+    return { rss: __bao_system('rss'), heapTotal, heapUsed, external, arrayBuffers: external };
+  }, { rss: () => __bao_system('rss') }),
   nextTick(callback, ...args) { queueMicrotask(args.length === 0 ? () => callback() : args.length === 1 ? () => callback(args[0]) : () => callback(...args)); },
   exit(code) {
     if (code !== undefined) process.exitCode = code;

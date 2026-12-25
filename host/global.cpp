@@ -1311,7 +1311,19 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
         winsize size;
         return JSValue::encode(!ioctl(1, TIOCGWINSZ, &size) && size.ws_col ? jsNumber(size.ws_col) : jsUndefined());
     }
+    if (name == "heap"_s) { // capacity, what is in use, what is kept outside of it
+        auto& heap = globalObject->vm().heap;
+        return JSValue::encode(jsString(globalObject->vm(), makeString(heap.capacity(), ' ', heap.size() ? heap.size() - std::min(heap.size(), heap.extraMemorySize()) : heap.capacity(), ' ', heap.extraMemorySize())));
+    }
     if (name == "rss"_s) {
+        // Now, where the system says it; else the most so far.
+        if (FILE* file = fopen("/proc/self/statm", "r")) {
+            long all = 0, resident = 0;
+            int read = fscanf(file, "%ld %ld", &all, &resident);
+            fclose(file);
+            if (read == 2)
+                return JSValue::encode(jsNumber(static_cast<double>(resident) * sysconf(_SC_PAGESIZE)));
+        }
         rusage usage;
         getrusage(RUSAGE_SELF, &usage);
         return JSValue::encode(jsNumber(usage.ru_maxrss * 1024.0));

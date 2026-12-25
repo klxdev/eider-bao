@@ -360,6 +360,7 @@ class Http2Stream extends Duplex {
     if (error) tellOf(this, 'error', () => ({ error }));
     s.session = undefined;
     out?.callback();
+    heard(this[$]); // the socket may still have it, but this is over
     callback(error);
     maybeDone(session);
     sendWaiting(session);
@@ -384,6 +385,7 @@ const within = (stream, run) => {
   try { return run(); } finally { context.now = before; }
 };
 // Whether the other side is told that the stream is reset.
+const heard = (s) => { const callback = s.atSocket; s.atSocket = undefined; callback?.(); };
 const NEVER = 0, WHEN_DONE = 1, AT_ONCE = 2;
 const closeStream = (stream, code, how) => {
   const s = stream[$], w = stream._writableState;
@@ -558,7 +560,7 @@ const flush = (session) => {
         own.sendWindow -= room;
         if (room || ends) frame(session, DATA, ends ? END_STREAM : 0, s.id, part);
         if (ends) { s.localEnd = true; tellOf(stream, 'bodySent'); maybeClosed(stream); }
-        if (last) { own.ready.delete(stream); s.out = undefined; done.push(out.callback); }
+        if (last) { own.ready.delete(stream); s.out = undefined; s.atSocket = out.callback; done.push(() => heard(s)); }
       }
     }
   }

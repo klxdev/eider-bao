@@ -468,6 +468,7 @@ for (const name of ['read', 'write', 'readv', 'writev', 'close', 'fstat', 'ftrun
 
 // ---- Streams. node:stream needs node:events only, so there is no circle.
 const { Readable, Writable } = require('stream');
+const { constructWith } = require('stream')[Symbol.for('bao.stream')];
 const descriptor = (stream, path, options, flags) => {
   options = typeof options === 'string' ? { encoding: options } : options ?? {};
   stream.path = path === null ? undefined : pathOf(path);
@@ -512,6 +513,7 @@ class FileReadStream extends Readable {
     size = Math.min(size, this.end - (this.start ?? 0) + 1 - this.bytesRead);
     if (size <= 0) return void this.push(null);
     all.read(this.fd, Buffer.alloc(size), 0, size, this._at ?? (this.end === Infinity ? null : (this._at = 0))).then(({ bytesRead, buffer }) => {
+      if (this.destroyed) return;
       this.bytesRead += bytesRead;
       if (this._at !== undefined) this._at += bytesRead;
       this.push(bytesRead ? buffer.subarray(0, bytesRead) : null);
@@ -546,15 +548,7 @@ const streamType = (Type, flags, name) => {
     const settings = descriptor(given, path, options, flags);
     const stream = Reflect.construct(Type, [path, settings], new.target ?? Made);
     Object.assign(stream, given);
-    const states = [stream._readableState, stream._writableState].filter(Boolean);
-    for (const state of states) state.constructed = false;
-    process.nextTick(() => construct.call(stream, (error) => {
-      for (const state of states) state.constructed = true;
-      if (error) return void stream.destroy(error);
-      if (stream.destroyed) return;
-      if (stream._readableState) stream.read(0);
-      else stream._advance();
-    }));
+    constructWith(stream, construct);
     return stream;
   };
   Object.defineProperty(Made, 'name', { value: name });

@@ -2354,9 +2354,6 @@
   "WritableStreamDefaultWriter interface: operation abort(optional any)",
   "WritableStreamDefaultWriter interface: operation write(optional any)"
  ],
- "streams/piping/error-propagation-backward.any.js": [
-  "(error)"
- ],
  "url/historical.any.js": [
   "searchParams on location object"
  ],

@@ -45,7 +45,7 @@ const isDictionary = (value) => value === undefined || value === null || typeof 
 const dictionary = (value, what) => { if (!isDictionary(value)) throw new TypeError(`${what} must be an object`); return value ?? {}; };
 const callback = (from, name) => {
   const value = from[name];
-  if (value !== undefined && typeof value !== 'function') throw new TypeError(`${name} must be a function`);
+  if (value !== undefined && typeof value !== 'function') throw internal.check.invalidType(name, 'function', value);
   return value;
 };
 // A method that answers a promise, whatever it does.
@@ -75,8 +75,11 @@ let readableOf, isReadable;
 const newReadable = () => ({ state: 'readable', reader: null, error: undefined, disturbed: false, controller: null, object: null });
 const makeReadable = (s) => new ReadableStream(MAKE, s);
 
+// Those of node:stream who wait for the end of a stream.
+const tellOver = (s, error) => { const all = s.watchers; s.watchers = undefined; for (const one of all ?? []) one(error); };
 const rsClose = (s) => {
   s.state = 'closed';
+  tellOver(s);
   const r = s.reader;
   if (!r) return;
   settle(r.closed);
@@ -85,6 +88,7 @@ const rsClose = (s) => {
 const rsError = (s, error) => {
   s.state = 'errored';
   s.error = error;
+  tellOver(s, error);
   const r = s.reader;
   if (!r) return;
   refuse(r.closed, error);
@@ -559,7 +563,12 @@ const pipe = (s, to, { preventClose, preventAbort, preventCancel, signal }) => {
     if (stopping) return resolvedWith(true);
     return chain(w.ready.promise, () => new PromiseOf((resolve, reject) => {
       if (stopping) { resolve(true); return; }
-      readFrom(r, { chunk: (value) => queueMicrotask(() => { writing = handled(chain(writeTo(w, value), undefined, nothing)); resolve(false); }), close: () => resolve(true), error: reject });
+      readFrom(r, { chunk: (value) => {
+        // What has been read is written, also when something ends the pipe before that.
+        const before = deferred();
+        writing = before.promise;
+        queueMicrotask(() => { chain(w.s ? writeTo(w, value) : resolvedWith(), before.resolve, before.resolve); resolve(false); });
+      }, close: () => resolve(true), error: reject });
     }));
   };
   const loop = () => chain(step(), (over) => { if (!over) loop(); }, nothing);
@@ -855,6 +864,7 @@ const setPressure = (s, pressure) => {
 const rejectClose = (s) => {
   if (s.closeRequest) { s.closeRequest.reject(s.error); s.closeRequest = null; }
   if (s.writer) refuse(s.writer.closed, s.error);
+  tellOver(s, s.error);
 };
 const finishErroring = (s) => {
   s.state = 'errored';
@@ -954,6 +964,7 @@ class WritableControls {
       if (s.state === 'erroring') { s.error = undefined; if (s.abort) { s.abort.resolve(); s.abort = null; } }
       s.state = 'closed';
       if (s.writer) settle(s.writer.closed);
+      tellOver(s);
     }, (error) => {
       s.inFlightClose.reject(error);
       s.inFlightClose = null;
@@ -1151,7 +1162,8 @@ const simpleTransform = (step, end, cancel = nothing) => {
 const bytesIn = (chunk) => {
   if (chunk instanceof ArrayBuffer) return new Uint8Array(chunk);
   if (ArrayBuffer.isView(chunk) && chunk.buffer instanceof ArrayBuffer) return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-  throw new TypeError('the chunk must be a buffer or a view of one');
+  if (chunk === null) throw internal.check.make(TypeError, 'ERR_STREAM_NULL_VALUES', 'May not write null values to stream');
+  throw internal.check.invalidType('chunk', ['ArrayBuffer', 'Buffer', 'TypedArray', 'DataView'], chunk);
 };
 class TextEncoderStream {
   #pair;
@@ -1230,5 +1242,14 @@ for (const Class of [CompressionStream, DecompressionStream, ReadableStream, Rea
 }
 Object.defineProperty(ReadableStream, 'from', { enumerable: true });
 Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, { value: ReadableStream.prototype.values, writable: true, configurable: true });
+// For node:stream: the state of a stream, a way to hear of its end, and one to end it.
+internal.streamState = (stream) => {
+  const reads = isReadable(stream), s = reads ? readableOf(stream) : writableOf(stream);
+  return {
+    get state() { return s.state; }, get disturbed() { return !!s.disturbed; }, get error() { return s.error; },
+    whenOver(run) { if (s.state === 'closed') run(); else if (s.state === 'errored') run(s.error); else (s.watchers ??= []).push(run); },
+    fail(error) { if (reads ? s.state === 'readable' : s.state === 'writable') s.controller.fail(error); },
+  };
+};
 return { ReadableStream, WritableStream, TransformStream, TextDecoderStream, streamParts: { readableBytes: (pull) => { const s = readableBytesFrom(nothing, () => { pull(s.controller); return resolvedWith(undefined); }, () => resolvedWith(undefined)); return makeReadable(s); }, isDisturbed: (stream) => readableOf(stream).disturbed, tee: (stream) => rsTee(readableOf(stream), true).map(makeReadable) } };
 })();

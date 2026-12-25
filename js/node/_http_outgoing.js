@@ -106,8 +106,7 @@ const write = (message, chunk, encoding, callback, last) => {
     message[kChunks] = [];
     if (!last) process.nextTick(sendCorked, message);
   }
-  // As text only if its length is its size: that is what sockets count.
-  message[kChunks].push({ chunk: typeof chunk === 'string' && size !== chunk.length ? Buffer.from(chunk, encoding) : chunk, encoding, callback });
+  message[kChunks].push({ chunk, encoding, callback });
   message._chunked += size;
   return message.writableLength < message.writableHighWaterMark;
 };
@@ -118,27 +117,26 @@ const sendChunks = (message) => {
   message[kChunks] = null;
   message._chunked = 0;
   const heard = parts.filter(({ callback }) => callback !== nothing);
-  const callback = heard.length > 1 ? (error) => { for (const one of heard) one.callback(error); } : heard[0]?.callback;
+  let callback = heard.length > 1 ? (error) => { for (const one of heard) one.callback(error); } : heard[0]?.callback, goesOn = false;
+  if (message[kNeedDrain]) { // it was told to wait, but the socket may take more than that and say nothing
+    const tell = callback;
+    callback = (error) => { tell?.(error); if (goesOn && !error) drained(message); };
+  }
   const head = `${size.toString(16)}\r\n`;
   if (parts.every(({ chunk, encoding }) => typeof chunk === 'string' && (!encoding || encoding === 'utf8' || encoding === 'utf-8'))) {
     let text = head;
     for (const { chunk } of parts) text += chunk;
-    goesAhead(message, message._send(`${text}\r\n`, 'utf8', callback));
+    goesOn = message._send(`${text}\r\n`, 'utf8', callback);
     return;
   }
   const { socket } = message;
   socket?.cork();
   message._send(head, 'latin1');
   for (const { chunk, encoding } of parts) message._send(chunk, encoding);
-  const goesOn = message._send('\r\n', 'latin1', callback);
+  goesOn = message._send('\r\n', 'latin1', callback);
   socket?.uncork();
-  goesAhead(message, goesOn);
 };
-// The message was told to wait, but the socket takes more than that.
-const goesAhead = (message, goesOn) => {
-  if (!goesOn || !message[kNeedDrain] || !message.socket || message.finished) return;
-  process.nextTick(() => { if (message[kNeedDrain] && !message.destroyed && !message.finished) { message[kNeedDrain] = false; message.emit('drain'); } });
-};
+const drained = (message) => { if (message[kNeedDrain] && message.socket && !message.destroyed && !message.finished) { message[kNeedDrain] = false; message.emit('drain'); } };
 const uncork = (socket) => socket.uncork();
 const mismatch = (is, was) => make('ERR_HTTP_CONTENT_LENGTH_MISMATCH', `Response body's content-length of ${is} byte(s) does not match the content-length of ${was} byte(s) set in header`);
 const fail = (message, error, callback) => process.nextTick(() => {
@@ -390,7 +388,7 @@ const members = {
     };
     // A connection of ours takes a little more in any case, and sends all before it ends.
     // But whoever waits for a write hears of that first.
-    const quick = !this._told && this.socket?._quick === true && this.socket._httpMessage === this;
+    const quick = !this._told && this.socket?._quick === true && this.socket._httpMessage === this && this.socket.writable;
     if (this._hasBody && this.chunkedEncoding) this._send(`0\r\n${this._trailer}\r\n`, 'latin1', quick ? undefined : done);
     else if (!quick && chunk && this._header && this._hasBody && !this._removedTE) lastWrite = done;
     else if (!quick) this._send('', 'latin1', done);

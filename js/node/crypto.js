@@ -105,6 +105,11 @@ class Digest extends Transform {
     this.#size = 0;
   }
   digest(encoding) {
+    if (this.#given) { // as a stream it has given it already, but a program may ask once more
+      const out = this.#given;
+      this.#given = undefined;
+      return encode(out, encoding);
+    }
     if (this.#done) return this._again(encoding);
     encoding = encoding === undefined || encoding === null ? undefined : String(encoding);
     this.#done = true;
@@ -123,7 +128,8 @@ class Digest extends Transform {
     return copy;
   }
   _transform(chunk, encoding, callback) { try { this.update(chunk, encoding); callback(); } catch (error) { callback(error); } }
-  _flush(callback) { try { this.push(this.digest()); callback(); } catch (error) { callback(error); } }
+  #given;
+  _flush(callback) { try { this.push(this.#given = this.digest()); callback(); } catch (error) { callback(error); } }
 }
 const SELF = Symbol('job');
 const hashJob = (name, length) => {

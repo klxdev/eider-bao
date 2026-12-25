@@ -38,8 +38,8 @@ class Subprocess {
       };
     }
     // node:child_process drops what nobody has begun to read when the program ends. Here it may be
-    // asked for later, and a listener for `readable` keeps it.
-    for (const name of ['stdout', 'stderr']) if (child[name]) this.#out[name] = Readable.toWeb(child[name].on('readable', () => {}));
+    // asked for later: as a web stream it is paused, which keeps it.
+    for (const name of ['stdout', 'stderr']) if (child[name]) this.#out[name] = Readable.toWeb(child[name]);
   }
   #output(name) {
     if (!this.#out[name]) return null;

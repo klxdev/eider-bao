@@ -154,6 +154,7 @@ function storeHTTPOptions(options) {
 }
 // Looks from time to time for clients that take too long.
 function setupConnectionsTracking() {
+  this[kCut] = false;
   this[kConnections] ??= new Set();
   if (this[kConnectionsCheckingInterval]) clearInterval(this[kConnectionsCheckingInterval]);
   this[kConnectionsCheckingInterval] = setInterval(checkConnections.bind(this), this.connectionsCheckingInterval).unref();
@@ -167,6 +168,7 @@ function checkConnections() {
     if ((headersTimeout > 0 && !state.headed && time > headersTimeout) || (requestTimeout > 0 && time > requestTimeout)) onError.call(state.socket, make('ERR_HTTP_REQUEST_TIMEOUT', 'Request timeout'));
   }
 }
+const kCut = Symbol('cut');
 function httpServerPreClose(server) {
   // One that has yet to ask for something may be about to.
   for (const state of [...server[kConnections] ?? []]) if (state.used) closeIdle(state);
@@ -179,7 +181,7 @@ const serverMembers = {
     if (callback) this.on('timeout', callback);
     return this;
   },
-  closeAllConnections() { for (const { socket } of [...this[kConnections] ?? []]) socket.destroy(); },
+  closeAllConnections() { this[kCut] = true; for (const { socket } of [...this[kConnections] ?? []]) socket.destroy(); },
   closeIdleConnections() {
     for (const state of [...this[kConnections] ?? []]) closeIdle(state);
   },
@@ -214,7 +216,10 @@ equip(Server);
 
 const hangUp = (message) => Object.assign(new Error(message), { code: 'ECONNRESET' });
 function connectionListener(socket) {
-  const server = this, parser = parsers.alloc();
+  const server = this;
+  // It was on its way when the server closed them all.
+  if (server[kCut] && !server.listening) return void socket.destroy();
+  const parser = parsers.alloc();
   const state = {
     server, socket, parser, incoming: [], outgoing: [], waiting: 0, requests: 0, keeping: false, paused: false,
     began: performance.now(), headed: false, // the message that is coming in

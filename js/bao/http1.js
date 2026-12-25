@@ -80,7 +80,27 @@ class HTTPParser {
     const all = Buffer.concat(parts);
     for (let at = 0; at < all.length; at += PIECE_UP_TO) this[ON.body]?.(all.subarray(at, at + PIECE_UP_TO));
   }
+  // Bytes that come while it is at work, from a callback, are taken after those before them.
   execute(bytes, from, size) {
+    if (this.#busy === this.#turn) {
+      if (size !== undefined) bytes = bytes.subarray(from, from + size);
+      this.#later.push(Buffer.from(bytes));
+      return bytes.length;
+    }
+    const outer = this.#busy, turn = this.#busy = this.#turn;
+    try {
+      let taken = this.#run(bytes, from, size);
+      while (this.#later.length && this.#turn === turn) {
+        const next = this.#later.shift();
+        if (typeof taken !== 'number') { this.#later = []; break; }
+        const more = this.#run(next);
+        if (typeof more !== 'number') taken = more;
+      }
+      return taken;
+    } finally { this.#busy = outer; if (outer === undefined) this.#later = []; }
+  }
+  #busy; #later = [];
+  #run(bytes, from, size) {
     if (this.#failed) return this.#failed;
     if (!ArrayBuffer.isView(bytes)) throw new TypeError('Argument must be a buffer');
     if (size !== undefined) bytes = bytes.subarray(from, from + size);
