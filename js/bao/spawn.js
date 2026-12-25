@@ -63,7 +63,7 @@ module.exports = {
   spawn(...given) { const { command, options } = optionsOf(...given); return new Subprocess(command, options); },
   spawnSync(...given) {
     const { command: [file, ...args], options: { stdin, stdout, stderr, ...options } } = optionsOf(...given), input = isInput(stdin);
-    const result = run(file, args, { ...options, input: input ? stdin : undefined, stdio: [input ? 'pipe' : kindOf(stdin, 'ignore'), kindOf(stdout, 'pipe'), kindOf(stderr, 'pipe')] });
+    const result = run(file, args, { maxBuffer: Infinity, ...options, input: input ? stdin : undefined, stdio: [input ? 'pipe' : kindOf(stdin, 'ignore'), kindOf(stdout, 'pipe'), kindOf(stderr, 'pipe')] });
     if (result.error && result.error.code !== 'ETIMEDOUT') throw result.error;
     return { exitCode: result.status, signalCode: result.signal ?? undefined, success: result.status === 0, stdout: result.stdout, stderr: result.stderr };
   },

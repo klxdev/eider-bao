@@ -33,6 +33,7 @@ pub const PING: i32 = 3
 pub const END: i32 = 4 // nothing more is sent
 pub const KILL: i32 = 5 // the connection ends now; with data, after that is done to the socket
 pub const TUNE: i32 = 6 // what bao_tune is to do to the socket
+const LEAVE: u8 = 100 // "d", with KILL: the socket goes on in another program
 
 // What JavaScript is told.
 pub const GOT_TEXT: i32 = 1
@@ -347,11 +348,12 @@ fn named(a: Result[net.Addr, String]) -> List[u8] {
 }
 
 // What JavaScript is told of a connection that opens: the protocol agreed on (ALPN), `note`, and
-// the addresses of both ends, each after its length in one byte; then the certificates of the other end, its own first: for
+// the addresses of both ends and the number of a plain socket, each after its length in one byte; then the certificates of the other end, its own first: for
 // each its length in four bytes and its DER.
 fn greeting(t: transport.Transport, note: List[u8]) -> List[u8] uses net {
     let mut out: List[u8] = List.new()
-    for text in List[t.alpn(), note, named(net.local_addr(t.fd)), named(net.peer_addr(t.fd))] {
+    let number = if t.is_secure() { List.new() } else { bytes.from_i64(t.fd as i64) }
+    for text in List[t.alpn(), note, named(net.local_addr(t.fd)), named(net.peer_addr(t.fd)), number] {
         let n = if text.len() < 256 { text.len() } else { 255 }
         out.push(n as u8)
         bytes.append(inout out, bytes.slice(text, 0, n))
@@ -372,9 +374,14 @@ pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Te
     // Nothing is read once the socket is shut down: Linux then would not tell the other side that
     // what it still sends goes nowhere, and it would wait for room for ever.
     let gone = sync.lock(false)
+    // Another program has the socket now: it is closed here, but not shut down.
+    let left = task.root()
     carry(id, greeting(t, note), l, tell, settle, || -> Result[List[u8], String] {
         while true {
-            let ready = t.wait_readable(time.never())?
+            if t.is_secure() { let ready = t.wait_readable(time.never())? } else {
+                let ready = left.wait_fd(t.fd, fd.READY_READ, time.never())
+                if left.is_cancelled() { return Ok(List.new()) }
+            }
             let got = gone.modify(|inout g: bool| -> Result[Option[List[u8]], String] {
                 if g { Ok(Some(List.new())) } else { t.try_recv(65536) }
             })
@@ -398,9 +405,9 @@ pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Te
     }, || {
         gone.modify(|inout g: bool| -> () {
             g = true
-            quietly(net.shutdown(t.fd, net.SHUT_BOTH))
+            if !left.is_cancelled() { quietly(net.shutdown(t.fd, net.SHUT_BOTH)) }
         })
-    }, |how: List[u8]| -> () { unsafe { bao_tune(t.fd, how) } })
+    }, |how: List[u8]| -> () { if how.len() == 1 && how[0] == LEAVE { left.cancel() } else { unsafe { bao_tune(t.fd, how) } } })
     t.close_now()
 }
 
@@ -492,6 +499,12 @@ fn refuse(id: i64, s: i32, why: String, l: Line, tell: Tell, settle: Settle) use
     give_up(l, settle)
     quietly(fd.close(s))
     tell(id, FAILED, why.bytes())
+}
+
+/// A connection that came from another program.
+pub fn taken(id: i64, s: i32, l: Line, tell: Tell, settle: Settle) uses ffi, net, io, clock, threads {
+    quietly(fd.set_nonblocking(s, true))
+    socket(id, transport.plain(s), List.new(), l, tell, settle)
 }
 
 /// The server's side of TLS on a socket that is open already; `how` is as for `acceptor`.

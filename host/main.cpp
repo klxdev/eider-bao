@@ -269,11 +269,11 @@ int main(int argc, char** argv)
             fputs(kUsage, stdout);
             bao::finish(0);
         }
-        if (option == "-e" || option == "--eval" || option == "-p" || option == "--print") {
+        if (option == "-e" || option == "--eval" || option == "-p" || option == "--print" || option == "-pe") {
             if (at + 1 == arguments.size())
                 misuse(option + " needs code");
             code = arguments[++at];
-            if (option == "-p" || option == "--print")
+            if (option.starts_with("-p") || option == "--print")
                 code = "console.log(await (" + code + "\n))";
             eval = true;
             at++;

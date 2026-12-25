@@ -63,6 +63,7 @@ class Socket extends EventEmitter {
     }
     if (made.hasSubscribers) made.publish({ socket: this });
   }
+  static descriptorOf(socket) { return socket.#fd; }
   get #any() { return this.#six ? '::' : '0.0.0.0'; }
   get #local() { return this.#six ? '::1' : '127.0.0.1'; }
   #running() { if (this.#closed) throw wrong('ERR_SOCKET_DGRAM_NOT_RUNNING', 'Not running'); }
@@ -90,19 +91,15 @@ class Socket extends EventEmitter {
     this.once(EventEmitter.errorMonitor, failed);
     this.once('listening', ready);
   }
-  #bindTo(address, port, exclusive) {
+  #bindTo(address, port) {
     const { reuseAddr, reusePort, ipv6Only, recvBufferSize, sendBufferSize } = this.#options;
-    const sharing = exclusive ? undefined : globalThis.__bao_internal.sharing; // in a worker of node:cluster
-    const shared = reusePort || sharing;
-    port ||= sharing?.port() ?? 0;
     let error = Math.min(this.#open(), 0);
-    if (!error) error = __bao_udp(BIND, this.#fd, address, undefined, port, (reuseAddr ? REUSE_ADDRESS : 0) | (ipv6Only ? ONLY_IPV6 : 0) | (shared ? REUSE_PORT : 0));
+    if (!error) error = __bao_udp(BIND, this.#fd, address, undefined, port, (reuseAddr ? REUSE_ADDRESS : 0) | (ipv6Only ? ONLY_IPV6 : 0) | (reusePort ? REUSE_PORT : 0));
     if (error) return error;
     this.#bound = BOUND;
     if (recvBufferSize) this.setRecvBufferSize(recvBufferSize);
     if (sendBufferSize) this.setSendBufferSize(sendBufferSize);
     this.#listen();
-    sharing?.opened({ close: (done) => { if (this.#closed) done(); else this.close(done); } }, { ...this.address(), addressType: this.type });
     return 0;
   }
   #listen() {
@@ -167,7 +164,21 @@ class Socket extends EventEmitter {
     this.#find(address || this.#any, (error, ip) => {
       if (this.#closed) return;
       if (error) return lost(error);
-      const number = this.#bindTo(ip, port | 0, exclusive);
+      const { clusterServer } = globalThis.__bao_internal; // in a worker of node:cluster
+      if (clusterServer && !exclusive && !this.#options.reusePort) {
+        const { reuseAddr, ipv6Only } = this.#options;
+        return void clusterServer(this, { address: ip, port: port | 0, addressType: this.type, fd: -1, flags: (reuseAddr ? REUSE_ADDRESS : 0) | (ipv6Only ? ONLY_IPV6 : 0) }, (number, given, { leave }) => {
+          if (this.#closed) { given?.close(); return void leave?.(); }
+          if (number) return lost(failure(number, 'bind', ip, port | 0));
+          if (this.#fd >= 0) __bao_udp(CLOSE, this.#fd);
+          this.#fd = given.fd;
+          this.#bound = BOUND;
+          this.once('close', leave);
+          this.#listen();
+          this.emit('listening');
+        });
+      }
+      const number = this.#bindTo(ip, port | 0);
       if (number) return lost(failure(number, 'bind', ip, port | 0));
       this.emit('listening');
     });
@@ -183,7 +194,7 @@ class Socket extends EventEmitter {
     if (this.#bound !== UNBOUND) throw wrong('ERR_SOCKET_ALREADY_BOUND', 'Socket is already bound');
     check.object(options, 'options');
     const port = check.port(options.port ?? 0, 'options.port'), address = this.#numeric(options.address ?? this.#any, 'options.address');
-    const number = this.#bindTo(address, port, options.exclusive);
+    const number = this.#bindTo(address, port);
     if (number) throw failure(number, 'bind', address, port);
     process.nextTick(() => { if (!this.#closed) this.emit('listening'); });
     return this.address();
@@ -226,7 +237,7 @@ class Socket extends EventEmitter {
     if (this.#connected !== UNBOUND) throw connectedAlready();
     if (this.#bound === BINDING) throw wrong('ERR_SOCKET_ALREADY_BOUND', 'Socket is already bound');
     if (this.#options.sendBlockList?.check(address, this.#six ? 'ipv6' : 'ipv4')) throw blocked(address);
-    let number = this.#bound === BOUND ? 0 : this.#bindTo(this.#any, 0, true);
+    let number = this.#bound === BOUND ? 0 : this.#bindTo(this.#any, 0);
     if (number) throw failure(number, 'bind', this.#any);
     number = __bao_udp(CONNECT, this.#fd, address, undefined, port);
     if (number) throw failure(number, 'connect', address, port);
@@ -368,4 +379,13 @@ class Socket extends EventEmitter {
   unref() { this.#ref = false; if (this.#waiting) __bao_hold(this.#waiting, false); return this; }
 }
 const CallableSocket = callable(Socket);
+globalThis.__bao_internal.descriptorOf = Socket.descriptorOf;
+delete Socket.descriptorOf;
+// A bound socket that the workers of node:cluster share, or the error's number.
+globalThis.__bao_internal.sharedDatagrams = ({ address, port, addressType, flags }) => {
+  const fd = __bao_udp(OPEN, 0, undefined, undefined, addressType === 'udp6' ? 6 : 4);
+  const error = fd < 0 ? fd : __bao_udp(BIND, fd, address, undefined, port, flags);
+  if (error && fd >= 0) __bao_udp(CLOSE, fd);
+  return error || fd;
+};
 module.exports = { Socket: CallableSocket, createSocket: (type, listener) => new Socket(type, listener) };

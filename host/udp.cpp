@@ -13,6 +13,7 @@
 #include <netpacket/packet.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 namespace bao {
@@ -64,6 +65,8 @@ static std::string shown(const sockaddr_storage& at)
             all += std::string("%") + name;
         return all + " " + std::to_string(ntohs(six.sin6_port));
     }
+    if (at.ss_family == AF_UNIX)
+        return std::string("unix:") + reinterpret_cast<const sockaddr_un&>(at).sun_path;
     auto& four = reinterpret_cast<const sockaddr_in&>(at);
     inet_ntop(AF_INET, &four.sin_addr, text, sizeof text);
     return std::string(text) + " " + std::to_string(ntohs(four.sin_port));

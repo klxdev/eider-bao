@@ -41,7 +41,7 @@ pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] 
         let n = unsafe { bao_posix(op, path, data) }
         if n < 0 { return Err("errno {-n}") }
         let size = unsafe { bao_posix_size() }
-        if size == 0 { return Ok(if op == 22 { nothing } else { bytes.from_i64(n) }) }
+        if size == 0 { return Ok(if op == 22 || op == 59 { nothing } else { bytes.from_i64(n) }) }
         let mut out = serve.zeros(size as usize)
         unsafe { bao_posix_take(inout out) }
         return Ok(out)

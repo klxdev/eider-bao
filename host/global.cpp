@@ -884,20 +884,21 @@ JSC_DEFINE_HOST_FUNCTION(onEvent, (JSGlobalObject* globalObject, CallFrame* call
 }
 
 int64_t sharedPort(const std::string& host, int port, bool listening);
+int64_t givenPort(int fd);
 
 // The socket times 65536 plus the real port. A host that starts with `+` shares the port with other
-// programs that ask for the same.
+// programs that ask for the same, and one that starts with `#` is a socket that is there already.
 static int64_t listenOn(const std::string& host, int port)
 {
-    if (!host.starts_with('+'))
+    if (!host.starts_with('+') && !host.starts_with('#'))
         return eider_listen(host.c_str(), port);
-    int64_t listening = sharedPort(host.substr(1), port, true);
+    int64_t listening = host[0] == '#' ? givenPort(atoi(host.c_str() + 1)) : sharedPort(host.substr(1), port, true);
     if (listening < 0)
         state().result = strerror(static_cast<int>(-listening));
     return listening;
 }
 
-// __bao_listen(id, host, port, tls): the real port; connections come as events of `id`
+// __bao_listen(id, host, port, tls): the socket times 65536 plus the real port; connections come as events of `id`
 JSC_DEFINE_HOST_FUNCTION(listenRaw, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -910,8 +911,10 @@ JSC_DEFINE_HOST_FUNCTION(listenRaw, (JSGlobalObject* globalObject, CallFrame* ca
     }
     std::string tls = bytesOf(globalObject, callFrame->argument(3));
     RETURN_IF_EXCEPTION(scope, { });
-    queue({ .kind = Op::Listen, .id = callFrame->argument(0).asAnyInt(), .number = listening, .first = std::move(tls) });
-    return JSValue::encode(jsNumber(listening % 65536));
+    // For the id 0 it only listens, and other programs take the connections.
+    if (int64_t id = callFrame->argument(0).asAnyInt())
+        queue({ .kind = Op::Listen, .id = id, .number = listening, .first = std::move(tls) });
+    return JSValue::encode(jsNumber(static_cast<double>(listening)));
 }
 
 int64_t udpCall(int call, int fd, const std::string& first, const std::string& second, int64_t a, int64_t b, std::string& answer);

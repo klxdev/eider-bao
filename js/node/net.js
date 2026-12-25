@@ -7,6 +7,7 @@ const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CO
 
 let selects = true, attempt = 500; // whether to try all addresses of a name, and how long each has
 const ADOPT = 22; // core/loop.ei
+const NAME = 7; // host/udp.cpp
 const HINTS = 1024 | 256 | 2048; // of node:dns
 const isIPv4 = (text) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(String(text));
 // Eight groups, or fewer with one `::`; an IPv4 address may stand for the last two.
@@ -40,7 +41,7 @@ const systemError = (message, syscall, fields) => {
   if (/^tls: (?:unknown record type|record of an unknown)/.test(message)) return wrongVersion();
   const refused = message.startsWith('tls: ') && codeOfRefusal(message);
   if (refused) return Object.assign(new Error(message), { code: refused });
-  const code = codeOf(message) ?? (/resolve|not known|no address|lookup/i.test(message) ? 'ENOTFOUND' : undefined);
+  const code = codeOf(message) ?? (/^invalid argument/i.test(message) ? 'EINVAL' : /resolve|not known|no address|lookup/i.test(message) ? 'ENOTFOUND' : undefined);
   const where = fields?.address ? (fields.port === undefined ? fields.address : `${fields.address}:${fields.port}`) : '';
   const number = code === 'ENOTFOUND' ? 3008 : require('os').constants.errno[code], why = syscall === 'listen' ? `: ${WHY[code] ?? message}` : '';
   return Object.assign(new Error(code ? `${syscall} ${code}${why} ${where}`.trim() : message), code && { errno: number && -number, code, syscall }, fields);
@@ -62,11 +63,32 @@ const normalize = (args) => {
   return [{ port: typeof first === 'function' ? undefined : first, ...(typeof second === 'string' && { host: second }) }, callback];
 };
 
+// The address of a socket that was open already, or with `far` of its other end.
+const nameOf = (fd, far) => {
+  const text = __bao_udp(NAME, fd, undefined, undefined, far ? 1 : 0);
+  if (typeof text === 'number') return undefined;
+  const name = __bao_decode(text, false), [address, port] = name.split(' ');
+  return name.startsWith('unix:') ? { path: name.slice(5) } : splitAddress(address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`);
+};
+// A socket of the system by itself, as it comes from another program.
+class Native {
+  constructor(fd) { this.fd = fd; }
+  close(callback) { if (this.fd >= 0) __bao_file(21, '', String(this.fd)); this.fd = -1; if (callback) process.nextTick(callback); }
+  ref() {}
+  unref() {}
+}
+class ServerHandle extends Native {
+  #server;
+  constructor(fd, server) { super(fd); this.#server = server; }
+  close(callback) { this.fd = -1; this.#server.close(callback); }
+  ref() { this.#server.ref(); }
+  unref() { this.#server.unref(); }
+}
 // What programs know as `socket._handle`: there while the socket is in use.
 class Handle {
   #tune; #socket;
   constructor(socket, tune) { this.#socket = socket; this.#tune = tune; this.reading = false; }
-  get fd() { return -1; }
+  get fd() { return this.#socket._fd; }
   get bytesRead() { return this.#socket.bytesRead; }
   get bytesWritten() { return this.#socket.bytesWritten; }
   get writeQueueSize() { return this.#socket.writableLength; }
@@ -94,6 +116,7 @@ function ended() { if (!this.allowHalfOpen) this.write = writeAfterEnd; }
 class Socket extends Duplex {
   #id = 0; #open = false; #closed = false; #timer; #timeout = 0; #ref = true; #asked = false; #head; #last = 0;
   #sent = 0; #flying = 0; #ending = false; #noDelay = false; #keepAlive; #tos; #onread; #rest; #attempt = 0;
+  #owner; // the server that counts this connection; `server` may be set to another
   constructor(options = {}) {
     if (typeof options === 'number') options = { fd: options };
     options ??= {};
@@ -103,7 +126,7 @@ class Socket extends Duplex {
     super({ allowHalfOpen: options.allowHalfOpen ?? false, highWaterMark: options.highWaterMark, readableHighWaterMark: options.readableHighWaterMark, writableHighWaterMark: options.writableHighWaterMark, readable: options.readable, writable: options.writable, emitClose: true });
     this.connecting = false;
     this.bytesRead = 0;
-    this.server = options.server;
+    this.server = this.#owner = options.server;
     this._handle = null;
     this._parent = null;
     this.#noDelay = !!options.noDelay;
@@ -113,12 +136,21 @@ class Socket extends Duplex {
       this.#onread = { next: typeof buffer === 'function' ? buffer : () => buffer, callback, buffer: typeof buffer === 'function' ? buffer() : buffer };
     }
     this.on('end', ended);
-    if (options.id) this.attach(options.id, options.peer, options.head);
+    if (options.id) {
+      this.#fd = options.fd ?? -1;
+      this.attach(options.id, options.peer, options.head);
+    }
     else if (options.handle) this._handle = options.handle;
     else if (options.fd !== undefined) {
-      const id = nextId();
-      this.attach(id);
-      __bao_queue(id, ADOPT, options.fd * 4 + 2);
+      const id = nextId(), way = options[Socket.WAY] ?? 2;
+      this.#fd = options.fd;
+      this.#way = way;
+      if (way === 3) {
+        const near = nameOf(options.fd), peer = nameOf(options.fd, true);
+        this.attach(id, peer?.family ? peer : undefined);
+        if (near?.family) this._isAt(near);
+      } else this.attach(id);
+      __bao_queue(id, ADOPT, options.fd * 4 + (way === 3 ? 2 : way), way === 3 ? 'taken' : undefined);
     }
     if (options.signal) {
       this.#signal = options.signal;
@@ -128,6 +160,25 @@ class Socket extends Duplex {
   #signal; // one that has aborted ends the attempts for a name, though connect() makes the socket anew
   // Goes on with a socket of the system instead of a new connection.
   static GIVEN = Symbol('given');
+  // What `fd` is for: 0 to read, 1 to write, 2 for both, 3 for a connection from another program.
+  static WAY = Symbol('way');
+  #fd = -1; #way; #lent = false;
+  get _fd() { return this.#closed ? -1 : this.#fd; }
+  // Another program reads from it, or writes to it. It does not keep this one going until something
+  // is to be read here again.
+  _lend() {
+    this.pause();
+    this.#lent = true;
+    if (this.#id && !this.#closed) __bao_hold(this.#id, false);
+  }
+  // It goes on in another program.
+  _leave() {
+    if (this.#id && !this.#closed) { connections.delete(this.#id); dropConnection(this.#id, 'd'); }
+    this.#closed = true;
+    this._handle = null;
+    this.setTimeout(0);
+    this.#owner?._gone?.(this);
+  }
   // Uses a connection that is there already. With `head`, the program first writes the head of
   // an HTTP answer, which that function gets (node:http's upgrades).
   attach(id, peer, head) {
@@ -190,6 +241,7 @@ class Socket extends Duplex {
     this.#id = this.#sent = this.#flying = this.bytesRead = 0;
     this.#open = this.#closed = this.#asked = this.#ending = false;
     this.#rest = undefined;
+    this.#fd = -1;
     this._handle = null;
     for (const name of ['remoteAddress', 'remotePort', 'remoteFamily', 'localAddress', 'localPort', 'localFamily']) this[name] = undefined;
   }
@@ -263,7 +315,9 @@ class Socket extends Duplex {
   #placed(bytes) {
     let at = 0;
     const parts = [];
-    while (parts.length < 4 && at < bytes.length) { parts.push(__bao_decode(bytes.subarray(at + 1, at + 1 + bytes[at]), false)); at += 1 + bytes[at]; }
+    while (parts.length < 5 && at < bytes.length) { parts.push(__bao_decode(bytes.subarray(at + 1, at + 1 + bytes[at]), false)); at += 1 + bytes[at]; }
+    if (this.#fd < 0 && parts[4]) this.#fd = Number(parts[4]);
+    if (!this._to) return;
     const [near, far] = [parts[2], parts[3]].map((text) => (text && !text.startsWith('unix:') ? splitAddress(text) : undefined));
     if (near?.family) this._isAt(near);
     if (far?.family) ({ address: this.remoteAddress, port: this.remotePort, family: this.remoteFamily } = far);
@@ -286,7 +340,7 @@ class Socket extends Duplex {
       this.#settled?.();
       this.#failed = undefined;
       if (this.destroyed) return;
-      if (this._to) this.#placed(bytes);
+      this.#placed(bytes);
       if (this.#noDelay) this._handle?.setNoDelay?.(true);
       if (this.#keepAlive) this._handle?.setKeepAlive?.(true, ...this.#keepAlive);
       if (this.#tos !== undefined) this._handle?.setTypeOfService?.(this.#tos);
@@ -352,6 +406,7 @@ class Socket extends Duplex {
   _read() {
     if (this.#asked || this.#rest) return;
     this.#asked = true;
+    if (this.#lent) { this.#lent = false; this.#keep(); }
     if (this.#open) __bao_queue(this.#id, MORE);
   }
   // Runs it when there is a connection, or tells `callback` that there won't be one.
@@ -386,6 +441,7 @@ class Socket extends Duplex {
     if (this.connecting) return void this.#whenOpen(() => this._final(callback), () => callback());
     if (!this.#id || this.#closed) return callback();
     const id = this.#id;
+    if (this.#way === 1) this.#fd = -1; // the pipe is closed then
     this.#ending = true;
     if (this.#over) this.#keep();
     const done = () => { if (this.#id === id) this.#ending = false; if (this.#over) this.#keep(); callback(); };
@@ -404,7 +460,7 @@ class Socket extends Duplex {
     this.#resets = false;
     this.#closed = true;
     this._handle = null;
-    this.server?._gone?.(this);
+    this.#owner?._gone?.(this);
     callback(error);
   }
   #resets = false;
@@ -499,7 +555,7 @@ const byTurns = (list) => {
 };
 
 class Server extends EventEmitter {
-  #id = 0; #address = null; #sockets = new Set(); #closing = false; #leaving = 0; #options; #ref = true;
+  #id = 0; #address = null; #sockets = new Set(); #closing = false; #leaving = 0; #options; #ref = true; #given = false; #workers = new Set(); #waiting = 0;
   constructor(options, listener) {
     super(options !== null && typeof options === 'object' ? { captureRejections: options.captureRejections } : undefined);
     if (typeof options === 'function') [options, listener] = [{}, options];
@@ -520,59 +576,107 @@ class Server extends EventEmitter {
   listen(...args) {
     if (this.#id) throw Object.assign(new Error('Listen method has been called more than once without closing.'), { code: 'ERR_SERVER_ALREADY_LISTEN' });
     const [options, callback] = normalize(args);
+    // Another server's socket, or one from another program.
+    const other = args[0] instanceof Native ? args[0] : args[0]?._handle instanceof Native ? args[0]._handle : undefined;
+    if (other) options.fd = other.fd;
     checkListen(options, args);
     check.signal(options.signal, 'options.signal');
     if (callback) this.once('listening', callback);
     this.#id = nextId();
     this.#closing = false;
-    const { listen } = told;
+    const { listen } = told, { clusterServer } = globalThis.__bao_internal;
     if (listen.hasSubscribers) listen.asyncStart.publish({ server: this, options });
-    try {
-      const { address } = bind(options, (name, port) => __bao_listen(this.#id, name, port, this._tls(this.#options)));
-      this.#address = address;
-      this._connectionKey = typeof address === 'string' ? `-1:${address}:-1` : `${address.family.slice(-1)}:${address.address}:${Number(options.port ?? 0)}`;
-      this._handle = { fd: -1, ref: () => this.ref(), unref: () => this.unref(), close: () => this.close() };
-      if (!options.exclusive) globalThis.__bao_internal.sharing?.opened(this, address);
-    } catch (error) {
+    const failed = (error) => {
       this.#id = 0;
       if (listen.hasSubscribers) listen.error.publish({ server: this, error });
       process.nextTick(() => this.emit('error', error));
-      return this;
-    }
-    const id = this.#id;
-    connections.set(id, Object.assign((kind, bytes) => {
-      if (kind === TOLD.closed) {
-        if (this.#leaving === id) this.#leaving = 0;
-        return this.#over();
-      }
-      const [line, far, near = ''] = __bao_decode(bytes, false).split('\0'), { blockList } = this.#options;
-      const peer = far.startsWith('unix:') ? { address: undefined, port: undefined, family: undefined } : splitAddress(far), local = near.startsWith('unix:') ? undefined : splitAddress(near);
-      if (blockList && peer.address && blockList.check(peer.address, `ipv${isIP(peer.address)}`)) return void dropConnection(Number(line));
-      if (typeof this.maxConnections === 'number' && this.#sockets.size >= this.maxConnections) {
-        dropConnection(Number(line));
-        return void this.emit('drop', local && { localAddress: local.address, localPort: local.port, localFamily: local.family, remoteAddress: peer.address, remotePort: peer.port, remoteFamily: peer.family });
-      }
-      const { noDelay, keepAlive, keepAliveInitialDelay, highWaterMark } = this.#options;
-      const socket = this._make({ id: Number(line), peer, allowHalfOpen: this.allowHalfOpen, server: this, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark });
-      if (local?.family) socket._isAt(local);
-      this.#sockets.add(socket);
-      // Node would not have taken this one any more: the program is not to fall over what becomes of it.
-      if (this.#leaving) socket.on('error', () => {});
-      if (this.pauseOnConnect) socket.pause();
-      if (told.server.hasSubscribers) told.server.publish({ socket });
-      this._announce(socket);
-      if (!this.pauseOnConnect) socket.read(0);
-    }, { of: this }));
-    if (!this.#ref) __bao_hold(this.#id, false);
+    };
     const { signal } = options;
     if (signal) {
       const stop = () => this.close();
       if (signal.aborted) process.nextTick(stop);
       else { signal.addEventListener('abort', stop, { once: true }); this.once('close', () => signal.removeEventListener('abort', stop)); }
     }
+    if (clusterServer && !options.exclusive && !other && !options.reusePort) this.#share(clusterServer, options, failed);
+    else try { this.#open(options, options); } catch (error) { failed(error); }
+    return this;
+  }
+  #open(options, asked) {
+    const id = this.#id;
+    let fd;
+    const { address } = bind(options, (name, port) => { const both = __bao_listen(id, name, port, this._raw ? 'raw' : this._tls(this.#options)); fd = Math.floor(both / 65536); return both % 65536; });
+    this.#given = options.fd !== undefined;
+    connections.set(id, Object.assign((kind, bytes) => {
+      if (kind === TOLD.closed) {
+        if (this.#leaving === id) this.#leaving = 0;
+        return this.#over();
+      }
+      const [line, far, near, fd] = __bao_decode(bytes, false).split('\0');
+      if (this._raw) return void this._raw(new Native(Number(fd)));
+      this.#arrived(Number(line), fd ? Number(fd) : undefined, far.startsWith('unix:') ? undefined : splitAddress(far), near.startsWith('unix:') ? undefined : splitAddress(near));
+    }, { of: this }));
+    this.#opened(address, new ServerHandle(fd, this), asked);
+    if (!this.#ref) __bao_hold(id, false);
+  }
+  #opened(address, handle, { port }) {
+    const id = this.#id, { listen } = told;
+    this.#address = address;
+    this._connectionKey = address === null || typeof address === 'string' ? `-1:${address}:-1` : `${address.family.slice(-1)}:${address.address}:${Number(port ?? 0)}`;
+    this._handle = handle;
     if (listen.hasSubscribers) listen.asyncEnd.publish({ server: this });
     process.nextTick(() => { if (this.#id === id) this.emit('listening'); });
-    return this;
+  }
+  // In a worker of node:cluster: the primary process has the socket. It gives it to the workers, or
+  // each of them connections in turn.
+  #share(clusterServer, options, failed) {
+    const { path, fd, backlog, readableAll, writableAll } = options, id = this.#id, port = path === undefined ? Number(options.port ?? 0) : -1;
+    const host = options.host === 'localhost' ? '127.0.0.1' : options.host, address = path ?? (host || null);
+    const asked = { address, port, addressType: port < 0 ? -1 : isIPv6(host) ? 6 : 4, fd, flags: options.ipv6Only ? 1 : 0, backlog, readableAll, writableAll };
+    clusterServer(this, asked, (error, given, { sockname, leave }) => {
+      if (this.#id !== id) { given?.close(); return void leave?.(); }
+      if (error) {
+        const wrong = require('bao:errno').failure(error, 'bind', { address, ...(port >= 0 && { port }) });
+        wrong.message += port >= 0 ? ` ${address}:${port}` : ` ${address}`;
+        return failed(wrong);
+      }
+      if (given) {
+        try { this.#open({ fd: given.fd }, asked); } catch (wrong) { leave(); return failed(wrong); }
+        this.#given = true;
+        this.#shared = { leave };
+        return;
+      }
+      this.#given = true;
+      this.#shared = { leave, timer: setInterval(() => {}, 2 ** 30) };
+      if (!this.#ref) this.#shared.timer.unref();
+      this.#opened(sockname ?? path, new ServerHandle(-1, this), asked);
+    });
+  }
+  #shared; // with the primary process: how to leave it, and what keeps this program going
+  // A connection that the primary process hands over, or false when there is no room for it.
+  _take({ fd }) {
+    if (typeof this.maxConnections === 'number' && this.#sockets.size >= this.maxConnections && !this.dropMaxConnection) return false;
+    const id = nextId(), tls = this._tls(this.#options), [peer, local] = [true, false].map((far) => { const at = nameOf(fd, far); return at?.family ? at : undefined; });
+    __bao_queue(id, ADOPT, fd * 4 + (tls ? 3 : 2), tls || 'taken');
+    this.#arrived(id, tls ? undefined : fd, peer, local);
+    return true;
+  }
+  #arrived(id, fd, peer = { address: undefined, port: undefined, family: undefined }, local) {
+    const { blockList } = this.#options;
+    if (blockList && peer.address && blockList.check(peer.address, `ipv${isIP(peer.address)}`)) return void dropConnection(id);
+    if (typeof this.maxConnections === 'number' && this.#sockets.size >= this.maxConnections) {
+      dropConnection(id);
+      return void this.emit('drop', local && { localAddress: local.address, localPort: local.port, localFamily: local.family, remoteAddress: peer.address, remotePort: peer.port, remoteFamily: peer.family });
+    }
+    const { noDelay, keepAlive, keepAliveInitialDelay, highWaterMark } = this.#options;
+    const socket = this._make({ id, fd, peer, allowHalfOpen: this.allowHalfOpen, server: this, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark });
+    if (local?.family) socket._isAt(local);
+    this.#sockets.add(socket);
+    // Node would not have taken this one any more: the program is not to fall over what becomes of it.
+    if (this.#leaving) socket.on('error', () => {});
+    if (this.pauseOnConnect) socket.pause();
+    if (told.server.hasSubscribers) told.server.publish({ socket });
+    this._announce(socket);
+    if (!this.pauseOnConnect) socket.read(0);
   }
   _tls() {}
   _make(options) { return new Socket(options); }
@@ -581,7 +685,7 @@ class Server extends EventEmitter {
   _resecure(text) { if (this.#id) __bao_queue(this.#id, RESECURE, 0, text); }
   _gone(socket) { this.#sockets.delete(socket); this.#over(); }
   #over() {
-    if (!this.#closing || this.#leaving || this.#sockets.size) return;
+    if (!this.#closing || this.#leaving || this.#sockets.size || this.#waiting) return;
     this.#closing = false;
     process.nextTick(() => this.emit('close'));
   }
@@ -592,20 +696,45 @@ class Server extends EventEmitter {
       return this;
     }
     if (callback) this.once('close', callback);
-    __bao_queue(this.#id, UNLISTEN);
-    this.#leaving = this.#id; // connections may still come, until it has CLOSED
+    const shared = this.#shared;
+    this.#shared = undefined;
+    shared?.leave();
+    if (shared?.timer) clearInterval(shared.timer);
+    else if (this._handle) { __bao_queue(this.#id, UNLISTEN); this.#leaving = this.#id; } // connections may still come, until it has CLOSED
     this.#id = 0;
-    if (typeof this.#address === 'string') host.removeSocket(socketPath(this.#address));
+    if (typeof this.#address === 'string' && !this.#given) host.removeSocket(socketPath(this.#address));
     this.#address = this._handle = null;
     this.#closing = true;
+    this.#waiting = this.#workers.size;
+    for (const list of this.#workers) list.close(() => { this.#waiting--; this.#over(); });
     this.#over();
     return this;
   }
   get listening() { return this.#id !== 0; }
   address() { return this.#address; }
-  getConnections(callback) { process.nextTick(callback, null, this.#sockets.size); return this; }
-  ref() { this.#ref = true; if (this.#id) __bao_hold(this.#id, true); return this; }
-  unref() { this.#ref = false; if (this.#id) __bao_hold(this.#id, false); return this; }
+  get _workers() { return [...this.#workers]; }
+  // A program that has got connections of this server; `list` asks it for them (js/bao/channel.js).
+  _setupWorker(list) { this.#workers.add(list); list.once('exit', () => this.#workers.delete(list)); }
+  getConnections(callback) {
+    let left = this.#workers.size, all = this.#sockets.size, failed = false;
+    if (!left) process.nextTick(callback, null, all);
+    for (const list of this.#workers) {
+      list.getConnections((error, count) => {
+        if (failed) return;
+        if (error) { failed = true; return void callback(error); }
+        all += count;
+        if (--left === 0) callback(null, all);
+      });
+    }
+    return this;
+  }
+  ref() { return this.#hold(true); }
+  unref() { return this.#hold(false); }
+  #hold(on) {
+    this.#ref = on;
+    if (this.#shared?.timer) this.#shared.timer[on ? 'ref' : 'unref'](); else if (this.#id) __bao_hold(this.#id, on);
+    return this;
+  }
   [Symbol.asyncDispose]() { return new Promise((resolve) => this.close(() => resolve())); }
 }
 
@@ -619,14 +748,18 @@ const checkListen = (options, args) => {
   if (path !== undefined) { if (typeof path !== 'string') wrong(); return; }
   if (!('port' in options)) wrong('must have the property "port" or "path"');
 };
-const bind = ({ port, host, path, reusePort, exclusive, fd, readableAll, writableAll }, open) => {
+const bind = ({ port, host, path, reusePort, fd, readableAll, writableAll }, open) => {
   if (typeof port === 'number' || typeof port === 'string') path = undefined;
-  if (fd !== undefined) throw Object.assign(new Error('listen EINVAL: invalid argument'), { errno: -22, code: 'EINVAL', syscall: 'listen' });
-  const sharing = exclusive ? undefined : globalThis.__bao_internal.sharing; // in a worker of node:cluster
-  port = Number(port ?? 0) || (path ? 0 : sharing?.port() ?? 0);
+  if (fd !== undefined) {
+    try {
+      const real = open(`#${fd}`, 0), { path: name, address, family } = nameOf(fd) ?? {};
+      return { address: family ? { address, family, port: real } : name };
+    } catch (error) { throw systemError(error.message, 'listen'); }
+  }
+  port = Number(port ?? 0);
   if (path === undefined && !(port >= 0 && port < 65536)) throw Object.assign(new RangeError(`options.port should be >= 0 and < 65536. Received ${port}.`), { code: 'ERR_SOCKET_BAD_PORT' });
   const attempt = (name) => {
-    try { return open((sharing || reusePort) && !path ? `+${name}` : name, port); } catch (error) { throw systemError(error.message, 'listen', path ? { address: path } : { address: host ?? '::', port }); }
+    try { return open(reusePort && !path ? `+${name}` : name, port); } catch (error) { throw systemError(error.message, 'listen', path ? { address: path } : { address: host ?? '::', port }); }
   };
   if (path) {
     attempt(socketPath(String(path)));
@@ -786,3 +919,4 @@ module.exports = {
 };
 Object.defineProperty(module.exports, '_tls', { value: { codeOfRefusal, wrongVersion } }); // for node:tls
 Object.assign(globalThis.__bao_internal, { netBind: bind, netNormalize: normalize, socketPath });
+Object.assign(globalThis.__bao_internal, { Native });

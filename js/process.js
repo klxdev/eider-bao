@@ -323,7 +323,7 @@ const makeFinalization = () => {
   return { register: register('exit'), registerBeforeExit: register('beforeExit'), unregister(object) { for (const event of ['exit', 'beforeExit']) for (const ref of kept[event]) if ([undefined, object].includes(ref.deref())) drop(event, ref); } };
 };
 const process = {
-  title: 'bao', argv: [execPath, ...programArguments], argv0: 'bao', execPath, execArgv: nodeOptions, env: environment,
+  title: 'bao', argv: [execPath, ...programArguments], get argv0() { return textAt('/proc/self/cmdline').split('\0', 1)[0] || 'bao'; }, execPath, execArgv: nodeOptions, env: environment,
   pid: __bao_system('pid'), get ppid() { return __bao_system('ppid'); }, debugPort: 9229, domain: null, platform: 'linux', arch: __bao_system('arch'), version: `v${VERSIONS.node}`, versions: VERSIONS, release: { name: 'node' },
   get stdin() { return standard.stdin(); },
   get stdout() { return standard.stdout(); },

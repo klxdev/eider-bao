@@ -87,11 +87,11 @@ const SIGNAL: i32 = 14 // id: which signal, number: 1 to be told of it, 0 to let
 
 const WRITE: i32 = 16 // id, number: connection, texts: the kind of piece (a digit), the piece
 const CONNECT: i32 = 17 // id, number: port, or -1 for a WebSocket, text: where to (sockets.ei)
-const LISTEN: i32 = 18 // id, number: what serve.listen answered, text: as for SERVE
+const LISTEN: i32 = 18 // id, number: what serve.listen answered, text: as for SERVE, or "raw" if JavaScript only wants the descriptors of the connections
 const UNLISTEN: i32 = 19 // id of a LISTEN
 const MORE: i32 = 20 // id of a socket that is ready for its next piece
 const WORKER: i32 = 23 // id, number: what __bao_worker answered; settles with its exit code
-const ADOPT: i32 = 22 // id, number: a descriptor times 4, plus 0 to read, 1 to write, 2 for both, 3 for the server's side of TLS with text: as for LISTEN
+const ADOPT: i32 = 22 // id, number: a descriptor times 4, plus 0 to read, 1 to write, 2 for both (with a text it is a connection, of which JavaScript is told more), 3 for the server's side of TLS with text: as for LISTEN
 const RESECURE: i32 = 24 // id of a LISTEN, text: as for LISTEN, for the connections from now on; nothing for no TLS
 
 const NEVER: i64 = 9223372036854775807
@@ -137,6 +137,7 @@ type Loop = {
     lines: Map[i64, Line], // connections, until they are closed
     listeners: Map[i64, serve.Server],
     acceptors: Map[i64, sockets.Acceptor], // of the listeners that speak TLS
+    raw: Map[i64, bool], // listeners whose connections JavaScript passes on
     workers: Map[i64, Task[()]], // their threads, until they have ended
     loose: Map[i64, bool], // lines and listeners that do not keep the program alive
 }
@@ -266,7 +267,7 @@ impl Loop {
                 let (l, how) = (sockets.line(), text(0))
                 let (tell, settle) = (self.tell(), self.settler())
                 self.lines.insert(id, Line(l, List[spawn(|| -> () {
-                    if number % 4 == 3 { sockets.secured(id, (number / 4) as i32, how, l, tell, settle) } else { sockets.pipe(id, (number / 4) as i32, (number % 4) as i32, l, tell, settle) }
+                    if number % 4 == 3 { sockets.secured(id, (number / 4) as i32, how, l, tell, settle) } else if how.len() > 0 { sockets.taken(id, (number / 4) as i32, l, tell, settle) } else { sockets.pipe(id, (number / 4) as i32, (number % 4) as i32, l, tell, settle) }
                 })]))
             } else if kind == RESECURE {
                 let tls = text(0)
@@ -286,7 +287,7 @@ impl Loop {
                 let events = self.events
                 let socket = (number / 65536) as i32
                 let tls = text(0)
-                if tls.len() > 0 {
+                if bytes.eq(tls, "raw".bytes()) { self.raw.insert(id, true) } else if tls.len() > 0 {
                     match sockets.acceptor(tls) {
                         Ok(a) => { self.acceptors.insert(id, a) }
                         Err(e) => { unsafe { bao_fail("cannot start the server: {e}".bytes()) } }
@@ -516,15 +517,19 @@ impl Loop {
                 let near = sockets.near(s)
                 self.requests += 1
                 let line = -self.requests
-                let l = sockets.line()
-                let (tell, settle) = (self.tell(), self.settler())
                 let secure = self.acceptors.get(id)
-                self.lines.insert(line, Line(l, List[spawn(|| -> () { sockets.accepted(line, s, secure, l, tell, settle) })]))
+                if self.raw.get(id).is_none() {
+                    let l = sockets.line()
+                    let (tell, settle) = (self.tell(), self.settler())
+                    self.lines.insert(line, Line(l, List[spawn(|| -> () { sockets.accepted(line, s, secure, l, tell, settle) })]))
+                }
                 let mut who = bytes.from_i64(line)
                 who.push(0)
                 bytes.append(inout who, peer)
                 who.push(0)
                 bytes.append(inout who, near)
+                who.push(0)
+                if secure.is_none() { bytes.append(inout who, bytes.from_i64(s as i64)) }
                 unsafe { bao_event(id, sockets.ACCEPTED, who) }
             }
             Engine => {}
@@ -598,7 +603,7 @@ impl Loop {
 }
 
 fn new() -> Loop {
-    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
+    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
 }
 
 /// The main thread's loop. It ends the process: tasks may still be waiting, and returning would

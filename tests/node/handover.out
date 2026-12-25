@@ -1,0 +1,16 @@
+{
+  map: Map(1) { 'a' => { b: 1 } },
+  big: 12n,
+  bytes: Uint8Array(2) [ 1, 2 ],
+  date: 1970-01-01T00:00:00.000Z
+}
+from the child
+this one too
+udp hello
+exit 3 null
+ETIMEDOUT SIGTERM null
+ENOBUFS true
+named ENOENT
+4 why
+port true
+unix true

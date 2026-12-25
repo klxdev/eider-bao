@@ -1,7 +1,9 @@
 // Starting programs with any number of streams, the channel between a program and one it forked,
 // and ports that several programs share. js/node/child_process.js and js/bao/channel.js use these
 // through host/files.cpp.
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -9,11 +11,14 @@
 #include <string>
 #include <vector>
 #include <fcntl.h>
+#include <grp.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <spawn.h>
+#include <sys/pidfd.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace bao {
@@ -29,9 +34,72 @@ static std::vector<std::string> partsOf(const std::string& text)
     return parts;
 }
 
+// As posix_spawn, for a program that is to run as another user or group, which that cannot do.
+// Between fork and exec there are only calls that are allowed there.
+static int startAs(pid_t& pid, const char* file, char** arguments, char** variables, const std::vector<int>& theirs, const std::string& directory, bool detached, const std::string& user, const std::string& group)
+{
+    int report[2];
+    if (pipe2(report, O_CLOEXEC))
+        return errno;
+    // Out of the way of the numbers that the child fills.
+    int out = fcntl(report[1], F_DUPFD_CLOEXEC, static_cast<int>(theirs.size()));
+    close(report[1]);
+    uid_t uid = static_cast<uid_t>(atoll(user.c_str()));
+    gid_t gid = static_cast<gid_t>(atoll(group.c_str()));
+    sigset_t all, before, none;
+    sigfillset(&all);
+    sigemptyset(&none);
+    pthread_sigmask(SIG_SETMASK, &all, &before); // no handler of ours runs in the child
+    pid = out < 0 ? -1 : fork();
+    int error = errno;
+    if (!pid) {
+        for (int n = 1; n < NSIG; n++) {
+            if (n != SIGKILL && n != SIGSTOP)
+                signal(n, SIG_DFL);
+        }
+        bool fine = !detached || setsid() >= 0;
+        for (int i = 0; fine && i < static_cast<int>(theirs.size()); i++) {
+            if (theirs[i] >= 0)
+                fine = dup2(theirs[i], i) >= 0;
+            else if (int flags = fcntl(i, F_GETFD); i > 2 && flags >= 0)
+                fcntl(i, F_SETFD, flags & ~FD_CLOEXEC);
+        }
+        fine = fine && (directory.empty() || !chdir(directory.c_str()));
+        // Our other groups are not the other user's. Without the right to drop them it goes on, as in Node.
+        int kept = errno;
+        setgroups(0, nullptr);
+        errno = kept;
+        fine = fine && (group.empty() || !setgid(gid)) && (user.empty() || !setuid(uid));
+        if (fine) {
+            sigprocmask(SIG_SETMASK, &none, nullptr);
+            execve(file, arguments, variables);
+        }
+        int why = errno;
+        [[maybe_unused]] ssize_t told = write(out, &why, sizeof why);
+        _exit(127);
+    }
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    if (out >= 0)
+        close(out);
+    if (pid > 0) {
+        error = 0;
+        ssize_t n;
+        do n = read(report[0], &error, sizeof error);
+        while (n < 0 && errno == EINTR);
+        if (n > 0)
+            waitpid(pid, nullptr, 0);
+        else
+            error = 0;
+    }
+    close(report[0]);
+    return error;
+}
+
 // `what`, each part ended by a NUL: how many streams, each one ("pipe", "duplex", "ignore",
 // "inherit" or a descriptor), 1 to detach, the directory or nothing, how many variables, the
-// variables, the arguments. Answers the process and our end of each stream, -1 for none.
+// variables, the arguments with the name that the program goes by first. After the directory come
+// the user and the group, or nothing for ours, and the program. Answers the process and our end of
+// each stream, -1 for none.
 //
 // posix_spawn gives the child its descriptors by itself, so none can leak into another program
 // that starts at the same time.
@@ -62,6 +130,9 @@ int64_t spawnProgram(const std::string& what, std::string& answer)
                 error = errno;
                 continue;
             }
+            // Room for as much as in the sockets that Node uses: some programs wait for others to read.
+            if (kind == "pipe")
+                fcntl(pair[0], F_SETPIPE_SZ, 262144);
             bool input = i == 0 && kind == "pipe";
             ours[i] = pair[input ? 1 : 0];
             theirs[i] = lift(pair[input ? 0 : 1]);
@@ -74,7 +145,7 @@ int64_t spawnProgram(const std::string& what, std::string& answer)
             theirs[i] = lift(atoi(kind.c_str()));
     }
     bool detached = !next().empty();
-    std::string directory = next();
+    std::string directory = next(), user = next(), group = next(), name = next();
     std::vector<char*> variables, arguments;
     std::string path = "/usr/local/bin:/bin:/usr/bin";
     for (int n = atoi(next().c_str()); n > 0 && at < parts.size(); n--, at++) {
@@ -111,16 +182,20 @@ int64_t spawnProgram(const std::string& what, std::string& answer)
         posix_spawnattr_setsigmask(&attributes, &none);
         posix_spawnattr_setsigdefault(&attributes, &all);
         posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSCHEDULER | (detached ? POSIX_SPAWN_SETSID : 0)));
+        auto launch = [&](const char* file, char** list) {
+            if (!user.empty() || !group.empty())
+                return startAs(pid, file, list, variables.data(), theirs, directory, detached, user, group);
+            return posix_spawn(&pid, file, &actions, &attributes, list, variables.data());
+        };
         auto start = [&](std::string file) {
-            error = posix_spawn(&pid, file.c_str(), &actions, &attributes, arguments.data(), variables.data());
+            error = launch(file.c_str(), arguments.data());
             if (error == ENOEXEC) { // a script without #!, as a shell does it
                 std::string shell = "/bin/sh";
                 std::vector<char*> script { shell.data(), file.data() };
                 script.insert(script.end(), arguments.begin() + 1, arguments.end());
-                error = posix_spawn(&pid, shell.c_str(), &actions, &attributes, script.data(), variables.data());
+                error = launch(shell.c_str(), script.data());
             }
         };
-        std::string name = arguments[0];
         if (name.find('/') != std::string::npos)
             start(name);
         else {
@@ -159,12 +234,134 @@ int64_t spawnProgram(const std::string& what, std::string& answer)
     return 0;
 }
 
-// Sends what fits at once, or with `wait` everything. How much was sent.
-int64_t sendOn(int fd, const std::string& data, bool wait)
+// Runs a program to its end. `what`: a time limit in ms or 0, how much it may write or -1, the
+// signal that stops it when that is too much, and what spawnProgram takes. Answers the process,
+// its code, the signal that ended it and the system's error number, then for each stream how much
+// came from it, or -1 for none; a NUL; and what came.
+int64_t runProgram(const std::string& what, const std::string& input, std::string& answer)
+{
+    using Clock = std::chrono::steady_clock;
+    size_t at = 0;
+    auto next = [&]() -> long long {
+        size_t end = std::min(what.find('\0', at), what.size());
+        long long value = atoll(what.substr(at, end - at).c_str());
+        at = std::min(end + 1, what.size());
+        return value;
+    };
+    long long limit = next(), most = next();
+    int stop = static_cast<int>(next());
+    auto end = Clock::now() + std::chrono::milliseconds(limit);
+    std::string started;
+    if (int64_t failed = spawnProgram(what.substr(at), started); failed < 0)
+        return failed;
+
+    struct Stream {
+        int fd;
+        bool read;
+        std::string got;
+    };
+    std::vector<Stream> streams;
+    char* rest = nullptr;
+    pid_t pid = static_cast<pid_t>(strtol(started.c_str(), &rest, 10));
+    while (*rest) {
+        int fd = static_cast<int>(strtol(rest, &rest, 10));
+        if (fd >= 0)
+            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        streams.push_back({ fd, fd >= 0 && !streams.empty(), { } });
+    }
+    auto shut = [](Stream& s) {
+        if (s.fd >= 0)
+            close(s.fd);
+        s.fd = -1;
+    };
+    int watch = pidfd_open(pid, 0), status = 0, error = 0;
+    bool ended = false;
+    long long total = 0;
+    size_t sent = 0;
+    auto fail = [&](int why) {
+        error = why;
+        for (Stream& s : streams)
+            shut(s);
+        if (!ended && kill(pid, stop) && errno != ESRCH)
+            kill(pid, SIGKILL);
+    };
+    if (input.empty())
+        shut(streams[0]);
+    std::vector<char> room(65536);
+    while (true) {
+        std::vector<pollfd> list;
+        for (Stream& s : streams) {
+            if (s.fd >= 0)
+                list.push_back({ s.fd, static_cast<short>(s.read ? POLLIN : POLLOUT), 0 });
+        }
+        if (ended && list.empty())
+            break;
+        if (!ended && watch >= 0)
+            list.push_back({ watch, POLLIN, 0 });
+        long long left = limit > 0 && !error ? std::max<long long>(0, std::chrono::ceil<std::chrono::milliseconds>(end - Clock::now()).count()) : -1;
+        // Without a descriptor for the process it is looked for now and then.
+        long long wait = watch < 0 && !ended && (left < 0 || left > 5) ? 5 : left;
+        poll(list.data(), list.size(), static_cast<int>(std::min<long long>(wait, 1000000000)));
+        for (Stream& s : streams) {
+            if (s.fd < 0)
+                continue;
+            if (!s.read) {
+                ssize_t n = write(s.fd, input.data() + sent, std::min<size_t>(input.size() - sent, 65536));
+                if (n > 0)
+                    sent += static_cast<size_t>(n);
+                // One that does not read its input is no error.
+                if (sent == input.size() || (n < 0 && errno != EAGAIN && errno != EINTR))
+                    shut(s);
+                continue;
+            }
+            ssize_t n = read(s.fd, room.data(), room.size());
+            if (n > 0) {
+                s.got.append(room.data(), static_cast<size_t>(n));
+                total += n;
+                if (most >= 0 && total > most) {
+                    fail(ENOBUFS);
+                    break;
+                }
+            } else if (!n || (errno != EAGAIN && errno != EINTR))
+                shut(s);
+        }
+        if (!ended && waitpid(pid, &status, WNOHANG) == pid)
+            ended = true;
+        if (!error && limit > 0 && Clock::now() >= end && !(ended && std::ranges::all_of(streams, [](const Stream& s) { return s.fd < 0; })))
+            fail(ETIMEDOUT);
+    }
+    if (watch >= 0)
+        close(watch);
+    answer = std::to_string(pid) + " " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : 0) + " " + std::to_string(WIFSIGNALED(status) ? WTERMSIG(status) : 0) + " " + std::to_string(error);
+    for (Stream& s : streams)
+        answer += " " + std::to_string(s.read ? static_cast<long long>(s.got.size()) : -1);
+    answer += '\0';
+    for (Stream& s : streams)
+        answer += s.got;
+    return 0;
+}
+
+// Sends what fits at once, or with `wait` everything. How much was sent. `gift`, if it is not
+// negative, is a descriptor that goes along with the first byte.
+int64_t sendOn(int fd, const std::string& data, bool wait, int gift)
 {
     size_t done = 0;
     while (done < data.size()) {
-        ssize_t n = send(fd, data.data() + done, data.size() - done, MSG_NOSIGNAL | MSG_DONTWAIT);
+        iovec part { const_cast<char*>(data.data()) + done, data.size() - done };
+        msghdr message { };
+        message.msg_iov = &part;
+        message.msg_iovlen = 1;
+        alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = { };
+        if (gift >= 0 && !done) {
+            message.msg_control = control;
+            message.msg_controllen = sizeof control;
+            cmsghdr* head = CMSG_FIRSTHDR(&message);
+            head->cmsg_level = SOL_SOCKET;
+            head->cmsg_type = SCM_RIGHTS;
+            head->cmsg_len = CMSG_LEN(sizeof(int));
+            memcpy(CMSG_DATA(head), &gift, sizeof gift);
+        }
+        ssize_t n = sendmsg(fd, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (n >= 0)
             done += static_cast<size_t>(n);
         else if (errno == EAGAIN) {
@@ -176,6 +373,61 @@ int64_t sendOn(int fd, const std::string& data, bool wait)
             return -errno;
     }
     return static_cast<int64_t>(done);
+}
+
+// What there is to read, after the descriptors that came with it and a NUL: only the NUL if there is
+// nothing yet, and nothing at all at the end.
+int64_t receiveOn(int fd, std::string& answer)
+{
+    std::vector<char> room(65536);
+    alignas(cmsghdr) char control[CMSG_SPACE(64 * sizeof(int))];
+    iovec part { room.data(), room.size() };
+    msghdr message { };
+    message.msg_iov = &part;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof control;
+    ssize_t n;
+    do n = recvmsg(fd, &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+    while (n < 0 && errno == EINTR);
+    if (n < 0 && errno != EAGAIN)
+        return errno == ECONNRESET ? 0 : -errno;
+    if (!n)
+        return 0;
+    if (n > 0) {
+        for (cmsghdr* head = CMSG_FIRSTHDR(&message); head; head = CMSG_NXTHDR(&message, head)) {
+            if (head->cmsg_level != SOL_SOCKET || head->cmsg_type != SCM_RIGHTS)
+                continue;
+            for (size_t i = 0; i < (head->cmsg_len - CMSG_LEN(0)) / sizeof(int); i++) {
+                int got;
+                memcpy(&got, CMSG_DATA(head) + i * sizeof got, sizeof got);
+                answer += (answer.empty() ? "" : " ") + std::to_string(got);
+            }
+        }
+    }
+    answer += '\0';
+    if (n > 0)
+        answer.append(room.data(), static_cast<size_t>(n));
+    return 0;
+}
+
+// Listens on a socket that is there already: as sharedPort.
+int64_t givenPort(int fd)
+{
+    int on = 0;
+    socklen_t size = sizeof on;
+    if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &on, &size))
+        return -EINVAL;
+    if (!on && listen(fd, 1024))
+        return -errno;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    sockaddr_storage at { };
+    size = sizeof at;
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&at), &size))
+        return -errno;
+    in_port_t port = at.ss_family == AF_INET6 ? reinterpret_cast<sockaddr_in6&>(at).sin6_port : at.ss_family == AF_INET ? reinterpret_cast<sockaddr_in&>(at).sin_port : 0;
+    return static_cast<int64_t>(fd) * 65536 + ntohs(port);
 }
 
 // Another descriptor for the same thing. Neither goes to programs that this one starts.

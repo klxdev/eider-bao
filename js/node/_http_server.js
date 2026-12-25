@@ -223,6 +223,7 @@ function connectionListener(socket) {
   const server = this;
   // It was on its way when the server closed them all.
   if (server[kCut] && !server.listening) return void socket.destroy();
+  socket.server = server; // also when it is a program that says there is a connection
   const parser = parsers.alloc();
   const state = {
     server, socket, parser, incoming: [], outgoing: [], waiting: 0, requests: 0, keeping: false, paused: false,

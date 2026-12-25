@@ -27,7 +27,9 @@ static thread_local std::string answer;
 namespace bao {
 int64_t cipherCall(const std::string& head, const std::string& body, std::string& out);
 int64_t spawnProgram(const std::string& what, std::string& answer);
-int64_t sendOn(int fd, const std::string& data, bool wait);
+int64_t runProgram(const std::string& what, const std::string& input, std::string& answer);
+int64_t receiveOn(int fd, std::string& answer);
+int64_t sendOn(int fd, const std::string& data, bool wait, int gift);
 int64_t duplicate(int fd);
 int64_t codecStep(int64_t id);
 int64_t sharedPort(const std::string& host, int port, bool listening);
@@ -39,6 +41,7 @@ enum Call {
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
     ChDir = 50, CopyTree, CopyOver, SocketPair, Priority, CodecStep, ListKinds, MkSTemp,
+    Run, Receive, // host/spawn.cpp
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -329,10 +332,14 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
         return listKinds(path);
     case Spawn:
         return bao::spawnProgram(path, answer);
-    case Send: { // path: the descriptor, and 1 to wait until everything is sent
-        char* wait = nullptr;
-        int to = static_cast<int>(strtol(path.c_str(), &wait, 10));
-        return bao::sendOn(to, data, *wait);
+    case Run:
+        return bao::runProgram(path, data, answer);
+    case Receive:
+        return bao::receiveOn(fd, answer);
+    case Send: { // path: the descriptor, 1 to wait until everything is sent, and one that goes along
+        int to = -1, wait = 0, gift = -1;
+        sscanf(path.c_str(), "%d %d %d", &to, &wait, &gift);
+        return bao::sendOn(to, data, wait, gift);
     }
     case Duplicate:
         return bao::duplicate(fd);

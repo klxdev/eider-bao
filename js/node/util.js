@@ -171,7 +171,9 @@ const getCallSites = (count = 8, options) => {
   });
 };
 
+const { getSystemErrorName, getSystemErrorMessage, getSystemErrorMap } = require('bao:errno');
 module.exports = {
+  getSystemErrorName, getSystemErrorMessage, getSystemErrorMap,
   isPartialDeepStrictEqual: (a, b) => isPartialDeepEqual(a, b), parseEnv, convertProcessSignalToExitCode, getCallSites, inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, _extend: (target, source) => (source !== null && typeof source === 'object' ? Object.assign(target, source) : target), deprecate, debuglog, debug: debuglog, types, styleText,
   isDeepStrictEqual: (a, b) => isDeepEqual(a, b), stripVTControlCharacters: (text) => String(text).replace(/[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g, ''),
   toUSVString: (text) => String(text).toWellFormed(), aborted: (signal) => new Promise((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true }))),
