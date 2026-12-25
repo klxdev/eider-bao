@@ -1,0 +1,127 @@
+# Builds the archives that people install, on an old distribution, and installs them on others with
+# install.sh. For a tag v<version> it then publishes them as that release:
+#
+#   git tag v0.0.1 && git push origin v0.0.1
+name: Release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: [install.sh, scripts/pack.sh, .github/workflows/release.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    container:
+      image: almalinux:9
+      options: --init
+    env:
+      EIDER_VERSION: 0.10.7
+    steps:
+      - name: Install build tools
+        run: |
+          dnf install -y epel-release dnf-plugins-core
+          dnf config-manager --set-enabled crb
+          dnf install -y --allowerasing git clang lld gcc-toolset-14 gcc-toolset-14-libatomic-devel cmake ninja-build make ruby python3 perl openssl curl findutils diffutils gawk which procps-ng tar gzip binutils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Eider
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 5 -o /tmp/install.sh "https://raw.githubusercontent.com/klxdev/eider-lang/v$EIDER_VERSION/install.sh"
+          sh /tmp/install.sh --version "$EIDER_VERSION" --toolchain-version "$EIDER_VERSION"
+          echo "$HOME/.eider/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: scripts/build.sh
+      - name: The tag is the version that bao says
+        if: github.ref_type == 'tag'
+        run: '[ "v$(build/bao -v)" = "$GITHUB_REF_NAME" ]'
+      - name: Test
+        run: tests/test.sh
+      - name: Pack
+        run: scripts/pack.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.arch }}
+          path: build/release/
+          retention-days: 3
+  install:
+    needs: build
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        image: ["almalinux:9", "debian:12", "ubuntu:22.04", "ubuntu:24.04", "fedora:44", "archlinux:latest"]
+        exclude:
+          - { arch: aarch64, image: "archlinux:latest" } # there is no such image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-${{ matrix.arch }}
+          path: releases/latest/download
+      - name: Install on ${{ matrix.image }}
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          (cd releases/latest/download && sha256sum *.tar.gz > SHA256SUMS)
+          cat > inside.sh <<'END'
+          set -e
+          command -v curl > /dev/null || { apt-get update -qq; apt-get install -y -qq curl; } > /dev/null 2>&1
+          BAO_RELEASES=file:///here/releases sh /here/install.sh
+          cd /tmp
+          echo 'import { createHash } from "node:crypto"; const text: string = "a"; console.log("works", process.versions.bao, createHash("sha256").update(text).digest("hex").slice(0, 8));' > hello.ts
+          ~/.bao/bin/bao hello.ts
+          ~/.bao/bin/bao build hello.ts --compile --outfile hello
+          ./hello
+          END
+          docker run --rm -v "$PWD:/here:ro" "$IMAGE" sh /here/inside.sh | tee output
+          [ "$(grep -c '^works .* ca978112$' output)" = 2 ]
+  publish:
+    if: github.ref_type == 'tag'
+    needs: install
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: files
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd files
+          sha256sum bao-linux-*.tar.gz | tee SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" = 2 ]
+          raw=https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME
+          cat > ../notes.md <<END
+          For Linux on x86-64 and ARM (aarch64), with glibc 2.34 or newer. bao is early: it runs small programs and services, but it is not ready for real work.
+
+          \`\`\`console
+          \$ curl -fsSL $raw/install.sh | sh -s -- --version ${GITHUB_REF_NAME#v}
+          \`\`\`
+
+          Or unpack an archive below and put its \`bao\` where you like; it needs no other file. The licences of what is in it are beside it. [What works](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/README.md#what-works)
+          END
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "bao ${GITHUB_REF_NAME#v}" --notes-file ../notes.md bao-linux-*.tar.gz SHA256SUMS
+  published:
+    needs: publish
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - name: Install as the README says
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/install.sh" | sh
+          [ "v$(~/.bao/bin/bao -v)" = "$GITHUB_REF_NAME" ]

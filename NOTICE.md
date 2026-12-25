@@ -23,13 +23,18 @@ this repository's code and links it. The published engine (`engine/fetch.sh`) is
 [codecs/pin.sh](codecs/pin.sh). zlib is under the zlib licence, Brotli under the MIT licence, and zstd under
 its BSD licence, one of the two it offers. The build puts their texts in `codecs/out/licences`.
 
+TLS and `node:crypto` use **AWS-LC**, linked statically from the Eider toolchain. It is under the Apache
+License 2.0 or the ISC licence, and parts of it are under others: [licences/aws-lc](licences/aws-lc) lists them.
+
+A release of bao has all these texts in `licences`, beside this file.
+
 ## Programs made with `bao build --compile`
 
 Such an executable is `bao` with your program at its end, so whoever you give it to gets
-JavaScriptCore, ICU and the compression libraries too. Your program keeps its own licence, but for these parts:
+JavaScriptCore, ICU, AWS-LC and the compression libraries too. Your program keeps its own licence, but for these parts:
 
 - say that the executable contains them, and pass on this file and the licences in `engine/out/licences`
-  (which the published engine has too) and `codecs/out/licences`;
+  (which the published engine has too), `codecs/out/licences` and `licences`;
 - say where their sources are: `engine/pin.sh`, `engine/patches` and `engine/build.sh` of the version of
   bao that you used;
 - let the people who get it change JavaScriptCore and use the result with your program. They can build

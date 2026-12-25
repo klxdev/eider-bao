@@ -6,6 +6,25 @@ A JavaScript and TypeScript runtime in the style of [Bun](https://bun.com), writ
 **Early: it runs small programs and services, but it is not ready for real work.** The
 [open issues](https://github.com/klxdev/eider-bao/issues) are the roadmap.
 
+## Installing
+
+For Linux on x86-64 or ARM (aarch64), with glibc 2.34 or newer: Debian 12, Ubuntu 22.04, Fedora 35,
+RHEL 9, and later ones.
+
+```console
+$ curl -fsSL https://raw.githubusercontent.com/klxdev/eider-bao/main/install.sh | sh
+```
+
+This puts `bao` into `~/.bao/bin` and says how to add that to your `PATH`. Run it again for a newer
+version; `| sh -s -- --version 0.0.1` installs a certain one, and `--dir` another place. To remove bao,
+delete `~/.bao`, where it also keeps its cache of packages.
+
+Or without a script: the [releases](https://github.com/klxdev/eider-bao/releases/latest) have
+`bao-linux-x86_64.tar.gz` and `bao-linux-aarch64.tar.gz`. Unpack one and put its `bao` where you like;
+it needs no other file.
+
+## Using it
+
 ```console
 $ bao add hono          # or `bao install`, for what package.json asks
 $ bao main.ts           # TypeScript and JSX, with no build step
