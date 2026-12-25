@@ -1,6 +1,6 @@
 // Constructors in the way of before `class`, on top of Node's classes.
-const { inherits } = require('util'), net = require('net'), http = require('http'), https = require('https'), { ChildProcess } = require('child_process'), crypto = require('crypto');
-for (const [name, Base, ...args] of [['Socket', net.Socket], ['Server', net.Server], ['http.Server', http.Server], ['http.Agent', http.Agent, { keepAlive: true }], ['https.Agent', https.Agent], ['ChildProcess', ChildProcess], ['Hash', crypto.Hash, 'sha1']]) {
+const { inherits } = require('util'), net = require('net'), http = require('http'), https = require('https'), { ChildProcess } = require('child_process');
+for (const [name, Base, ...args] of [['Socket', net.Socket], ['Server', net.Server], ['http.Server', http.Server], ['http.Agent', http.Agent, { keepAlive: true }], ['https.Agent', https.Agent], ['ChildProcess', ChildProcess]]) {
   function Own(...given) { Base.apply(this, given); this.own = true; }
   inherits(Own, Base);
   const it = new Own(...args), plain = name === 'ChildProcess' ? it : Base(...args);

@@ -49,7 +49,7 @@ jobs:
       image: fedora:44
       options: --init # something has to end the children of children
     env:
-      EIDER_VERSION: 0.10.7
+      EIDER_VERSION: 0.10.8
     steps:
       - name: Install build tools
         run: dnf install -y git clang gcc-c++ cmake ninja-build make ruby python3 perl openssl curl findutils diffutils gawk which procps-ng

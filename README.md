@@ -151,7 +151,7 @@ Two rules shape it:
 ## Building
 
 Linux on x86-64 or ARM (aarch64), tested on Fedora and AlmaLinux. Needs an [Eider](https://github.com/klxdev/eider-lang)
-toolchain (0.10.7 or newer), clang, CMake, Ninja, Ruby, Python 3, Perl, make and curl.
+toolchain (0.10.8 or newer), clang, CMake, Ninja, Ruby, Python 3, Perl, make and curl.
 
 ```console
 $ scripts/build.sh      # build/bao
