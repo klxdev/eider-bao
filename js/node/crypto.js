@@ -752,7 +752,9 @@ class DiffieHellman extends Exchange {
     if (typeof size === 'number') {
       if (size < 2) throw openssl('ERR_OSSL_DH_MODULUS_TOO_SMALL', '0280007E', 'Diffie-Hellman routines', 'modulus too small');
       if (bigOf(generator) <= 1n) throw openssl('ERR_OSSL_DH_BAD_GENERATOR', '02800065', 'Diffie-Hellman routines', 'bad generator');
-      prime = Buffer.from(cryptoNow(['@prime', '', size, 1], new Uint8Array(0), new Uint8Array(0)));
+      // What the prime is modulo a small number, so that the generator is one, as OpenSSL has it
+      const [step, rest] = { 2: [24, 23], 5: [60, 59] }[bigOf(generator)] ?? [12, 11];
+      prime = Buffer.from(cryptoNow(['@prime', '', size, 1], ...(size < 128 ? [new Uint8Array(0), new Uint8Array(0)] : [Uint8Array.of(step), Uint8Array.of(rest)])));
     } else prime = Buffer.from(copyOf(size, from));
     if (!prime.length) throw openssl('ERR_OSSL_DH_MODULUS_TOO_SMALL', '0280007E', 'Diffie-Hellman routines', 'modulus too small');
     this._set(prime, generator);

@@ -21,7 +21,8 @@ out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 export out bao=${BAO:-$here/../../build/bao} limit=${LIMIT:-20}
 bao=$(realpath "$bao")
 cd "$tests/test/parallel"
-# Three that pass only most of the time are not in the list: test-net-write-after-close.js (a socket hears a
+# Some that pass only most of the time are not in the list: test-http-writable-true-after-close.js (which of
+# two connections is heard first is up to threads here), test-net-write-after-close.js (a socket hears a
 # little later than in Node that its own end has gone out) and test-tls-fast-writing.js (it expects one
 # piece of data before the other end sees `drain`),
 # and test-tls-use-after-free-regression.js (a client that breaks off takes requests with it that the server

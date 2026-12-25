@@ -49,9 +49,32 @@ pub type Tell = fn(i64, i32, List[u8]) -> ()
 pub type Settle = fn(i64, Result[List[u8], String]) -> ()
 
 /// The loop's end of a connection. `more` asks a socket for its next piece.
-pub type Line = { pieces: chan.Channel[Piece], more: chan.Channel[bool] }
+pub type Line = { pieces: chan.Channel[Piece], more: chan.Channel[bool], shaking: sync.Lock[Shaking] }
+/// The socket whose TLS handshake is going on, or -1; and whether JavaScript has given it up.
+pub type Shaking = { fd: i32, over: bool }
 
-pub fn line() -> Line { Line(chan.unbounded(), chan.unbounded()) }
+pub fn line() -> Line { Line(chan.unbounded(), chan.unbounded(), sync.lock(Shaking(-1, false))) }
+
+/// Ends a handshake that is going on or still to come: nobody takes pieces then, `KILL` neither.
+pub fn stop_shaking(l: Line) uses net {
+    l.shaking.modify(|inout h: Shaking| -> () {
+        h.over = true
+        if h.fd >= 0 { quietly(net.shutdown(h.fd, net.SHUT_BOTH)) }
+    })
+}
+
+// Runs a handshake over `s` so that `stop_shaking` can end it.
+fn shake[T](l: Line, s: i32, run: fn() -> Result[T, String]) -> Result[T, String] {
+    let begins = l.shaking.modify(|inout h: Shaking| -> bool {
+        if h.over { return false }
+        h.fd = s
+        true
+    })
+    if !begins { return Err(String.from("the program has given the connection up")) }
+    let r = run()
+    l.shaking.modify(|inout h: Shaking| -> () { h.fd = -1 })
+    r
+}
 
 /// How often a connection that cannot be closed from outside looks whether it should end.
 const LOOK: i64 = 2000
@@ -457,7 +480,7 @@ pub fn accepted(id: i64, s: i32, tls: Option[Acceptor], l: Line, tell: Tell, set
     match tls {
         None => { socket(id, transport.plain(s), List.new(), l, tell, settle) }
         Some(accept) => {
-            match accept(s) {
+            match shake(l, s, || accept(s)) {
                 Ok((t, name)) => { socket(id, t, name, l, tell, settle) }
                 Err(e) => { refuse(id, s, e, l, tell, settle) }
             }
@@ -510,7 +533,7 @@ fn client_tls(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses 
 /// this machine to connect from, or nothing, with a byte 1 between them; each ended by a NUL.
 pub fn connect(id: i64, port: i32, to: List[u8], l: Line, tell: Tell, settle: Settle) uses ffi, net, io, fs, clock, threads {
     let parts = bytes.split(to, 0)
-    match open(parts, port) {
+    match open(parts, port, l) {
         Ok((t, note)) => { socket(id, t, note, l, tell, settle) }
         Err(e) => {
             l.pieces.close()
@@ -555,8 +578,8 @@ fn doubts(t: transport.Transport, parts: List[List[u8]]) -> List[u8] uses fs, cl
     }
 }
 
-fn open(parts: List[List[u8]], port: i32) -> Result[(transport.Transport, List[u8]), String] uses net, io, fs, clock {
-    let t = reach(parts, port)?
+fn open(parts: List[List[u8]], port: i32, l: Line) -> Result[(transport.Transport, List[u8]), String] uses net, io, fs, clock {
+    let t = reach(parts, port, l)?
     let note = doubts(t, parts)
     // A program with a check of its own for the name leaves the rest to us: nothing may reach it,
     // or be sent, when the chain is not good.
@@ -567,14 +590,17 @@ fn open(parts: List[List[u8]], port: i32) -> Result[(transport.Transport, List[u
     Ok((t, note))
 }
 
-fn reach(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String] uses net, io, fs, clock {
+fn reach(parts: List[List[u8]], port: i32, l: Line) -> Result[transport.Transport, String] uses net, io, fs, clock {
     let dl = time.after(time.seconds(120))
     if parts[0].len() > 0 && parts[0][0] == 47 { return Ok(client.connect(net.unix(parts[0]), dl)?.transport()) }
     let mut connector: Option[transport.Connector] = None
     if parts[1].len() > 0 {
         let protocols = if parts[4].len() > 0 { bytes.split(parts[4], 1) } else { List.new() }
         match client_tls(List[parts[3]]) {
-            Ok(tls) => { connector = Some(tls.connector_alpn(parts[2], protocols)) }
+            Ok(tls) => {
+                let greet = tls.connector_alpn(parts[2], protocols)
+                connector = Some(|s: i32, dl: time.Deadline| -> Result[transport.Secure, String] { shake(l, s, || greet(s, dl)) })
+            }
             Err(e) => {
                 if let Some(s) = given(parts[0]) { quietly(fd.close(s)) }
                 return Err(e)
@@ -587,8 +613,8 @@ fn reach(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String
         quietly(fd.set_nonblocking(s, true))
         match connector {
             None => { return Ok(transport.plain(s)) }
-            Some(shake) => {
-                match shake(s, dl) {
+            Some(greet) => {
+                match greet(s, dl) {
                     Ok(session) => { return Ok(transport.Transport(s, Some(session))) }
                     Err(e) => {
                         quietly(fd.close(s))

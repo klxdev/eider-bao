@@ -34,7 +34,10 @@ const ALERTS = { __proto__: null, bad_certificate: 'SSL/TLS', unsupported_certif
 const codeOfAlert = (message) => { const name = /\(alert ([a-z_]+)\)/.exec(message)?.[1]; return name && `ERR_SSL_${ALERTS[name] ?? 'TLSV1'}_ALERT_${name.toUpperCase()}`; };
 const codeOfRefusal = (message) => codeOfAlert(message) ?? REFUSALS.find(([text]) => message.includes(text))?.[1];
 const WHY = { __proto__: null, EADDRINUSE: 'address already in use', EACCES: 'permission denied', EADDRNOTAVAIL: 'address not available', EINVAL: 'invalid argument', ENOENT: 'no such file or directory', ENOTFOUND: 'unknown node or service' };
+const wrongVersion = () => Object.assign(new Error('error:0A00010B:SSL routines::wrong version number'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER', library: 'SSL routines', reason: 'wrong version number' });
 const systemError = (message, syscall, fields) => {
+  // The other end speaks something else.
+  if (/^tls: (?:unknown record type|record of an unknown)/.test(message)) return wrongVersion();
   const refused = message.startsWith('tls: ') && codeOfRefusal(message);
   if (refused) return Object.assign(new Error(message), { code: refused });
   const code = codeOf(message) ?? (/resolve|not known|no address|lookup/i.test(message) ? 'ENOTFOUND' : undefined);
@@ -56,7 +59,7 @@ const normalize = (args) => {
   const callback = typeof args.at(-1) === 'function' ? args.at(-1) : undefined, [first, second] = args;
   if (first !== null && typeof first === 'object') return [{ ...first }, callback];
   if (typeof first === 'string' && !(Number(first) >= 0) && !/^[\s-]/.test(first)) return [{ path: first }, callback];
-  return [{ port: typeof first === 'function' ? undefined : first, ...(second !== undefined && typeof second !== 'function' && { host: second }) }, callback];
+  return [{ port: typeof first === 'function' ? undefined : first, ...(typeof second === 'string' && { host: second }) }, callback];
 };
 
 // What programs know as `socket._handle`: there while the socket is in use.
@@ -150,7 +153,7 @@ class Socket extends Duplex {
     optional(options.lookup, check.function, 'options.lookup');
     optional(options.autoSelectFamily, check.boolean, 'options.autoSelectFamily');
     optional(options.autoSelectFamilyAttemptTimeout, check.int32, 'options.autoSelectFamilyAttemptTimeout', 1);
-    if (options.hints !== undefined && options.path === undefined && options.hints & ~HINTS) throw check.invalidValue('hints', options.hints);
+    if (options.hints !== undefined && options.path === undefined && !options.lookup && options.hints & ~HINTS) throw check.invalidValue('hints', options.hints);
     if (options.blockList && !BlockList.isBlockList(options.blockList)) throw check.invalidType('options.blockList', 'net.BlockList', options.blockList);
     if (this.write === writeAfterEnd) delete this.write;
     if (this.destroyed || this.#closed) this.#again();
@@ -212,7 +215,7 @@ class Socket extends Duplex {
       this.#try(all && !secure ? byTurns(open) : open, port, wait, go, secure, all);
     };
     const { lookup = require('dns').lookup } = options;
-    process.nextTick(() => { if (!over()) (lookup ?? require('dns').lookup)(host, { family, hints, all }, found); });
+    process.nextTick(() => { if (!over()) (lookup ?? require('dns').lookup)(host, { family: options.family === undefined ? undefined : family, hints, all }, found); });
   }
   // The next one's turn comes when one fails or, unless it is the last, takes too long. The time
   // is for TCP alone, so over TLS there is no limit.
@@ -248,6 +251,7 @@ class Socket extends Duplex {
     next();
   }
   #failed; #settled;
+  _refused() {} // an error that is not the system's
   _secure() { return ['', '', '', '']; }
   _accepts() { return true; }
   _connected() { this.emit('connect'); }
@@ -306,10 +310,10 @@ class Socket extends Duplex {
     } else {
       const failed = kind === TOLD.failed, code = failed ? 0 : bytes[0] * 256 + bytes[1];
       const text = __bao_decode(failed ? bytes : bytes.subarray(2), false);
-      if (failed && this.#failed && !this.destroyed) return void this.#failed(systemError(text, 'connect', this._to));
+      if (failed && this.#failed && !this.destroyed) return void this.#failed(this._refused(text) ?? systemError(text, 'connect', this._to));
       this.#closed = true;
       this.connecting = false;
-      if (failed) this.destroy(systemError(text, 'connect', this._to));
+      if (failed) this.destroy(this._refused(text) ?? systemError(text, 'connect', this._to));
       else if (code === 1 && !this.destroyed && !text.includes('closed without close_notify')) this.destroy(systemError(text, 'read'));
       else if (!this.destroyed && !this.readableEnded && !this.readable) this.destroy();
       else if (!this.destroyed && !this._readableState.ended) this.push(null); // what came is still to be read
@@ -545,7 +549,7 @@ class Server extends EventEmitter {
         return void this.emit('drop', local && { localAddress: local.address, localPort: local.port, localFamily: local.family, remoteAddress: peer.address, remotePort: peer.port, remoteFamily: peer.family });
       }
       const { noDelay, keepAlive, keepAliveInitialDelay, highWaterMark } = this.#options;
-      const socket = new Socket({ id: Number(line), peer, allowHalfOpen: this.allowHalfOpen, server: this, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark });
+      const socket = this._make({ id: Number(line), peer, allowHalfOpen: this.allowHalfOpen, server: this, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark });
       if (local?.family) socket._isAt(local);
       this.#sockets.add(socket);
       // Node would not have taken this one any more: the program is not to fall over what becomes of it.
@@ -567,6 +571,7 @@ class Server extends EventEmitter {
     return this;
   }
   _tls() {}
+  _make(options) { return new Socket(options); }
   _announce(socket) { this.emit('connection', socket); }
   // Changes how the connections from now on speak TLS: nothing for not at all.
   _resecure(text) { if (this.#id) __bao_queue(this.#id, RESECURE, 0, text); }
@@ -775,5 +780,5 @@ module.exports = {
   Socket: CallableSocket, Stream: CallableSocket, Server: callable(Server), createServer: (options, listener) => new Server(options, listener), connect, createConnection: connect,
   isIP, isIPv4, isIPv6, ...familySettings, BlockList, SocketAddress,
 };
-Object.defineProperty(module.exports, '_tls', { value: { codeOfRefusal } }); // for node:tls
+Object.defineProperty(module.exports, '_tls', { value: { codeOfRefusal, wrongVersion } }); // for node:tls
 Object.assign(globalThis.__bao_internal, { netBind: bind, netNormalize: normalize, socketPath });

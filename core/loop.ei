@@ -170,12 +170,13 @@ impl Loop {
     }
 
     /// Sends a piece, or settles its operation at once if the connection is gone.
-    fn write(inout self, op: i64, number: i64, p: sockets.Piece) uses io, clock, threads {
+    fn write(inout self, op: i64, number: i64, p: sockets.Piece) uses io, net, clock, threads {
         match self.lines.get(number) {
             Some(l) => {
                 match l.line.pieces.try_send(p) {
                     chan.Sent => {
                         if p.kind == sockets.END || p.kind == sockets.KILL { let asked = l.line.more.try_send(true) }
+                        if p.kind == sockets.KILL { sockets.stop_shaking(l.line) }
                         return
                     }
                     _ => {}

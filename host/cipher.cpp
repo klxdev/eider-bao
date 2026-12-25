@@ -64,6 +64,15 @@ unsigned BN_num_bytes(const bignum_st*);
 int BN_is_zero(const bignum_st*);
 int BN_generate_prime_ex(bignum_st*, int bits, int safe, const bignum_st* add, const bignum_st* rem, void*);
 int BN_is_prime_ex(const bignum_st*, int checks, bignum_ctx*, void*);
+bignum_st* BN_copy(bignum_st*, const bignum_st*);
+int BN_rand(bignum_st*, int bits, int top, int bottom);
+uint64_t BN_mod_word(const bignum_st*, uint64_t);
+int BN_add_word(bignum_st*, uint64_t);
+int BN_sub_word(bignum_st*, uint64_t);
+int BN_rshift1(bignum_st*, const bignum_st*);
+int BN_is_one(const bignum_st*);
+int BN_set_word(bignum_st*, uint64_t);
+unsigned BN_num_bits(const bignum_st*);
 void OPENSSL_free(void*);
 void* OPENSSL_memdup(const void*, size_t);
 evp_pkey_st* EVP_PKEY_new();
@@ -444,6 +453,64 @@ static bool answerNumber(const bignum_st* n, std::string& out)
     return BN_bn2bin_padded(data(out), out.size(), n);
 }
 
+// A prime p for which q = (p - 1) / 2 is one too, and p % step == rest. The library looks for q
+// and then tries p, which takes minutes; here a sieve drops what has a small factor in either.
+static bool safePrime(bignum_st* p, int bits, uint64_t step, uint64_t rest)
+{
+    static const std::vector<uint32_t> small = [] {
+        std::vector<uint32_t> out;
+        std::vector<bool> crossed(65536);
+        for (uint32_t i = 3; i < crossed.size(); i += 2) {
+            if (crossed[i])
+                continue;
+            out.push_back(i);
+            for (uint64_t k = uint64_t(i) * i; k < crossed.size(); k += 2 * i)
+                crossed[k] = true;
+        }
+        return out;
+    }();
+    constexpr size_t span = 1 << 16;
+    Owned<bignum_ctx, BN_CTX_free> context(BN_CTX_new());
+    Number start(BN_new()), q(BN_new()), less(BN_new()), two(BN_new()), power(BN_new());
+    BN_set_word(two.get(), 2);
+    auto passes = [&](const bignum_st* n, bignum_st* below) { // Fermat's test, which is quick
+        return BN_copy(below, n) && BN_sub_word(below, 1) && BN_mod_exp(power.get(), two.get(), below, n, context.get()) && BN_is_one(power.get());
+    };
+    while (true) {
+        if (!BN_rand(start.get(), bits, 1, 1)) // the two highest bits are set
+            return false;
+        uint64_t now = BN_mod_word(start.get(), step);
+        if (!BN_add_word(start.get(), (rest + step - now) % step))
+            return false;
+        std::vector<bool> crossed(span); // [i]: start + i * step has a small factor, or its half has
+        for (uint32_t prime : small) {
+            uint64_t first = BN_mod_word(start.get(), prime), by = step % prime;
+            if (!by) {
+                if (first <= 1)
+                    return false; // there is none
+                continue;
+            }
+            uint64_t inverse = 1; // of `by`, by Fermat
+            for (uint64_t base = by, e = prime - 2; e; e >>= 1, base = base * base % prime)
+                if (e & 1)
+                    inverse = inverse * base % prime;
+            for (uint64_t bad : { uint64_t(0), uint64_t(1) }) // p % prime == 1 is q % prime == 0
+                for (uint64_t i = (bad + prime - first) % prime * inverse % prime; i < span; i += prime)
+                    crossed[i] = true;
+        }
+        for (size_t i = 0; i < span; i++) {
+            if (crossed[i])
+                continue;
+            if (!BN_copy(p, start.get()) || !BN_add_word(p, i * step) || !BN_rshift1(q.get(), p))
+                return false;
+            if (BN_num_bits(p) != static_cast<unsigned>(bits))
+                break;
+            if (passes(q.get(), less.get()) && passes(p, less.get()) && BN_is_prime_ex(q.get(), 64, context.get(), nullptr) == 1 && BN_is_prime_ex(p, 64, context.get(), nullptr) == 1)
+                return true;
+        }
+    }
+}
+
 // -1: it failed; else `out` has the answer.
 int64_t cipherCall(const std::string& head, const std::string& body, std::string& out)
 {
@@ -483,6 +550,11 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
     }
     if (op == "@prime") { // bits, 1 for a safe one; what it is modulo a[0]: a[1]
         Number result(BN_new()), add = numberOf(a[0]), rest = numberOf(a[1]);
+        if (number(3) && number(2) >= 128 && a[0].size() <= 2 && a[1].size() <= 2) {
+            uint64_t step = a[0].empty() ? 4 : BN_mod_word(add.get(), 65536), modulo = a[0].empty() ? 3 : a[1].empty() ? 1 : BN_mod_word(rest.get(), 65536);
+            if (step % 4 == 0 && modulo % 4 == 3 && modulo < step)
+                return verdict(safePrime(result.get(), number(2), step, modulo) && answerNumber(result.get(), out));
+        }
         return verdict(BN_generate_prime_ex(result.get(), number(2), number(3), a[0].empty() ? nullptr : add.get(), a[1].empty() ? nullptr : rest.get(), nullptr) && answerNumber(result.get(), out));
     }
     if (op == "@is-prime") {

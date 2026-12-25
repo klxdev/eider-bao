@@ -225,18 +225,21 @@ const matches = (host, pattern) => {
 // Whether a certificate is for `name`, by the rules of Node: undefined if it is.
 const checkServerIdentity = (name, certificate) => {
   const { subject, subjectaltname: names } = certificate, { dns, ips } = altNames(names);
+  const ascii = require('url').domainToASCII(String(name)).replace(/\.$/, '');
   name = String(name).replace(/\.$/, '');
+  const wrong = (reason) => Object.assign(check.make(Error, 'ERR_TLS_CERT_ALTNAME_INVALID', `Hostname/IP does not match certificate's altnames: ${reason}`), { reason, host: name, cert: certificate });
+  if (!isIP(name) && /[\0\t\n\r #%/:<>?@[\]\\^|]/.test(name)) return wrong('Host contains a forbidden host code point');
+  if (!isIP(name) && isIP(ascii)) return wrong('Host is a non-canonical IP address');
   let reason = 'Cert does not contain a DNS name', fine = false;
   if (isIP(name)) {
     fine = ips.includes(plainIP(name));
     reason = `IP: ${name} is not in the cert's list: ${ips.join(', ')}`;
   } else if (dns.length || subject?.CN) {
-    const parts = name.toLowerCase().split('.');
+    const parts = ascii.toLowerCase().split('.');
     fine = (dns.length ? dns : [subject.CN].flat()).some((pattern) => matches(parts, pattern));
     reason = dns.length ? `Host: ${name}. is not in the cert's altnames: ${names}` : `Host: ${name}. is not cert's CN: ${subject.CN}`;
   }
-  if (fine) return undefined;
-  return Object.assign(check.make(Error, 'ERR_TLS_CERT_ALTNAME_INVALID', `Hostname/IP does not match certificate's altnames: ${reason}`), { reason, host: name, cert: certificate });
+  return fine ? undefined : wrong(reason);
 };
 
 module.exports = { X509Certificate, readGreeting, chained, checkServerIdentity };

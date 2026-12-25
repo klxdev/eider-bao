@@ -10,7 +10,7 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | child_process | 61 | 107 | 57 % |
 | cluster | 62 | 79 | 78 % |
 | console | 12 | 21 | 57 % |
-| crypto | 45 | 134 | 33 % |
+| crypto | 61 | 146 | 41 % |
 | dgram | 68 | 69 | 98 % |
 | diagnostics_channel | 65 | 68 | 95 % |
 | dns | 2 | 22 | 9 % |
@@ -19,7 +19,7 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | fs | 335 | 366 | 91 % |
 | http | 390 | 403 | 96 % |
 | http2 | 251 | 263 | 95 % |
-| https | 50 | 67 | 74 % |
+| https | 51 | 67 | 76 % |
 | module | 17 | 49 | 34 % |
 | net | 146 | 170 | 85 % |
 | os | 6 | 6 | 100 % |
@@ -33,15 +33,15 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | string_decoder | 3 | 4 | 75 % |
 | test | 16 | 68 | 23 % |
 | timers | 44 | 47 | 93 % |
-| tls | 72 | 210 | 34 % |
+| tls | 114 | 210 | 54 % |
 | url | 6 | 14 | 42 % |
 | util | 6 | 23 | 26 % |
 | v8 | 2 | 12 | 16 % |
 | vm | 44 | 72 | 61 % |
 | web APIs | 31 | 54 | 57 % |
-| webcrypto | 8 | 60 | 13 % |
+| webcrypto | 8 | 65 | 12 % |
 | webstreams | 12 | 17 | 70 % |
 | worker_threads | 57 | 129 | 44 % |
 | zlib | 72 | 92 | 78 % |
 | others | 68 | 267 | 25 % |
-| **all** | 2418 | 3617 | 66 % |
+| **all** | 2477 | 3634 | 68 % |

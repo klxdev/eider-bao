@@ -7,9 +7,59 @@ const ADOPT = 22, SOCKET_PAIR = 53;
 
 const notYet = (what) => { throw Object.assign(new Error(`tls: bao does not support ${what}`), { code: 'ERR_METHOD_NOT_IMPLEMENTED' }); };
 const VERSIONS = ['TLSv1', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3'];
+const opensslError = (number, library, reason, code) => Object.assign(new Error(`error:${number}:${library}::${reason}`), { code, library, reason });
+// The names of OpenSSL's older ciphers and groups of them: what a program may ask for, though TLS 1.3 uses none.
+const OLD_CIPHERS = new Set(['ECDHE-RSA', 'ECDHE-ECDSA', 'DHE-RSA', ''].flatMap((kind) => ['AES128-GCM-SHA256', 'AES256-GCM-SHA384', 'AES128-SHA256', kind.startsWith('ECDHE') ? 'AES256-SHA384' : 'AES256-SHA256', 'AES128-SHA', 'AES256-SHA', ...(kind ? ['CHACHA20-POLY1305'] : [])].map((name) => (kind ? `${kind}-${name}` : name)))
+  .concat(['PSK', 'DHE-PSK', 'RSA-PSK', 'ECDHE-PSK'].flatMap((kind) => ['AES128-CBC-SHA', 'AES256-CBC-SHA', 'AES128-CBC-SHA256', 'AES256-CBC-SHA384', 'AES128-GCM-SHA256', 'AES256-GCM-SHA384', 'CHACHA20-POLY1305'].map((name) => `${kind}-${name}`))));
+const CIPHER_GROUPS = /^(?:AECDH-NULL-SHA|[ae]?NULL|ALL|COMPLEMENTOFALL|DEFAULT|COMPLEMENTOFDEFAULT|HIGH|MEDIUM|LOW|[ak]?(?:RSA|ECDSA|PSK|DHE?|EDH|ECDHE?|EECDH|kEDH|kEECDH|DHEPSK|ECDHEPSK|RSAPSK)|AES(?:128|256)?|AESGCM|AESCCM|CHACHA20|SHA1?|SHA256|SHA384|TLSv1(?:\.[012])?|SSLv3|SUITEB\w+)$/;
+const NEW_CIPHERS = ['TLS_AES_256_GCM_SHA384', 'TLS_CHACHA20_POLY1305_SHA256', 'TLS_AES_128_GCM_SHA256', 'TLS_AES_128_CCM_SHA256', 'TLS_AES_128_CCM_8_SHA256'];
+const checkCiphers = (ciphers) => {
+  const all = (ciphers || module.exports.DEFAULT_CIPHERS).split(':').filter(Boolean), suites = all.filter((one) => /^!?TLS_/.test(one)), old = all.filter((one) => !/^!?TLS_/.test(one));
+  if (!all.length) throw check.invalidValue('options.ciphers', all);
+  const none = () => opensslError('0A0000B9', 'SSL routines', 'no cipher match', 'ERR_SSL_NO_CIPHER_MATCH');
+  if (suites.length && !suites.some((one) => NEW_CIPHERS.includes(one.trim()))) throw none();
+  const names = old.flatMap((one) => one.split(/[ ,;]+/)).map((one) => one.replace(/@SECLEVEL=\d$/, '')).filter((one) => one && !/^[!@-]/.test(one));
+  if (old.length && !names.some((one) => one.replace(/^\+/, '').split('+').every((part) => OLD_CIPHERS.has(part) || CIPHER_GROUPS.test(part)))) throw none();
+};
+// The ways to choose a version from before `minVersion`. One for a single older version gets TLS 1.3
+// all the same: that is not less safe than what the program asks for.
+const checkMethod = ({ secureProtocol: method, minVersion, maxVersion }) => {
+  if (!method) return;
+  for (const version of [minVersion, maxVersion]) if (version !== undefined && version !== null) throw check.make(TypeError, 'ERR_TLS_PROTOCOL_VERSION_CONFLICT', `TLS protocol version ${JSON.stringify(version)} conflicts with secureProtocol ${JSON.stringify(method)}`);
+  check.string(method, 'options.secureProtocol');
+  const no = (text) => check.make(TypeError, 'ERR_TLS_INVALID_PROTOCOL_METHOD', text), old = /^(SSLv[23])(?:_client|_server)?_method$/.exec(method);
+  if (old) throw no(`${old[1]} methods disabled`);
+  if (!/^(?:SSLv23|TLS|TLSv1|TLSv1_1|TLSv1_2)(?:_client|_server)?_method$/.test(method)) throw no(`Unknown method: ${method}`);
+};
+const noEngines = () => check.make(Error, 'ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED', 'Custom engines not supported by this OpenSSL');
+const checkEngines = ({ privateKeyIdentifier: name, privateKeyEngine: engine, clientCertEngine: client, key }) => {
+  const kinds = ['string', 'null', 'undefined'];
+  if (name !== undefined && name !== null) {
+    if (engine === undefined || engine === null) throw check.invalidValue('options.privateKeyEngine', engine);
+    if (key) throw check.invalidValue('options.privateKeyIdentifier', name);
+    if (typeof name !== 'string') throw check.invalidType('options.privateKeyIdentifier', kinds, name);
+    if (typeof engine !== 'string') throw check.invalidType('options.privateKeyEngine', kinds, engine);
+    throw noEngines();
+  }
+  if (typeof client === 'string') throw noEngines();
+  if (client !== undefined && client !== null) throw check.invalidType('options.clientCertEngine', kinds, client);
+};
+const COMPRESSIONS = ['zlib', 'brotli', 'zstd'];
 const checkOptions = (options) => {
+  checkMethod(options);
   for (const name of ['ciphers', 'passphrase', 'ecdhCurve', 'sigalgs']) if (options[name] !== undefined && options[name] !== null) check.string(options[name], `options.${name}`);
   for (const name of ['handshakeTimeout', 'sessionTimeout']) if (options[name] !== undefined && options[name] !== null) check.number(options[name], `options.${name}`);
+  if (options.ciphers !== undefined && options.ciphers !== null) checkCiphers(options.ciphers);
+  if (options.sigalgs === '') throw check.invalidValue('options.sigalgs', '');
+  if (options.sessionIdContext !== undefined && options.sessionIdContext !== null) check.string(options.sessionIdContext, 'options.sessionIdContext');
+  if (options.sessionTimeout !== undefined && options.sessionTimeout !== null) check.int32(options.sessionTimeout, 'options.sessionTimeout', 0);
+  if (options.certificateCompression !== undefined && options.certificateCompression !== null) {
+    const list = options.certificateCompression;
+    check.array(list, 'options.certificateCompression');
+    if (list.length > 3) throw check.invalidValue('options.certificateCompression', list, 'can specify at most 3 algorithms');
+    for (const [i, one] of list.entries()) if (!COMPRESSIONS.includes(one)) throw check.invalidValue(`options.certificateCompression[${i}]`, one, "must be 'zlib', 'brotli', or 'zstd'");
+  }
+  checkEngines(options);
   if (options.SNICallback !== undefined && options.SNICallback !== null) check.function(options.SNICallback, 'options.SNICallback');
   if (options.ticketKeys !== undefined && options.ticketKeys !== null) {
     check.view(options.ticketKeys, 'options.ticketKeys');
@@ -27,11 +77,27 @@ const openKey = (key, passphrase) => {
   const { createPrivateKey } = require('crypto');
   return [key].flat().map((one) => {
     const secret = one?.passphrase ?? passphrase, text = one?.pem ?? one;
-    return /ENCRYPTED/.test(host.pemText(text)) ? createPrivateKey({ key: text, passphrase: secret }).export({ type: 'pkcs8', format: 'pem' }) : text;
+    if (!/ENCRYPTED/.test(host.pemText(text))) return text;
+    if (secret === undefined || secret === null) throw opensslError('1C800064', 'Provider routines', 'bad decrypt', 'ERR_OSSL_BAD_DECRYPT');
+    return createPrivateKey({ key: text, passphrase: secret }).export({ type: 'pkcs8', format: 'pem' });
   });
 };
+// What OpenSSL's own object is in Node: here it holds the options.
+class NativeContext {
+  #options;
+  constructor(options) { this.#options = options; }
+  static options(context) { return context.#options; }
+  get _external() { return this.#options && {}; }
+  // One more authority, besides those of `ca` or the system's.
+  addCACert(cert) {
+    if (typeof cert !== 'string' && !ArrayBuffer.isView(cert)) throw check.invalidType('cert', PEM, cert);
+    this.#options.ca = [this.#options.ca ?? (host.getAuthorities() || host.systemAuthorities()), cert].flat();
+  }
+  close() {}
+}
+const optionsIn = NativeContext.options;
 class SecureContext {
-  constructor(options) { this.context = options; }
+  constructor(options = {}) { this.context = new NativeContext(options); }
 }
 const PEM = ['string', 'Buffer', 'TypedArray', 'DataView'];
 // Keys and certificates: text or bytes, or a list of those. `false` stands for none.
@@ -52,15 +118,17 @@ const createSecureContext = (options = {}) => {
   const cert = host.pemText(options.cert), key = host.pemText(options.key);
   if (cert) {
     const first = new X509Certificate(cert);
-    if (key && !first.checkPrivateKey(require('crypto').createPrivateKey(key))) throw Object.assign(new Error('error:05800074:x509 certificate routines::key values mismatch'), { code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH', library: 'x509 certificate routines', reason: 'key values mismatch' });
+    if (key && !first.checkPrivateKey(require('crypto').createPrivateKey(key))) throw opensslError('05800074', 'x509 certificate routines', 'key values mismatch', 'ERR_OSSL_X509_KEY_VALUES_MISMATCH');
   } else if (key) require('crypto').createPrivateKey(key);
-  return new SecureContext(options);
+  const made = new SecureContext(options);
+  if (options.singleUse) made.singleUse = true;
+  return made;
 };
-// The options, with those of `secureContext` for what they do not say themselves.
+// The options, with those of `secureContext`, which has the last word on keys and authorities.
 const merged = (options) => {
   const { secureContext } = options, own = Object.fromEntries(Object.entries(options).filter(([name, value]) => value !== undefined && value !== null && !(value === false && (name === 'key' || name === 'cert' || name === 'ca'))));
   if (own.key) own.key = openKey(own.key, own.passphrase);
-  return secureContext ? { ...secureContext.context, ...own } : own;
+  return secureContext ? { ...own, key: undefined, cert: undefined, ca: undefined, ...optionsIn(secureContext.context) } : own;
 };
 
 // ---- Protocols (ALPN): a list of names, or bytes with each name after its length.
@@ -68,11 +136,18 @@ const protocolBytes = (protocols) => {
   if (Array.isArray(protocols)) {
     return Buffer.concat(protocols.map((one, i) => {
       const name = typeof one === 'string' || one instanceof String ? Buffer.from(String(one)) : Buffer.from(one.buffer, one.byteOffset, one.byteLength);
-      if (name.length > 255) throw check.outOfRange(`The byte length of the protocol at index ${i} exceeds the maximum length.`, '<= 255', name.length);
+      if (!name.length) throw check.invalidValue(`protocols[${i}]`, one, 'must be a non-empty string');
+      if (name.length > 255) throw check.make(RangeError, 'ERR_OUT_OF_RANGE', `The byte length of the protocol at index ${i} exceeds the maximum length. It must be <= 255. Received ${name.length}`);
       return Buffer.concat([Buffer.from([name.length]), name]);
     }));
   }
-  return ArrayBuffer.isView(protocols) ? Buffer.from(Buffer.from(protocols.buffer, protocols.byteOffset, protocols.byteLength)) : undefined;
+  if (!ArrayBuffer.isView(protocols)) return undefined;
+  const bytes = Buffer.from(Buffer.from(protocols.buffer, protocols.byteOffset, protocols.byteLength));
+  for (let at = 0; at < bytes.length; at += 1 + bytes[at]) {
+    if (!bytes[at]) throw check.invalidValue('ALPNProtocols', bytes, 'must not contain zero-length protocol');
+    if (at + 1 + bytes[at] > bytes.length) throw check.invalidValue('ALPNProtocols', bytes, 'contains truncated protocol');
+  }
+  return bytes;
 };
 const convertALPNProtocols = (protocols, out) => { const bytes = protocolBytes(protocols); if (bytes) out.ALPNProtocols = bytes; };
 const namesIn = (bytes) => { const out = []; for (let at = 0; at < bytes.length; at += 1 + bytes[at]) out.push(bytes.toString('latin1', at + 1, at + 1 + bytes[at])); return out; };
@@ -81,7 +156,7 @@ const protocolText = (protocols) => {
   if (names.some((name) => !name || /[\0\x01]/.test(name))) throw check.invalidValue('options.ALPNProtocols', protocols);
   return Buffer.from(names.join('\x01'), 'latin1').toString();
 };
-const serverText = (options) => `${host.tlsText(options)}${protocolText(options.ALPNProtocols)}\0`;
+const serverText = (options) => (options.requestCert && !options.ca && (options = { ...options, ca: host.getAuthorities() || host.systemAuthorities() }), `${host.tlsText(options)}${protocolText(options.ALPNProtocols)}\0`);
 
 // ---- Certificates of the other end
 const peerCertificate = (chain, detailed) => {
@@ -90,12 +165,6 @@ const peerCertificate = (chain, detailed) => {
   if (detailed) all.forEach((one, i) => { one.issuerCertificate = all[i + 1] ?? one; });
   return all[0];
 };
-// What a server's socket says of the client. A certificate that is not from an authority of `ca`
-// ends the handshake, so the ones that get here are good.
-const describe = (socket, chain) => Object.assign(socket, {
-  encrypted: true, _secureEstablished: true, authorized: chain.length > 0, authorizationError: chain.length ? null : 'UNABLE_TO_GET_ISSUER_CERT',
-  getPeerCertificate: (detailed) => peerCertificate(chain, detailed), getPeerX509Certificate: () => chained(chain), getProtocol: () => 'TLSv1.3',
-});
 
 // ---- TLS over a stream that is open already: one end of a pair of sockets is for the TLS
 // library, and what comes out of the other goes to the stream. Answers the library's end.
@@ -110,12 +179,14 @@ const under = (stream, over) => {
   // does not wait for the other.
   if (!(stream instanceof net.Socket)) for (const event of ['end', 'finish']) over.once(event, () => over.unref());
   stream.on('error', (error) => { if (!over.destroyed) over.destroy(error); });
-  stream.on('close', () => { if (stream.readableEnded) near.end(); else near.destroy(); });
+  // Once the stream is gone `over` hears of its end at once, which the program is to live to see.
+  stream.on('close', () => { if (!over.destroyed) over.ref(); if (stream.readableEnded) near.end(); else near.destroy(); });
   stream.allowHalfOpen = true; // the last bytes of TLS go out after the other side has ended
   stream.pipe(near);
   near.pipe(stream);
   // The stream closes with it, when the last bytes are out.
-  over.once('close', () => { if (stream.writableFinished || !stream.writable) stream.destroy(); else stream.once('finish', () => stream.destroy()); });
+  // One that is given up before it is safe leaves nothing to say.
+  over.once('close', () => { if ((over.secureConnecting && !over.errored) || stream.writableFinished || !stream.writable) stream.destroy(); else stream.once('finish', () => stream.destroy()); });
   return theirs;
 };
 
@@ -126,14 +197,15 @@ const allowsAnybody = () => {
   return (warned = true);
 };
 class TLSSocket extends net.Socket {
-  #chain = []; #own; #options; #parent; #started = false; #under = false;
-  // The connections of a server are plain sockets here when the core does the handshake.
-  static [Symbol.hasInstance](one) { return Function.prototype[Symbol.hasInstance].call(this, one) || (one instanceof net.Socket && one.encrypted === true && one._secureEstablished !== undefined); }
+  #chain = []; #own; #options; #parent; #started = false; #under = false; #error = null; #ssl; #keyCert;
+  // For a connection of a server whose handshake the core does: what net.Socket needs for it.
+  static SHAKEN = Symbol('shaken');
   constructor(socket, options) {
-    const stream = socket instanceof Duplex ? socket : undefined;
+    if (socket && !(socket instanceof Duplex)) throw check.invalidType('socket', 'Duplex', socket);
+    const stream = socket || undefined, shaken = options?.[TLSSocket.SHAKEN];
     options = { ...options };
-    super({ allowHalfOpen: options.allowHalfOpen ?? stream?.allowHalfOpen, signal: options.signal, highWaterMark: options.highWaterMark });
-    checkOptions(options);
+    super(shaken ?? { allowHalfOpen: stream ? stream.allowHalfOpen : options.allowHalfOpen, signal: options.signal, highWaterMark: options.highWaterMark });
+    if (!shaken) checkOptions(options);
     if (options.ALPNProtocols) protocolText(options.ALPNProtocols);
     this.encrypted = true;
     this.authorized = false;
@@ -142,6 +214,13 @@ class TLSSocket extends net.Socket {
     this.secureConnecting = true;
     this.#options = options;
     this.server = options.server;
+    this.once('close', () => setImmediate(() => this._destroySSL()));
+    // Until it is safe its errors are the server's business, which hears of them by an event.
+    if (options.isServer) this.on('error', this.#hidden);
+    if (shaken) {
+      this.#own = shaken.own;
+      return void this.once('bao:open', (bytes) => this.#opened(bytes));
+    }
     if (!stream) return;
     this.#parent = stream;
     this._parent = stream;
@@ -157,8 +236,12 @@ class TLSSocket extends net.Socket {
     if (!this.#parent && path) this.#parent = this._parent = net.connect({ path });
     if (!this.#parent) return super.connect({ ...this.#options, ...options }, callback);
     this.#under = true;
-    return super.connect({ ...this.#options, ...options, path: undefined, port: undefined, host: options.host ?? this.#options.host, [net.Socket.GIVEN]: under(this.#parent, this) }, callback);
+    super.connect({ ...this.#options, ...options, path: undefined, port: undefined, host: options.host ?? this.#options.host, [net.Socket.GIVEN]: under(this.#parent, this) }, callback);
+    this.connecting = !!this.#parent.connecting;
+    return this;
   }
+  #hidden = (error) => { this.emit('_tlsError', error); };
+  _released() { this.off('error', this.#hidden); }
   #serve() {
     this.on('bao:open', (bytes) => this.#opened(bytes));
     const run = (options) => {
@@ -176,7 +259,7 @@ class TLSSocket extends net.Socket {
     try {
       if (!choose) return void run(merged(this.#options));
     } catch (error) { return void this.destroy(error); }
-    helloOf(this.#parent, this.#options.handshakeTimeout).then((hello) => choose(hello)).then(run).catch((error) => this.destroy(error));
+    helloOf(this.#parent, this.#options.handshakeTimeout).then((hello) => choose(hello, this)).then((chosen) => run(this.#keyCert ? { ...chosen, ...this.#keyCert } : chosen)).catch((error) => this.destroy(error));
   }
   // Until the options are known there is no connection to read from or write to.
   #wanted = false;
@@ -196,7 +279,8 @@ class TLSSocket extends net.Socket {
     this.alpnProtocol = alpn || false;
     this.servername = note || false;
     this.authorized = chain.length > 0;
-    this.authorizationError = chain.length ? null : 'UNABLE_TO_GET_ISSUER_CERT';
+    // A certificate that is not from an authority of `ca` ends the handshake, so the ones that get here are good.
+    this.authorizationError = chain.length || !this.#own?.requestCert ? null : this.#error = 'UNABLE_TO_GET_ISSUER_CERT';
     this.emit('secure');
   }
   _secure(options) {
@@ -205,7 +289,7 @@ class TLSSocket extends net.Socket {
     if (/[\0\x01]/.test(this.servername)) throw check.invalidValue('options.servername', this.servername);
     if (options.checkServerIdentity !== undefined) check.function(options.checkServerIdentity, 'options.checkServerIdentity');
     // Certificates of one's own authorities may have the name only in their subject, as Node's check allows.
-    this._own = options.checkServerIdentity ?? (options.ca || options.secureContext ? checkServerIdentity : undefined);
+    this._own = options.checkServerIdentity ?? (options.ca || options.secureContext || host.getAuthorities() ? checkServerIdentity : undefined);
     // The variable is for programs that say nothing themselves.
     this._checks = options.rejectUnauthorized !== undefined ? options.rejectUnauthorized !== false : !allowsAnybody();
     return ['1', this.servername, host.trustText({ ...this.#own, rejectUnauthorized: this._checks, unnamed: this._own !== undefined }), protocolText(options.ALPNProtocols)];
@@ -220,6 +304,7 @@ class TLSSocket extends net.Socket {
     this.alpnProtocol = alpn || false;
     this.authorized = !note;
     if (note) this.authorizationError = codeOfRefusal(note) ?? note;
+    this.#error = this.authorizationError;
     if (this.authorizationError === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' && chain.length === 1) { const only = new X509Certificate(chain[0]); if (only.issuer === only.subject) this.authorizationError = 'DEPTH_ZERO_SELF_SIGNED_CERT'; }
     if (!this._own || note) return true;
     let error;
@@ -227,10 +312,17 @@ class TLSSocket extends net.Socket {
     if (error && !(error instanceof Error)) error = new Error(String(error));
     if (error === undefined || error === null || error === false) return true;
     this.authorized = false;
-    this.authorizationError = error.code ?? error.message;
+    this.authorizationError = error.code || error.message;
     if (!this._checks) return true;
     this.destroy(error);
     return false;
+  }
+  // The connection was there, but ended before it was safe.
+  _refused(text) {
+    if (!/closed without close_notify|closed during|Connection reset/i.test(text)) return undefined;
+    if (this.#options.isServer) return hungUp();
+    const { path, host: name, port, localAddress } = this.#options;
+    return Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'), { code: 'ECONNRESET', path, host: name, port, localAddress });
   }
   _connected() {
     this.emit('connect');
@@ -251,7 +343,30 @@ class TLSSocket extends net.Socket {
   getFinished() {}
   getPeerFinished() {}
   getSharedSigalgs() { return []; }
-  setMaxSendFragment() { return false; }
+  // The TLS library makes its records as large as it likes.
+  setMaxSendFragment(size) { check.int32(size, 'size'); return false; }
+  exportKeyingMaterial(length, label, context) {
+    check.uint32(length, 'length', true);
+    check.string(label, 'label');
+    if (context !== undefined) check.view(context, 'context');
+    if (this.secureConnecting) throw check.make(Error, 'ERR_TLS_INVALID_STATE', 'TLS socket connection must be securely established');
+    return notYet('exportKeyingMaterial');
+  }
+  // For a server that knows better which certificate to show, from `ALPNCallback`.
+  setKeyCert(context) {
+    const { key, cert } = optionsIn((context instanceof SecureContext ? context : module.exports.createSecureContext(context)).context);
+    this.#keyCert = { key, cert };
+  }
+  setSession() {}
+  _destroySSL() {
+    this.#ssl = null;
+    const { credentials } = this.#options;
+    if (credentials?.singleUse && credentials.context) { credentials.context.close(); credentials.context = null; }
+  }
+  // The parts that programs use of what is OpenSSL's in Node.
+  get ssl() {
+    return this.#ssl === undefined ? (this.#ssl = { fd: -1, _secureContext: this.#options.credentials ?? this.#options.secureContext, verifyError: () => (this.#error ? Object.assign(new Error(this.#error), { code: this.#error }) : null) }) : this.#ssl;
+  }
   disableRenegotiation() {}
   enableTrace() {}
   renegotiate(options, callback) {
@@ -265,20 +380,22 @@ class TLSSocket extends net.Socket {
     this.#options.servername = this.servername = name;
   }
 }
-const { codeOfRefusal } = net._tls;
+const { codeOfRefusal, wrongVersion } = net._tls;
+const hungUp = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
 
 const connect = (...args) => {
-  const callback = typeof args.at(-1) === 'function' ? args.pop() : undefined;
-  let options = {};
-  for (const arg of args) {
-    if (arg !== null && typeof arg === 'object') options = { ...options, ...arg };
-    else if (typeof arg === 'string' && !/^\d+$/.test(arg)) options.host = arg;
-    else if (arg !== undefined) options.port = arg;
-  }
-  const { socket: stream, ...rest } = options, socket = new TLSSocket(stream, rest);
+  const [given, callback] = globalThis.__bao_internal.netNormalize(args), more = args[1] !== null && typeof args[1] === 'object' ? args[1] : args[2];
+  const options = { ...given, ...(typeof more === 'object' ? more : undefined) };
+  if ('checkServerIdentity' in options) check.function(options.checkServerIdentity, 'options.checkServerIdentity');
+  if (options.minDHSize !== undefined) check.number(options.minDHSize, 'options.minDHSize', 1);
+  const credentials = options.secureContext ?? module.exports.createSecureContext({ singleUse: !options.keepAlive, ...options, ciphers: options.ciphers ?? module.exports.DEFAULT_CIPHERS });
+  if (options.servername && net.isIP(options.servername)) throw check.invalidValue('options.servername', options.servername, 'Setting the TLS ServerName to an IP address is not permitted.');
+  if (!options.secureContext && options.key && credentials instanceof SecureContext) options.key = optionsIn(credentials.context).key; // it is open by now
+  const { socket: stream, ...rest } = options, socket = new TLSSocket(stream, { ...rest, credentials });
   if (callback) socket.once('secureConnect', callback);
   if (options.timeout) socket.setTimeout(options.timeout);
-  return socket.connect(rest);
+  // With a signal that has fired it is over already, and `connect` would begin anew.
+  return socket.destroyed ? socket : socket.connect(rest);
 };
 
 // ---- What a client says first, from a stream that keeps it: the name it asks for (SNI) and its
@@ -322,11 +439,11 @@ const helloOf = (stream, ms = 120000) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => fail(check.make(Error, 'ERR_TLS_HANDSHAKE_TIMEOUT', 'TLS handshake timeout')), ms).unref();
   const done = () => { clearTimeout(timer); stream.off('data', more).off('end', ended).off('close', ended).off('error', fail); };
   const fail = (error) => { done(); reject(error); };
-  const ended = () => fail(Object.assign(new Error('Client network socket disconnected before secure TLS connection was established'), { code: 'ECONNRESET' }));
+  const ended = () => fail(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
   const more = (chunk) => {
     data = Buffer.concat([data, chunk]);
     let hello;
-    try { hello = readHello(data); } catch (error) { return fail(Object.assign(error, { code: 'ERR_SSL_WRONG_VERSION_NUMBER' })); }
+    try { hello = readHello(data); } catch (error) { return fail(/does not speak/.test(error.message) ? wrongVersion() : error); }
     if (!hello) return;
     done();
     stream.pause();
@@ -335,19 +452,20 @@ const helloOf = (stream, ms = 120000) => new Promise((resolve, reject) => {
   };
   stream.on('data', more).on('end', ended).on('close', ended).on('error', fail);
 });
-const needsHello = (options) => !!(options.SNICallback || options.ALPNCallback || !(options.cert ?? options.secureContext?.context.cert));
+const needsHello = (options) => !!(options.SNICallback || options.ALPNCallback || !(options.secureContext ? optionsIn(options.secureContext.context) : options).cert);
 // The options for a client, from what it says.
-const chooserOf = (options, contexts = []) => async ({ servername, protocols }) => {
+const chooserOf = (options, contexts = []) => async ({ servername, protocols }, socket) => {
+  if (socket) socket.servername = servername || false;
   const own = merged(options), found = contexts.findLast(([pattern]) => pattern.test(servername))?.[1];
   let context = found;
   if (servername && options.SNICallback) {
     context = await new Promise((resolve, reject) => options.SNICallback(servername, (error, answer) => (error ? reject(error) : resolve(answer)))) ?? found;
-    if (context && !(context instanceof SecureContext)) throw check.make(TypeError, 'ERR_TLS_INVALID_CONTEXT', 'context must be a SecureContext');
+    if (context && !(context instanceof SecureContext)) throw new Error('Invalid SNI context');
   }
-  const chosen = { ...own, ...(context && Object.fromEntries(Object.entries(context.context).filter(([, value]) => value !== undefined))) };
+  const chosen = { ...own, ...(context && Object.fromEntries(Object.entries(optionsIn(context.context)).filter(([, value]) => value !== undefined))) };
   if (!chosen.cert || !chosen.key) throw Object.assign(new Error('error:0A0000C1:SSL routines::no shared cipher'), { code: 'ERR_SSL_NO_SHARED_CIPHER', library: 'SSL routines', reason: 'no shared cipher' });
   if (options.ALPNCallback && protocols.length) {
-    const answer = options.ALPNCallback({ servername, protocols });
+    const answer = options.ALPNCallback.call(socket, { servername, protocols });
     if (answer !== undefined && !protocols.includes(answer)) throw check.make(TypeError, 'ERR_TLS_ALPN_CALLBACK_INVALID_RESULT', `ALPN callback returned a value (${answer}) that did not match any of the client's offered protocols (${protocols.join(', ')})`);
     if (answer === undefined) throw Object.assign(new Error('error:0A0000EB:SSL routines::no application protocol'), { code: 'ERR_SSL_NO_APPLICATION_PROTOCOL' });
     chosen.ALPNProtocols = [answer];
@@ -376,35 +494,42 @@ class Server extends net.Server {
     if (listener) this.on('secureConnection', listener);
   }
   #secure(socket) {
-    const secure = new TLSSocket(socket, { isServer: true, server: this, handshakeTimeout: this.#options.handshakeTimeout, allowHalfOpen: this.#options.allowHalfOpen, chooser: chooserOf(this.#options, this.#contexts) });
-    secure.once('secure', () => this.emit('secureConnection', secure));
-    secure.on('error', (error) => { if (secure.secureConnecting) this.emit('tlsClientError', error, secure); });
+    this.#watch(new TLSSocket(socket, { isServer: true, server: this, handshakeTimeout: this.#options.handshakeTimeout, chooser: chooserOf(this.#options, this.#contexts) }));
+  }
+  // Tells of a connection when its handshake is over, or of what went wrong before.
+  #watch(socket) {
+    let failed = false;
+    const fail = (error) => {
+      if (failed || !socket.secureConnecting) return;
+      failed = true;
+      this.emit('tlsClientError', error, socket);
+    };
+    socket.once('secure', () => {
+      if (socket.destroyed) return;
+      socket._released();
+      this.emit('secureConnection', socket);
+    });
+    socket.on('error', (error) => fail(/closed without close_notify/.test(error.message) ? hungUp() : error));
+    socket.once('close', () => fail(hungUp()));
+    return fail;
   }
   // With one certificate the core shakes hands by itself. Otherwise connections come here plain,
   // and `_announce` looks at what the client asks for.
   _tls() {
     this.#asks = this.#contexts.length > 0 || needsHello(this.#options);
-    return this.#asks ? '' : serverText(merged(this.#options));
+    return this.#asks ? '' : serverText(this.#shown = merged(this.#options));
   }
+  #shown;
+  _make(options) { return this.#asks ? super._make(options) : new TLSSocket(undefined, { isServer: true, server: this, [TLSSocket.SHAKEN]: { ...options, own: this.#shown } }); }
   // It is announced to the program when the handshake is over.
   _announce(socket) {
     this.#announced = socket;
     this.emit('connection', socket);
     this.#announced = undefined;
     if (this.#asks) return this.#secure(socket);
-    socket.encrypted = true;
-    socket.authorized = socket._secureEstablished = false;
-    let shaken = false;
-    const late = setTimeout(() => { this.emit('tlsClientError', check.make(Error, 'ERR_TLS_HANDSHAKE_TIMEOUT', 'TLS handshake timeout'), socket); socket.destroy(); }, this.#options.handshakeTimeout || 120000).unref();
-    socket.once('close', () => clearTimeout(late));
-    socket.on('bao:open', (bytes) => {
-      const { alpn, note, chain } = readGreeting(bytes);
-      shaken = true;
-      clearTimeout(late);
-      Object.assign(describe(socket, chain), { alpnProtocol: alpn || false, servername: note || false });
-      this.emit('secureConnection', socket);
-    });
-    socket.on('error', (error) => { if (!shaken) this.emit('tlsClientError', error, socket); });
+    const fail = this.#watch(socket);
+    const late = setTimeout(() => { fail(check.make(Error, 'ERR_TLS_HANDSHAKE_TIMEOUT', 'TLS handshake timeout')); socket.destroy(); }, this.#options.handshakeTimeout || 120000).unref();
+    for (const event of ['secure', 'close']) socket.once(event, () => clearTimeout(late));
   }
   setSecureContext(options) {
     check.object(options, 'options');
@@ -415,12 +540,16 @@ class Server extends net.Server {
   }
   addContext(name, context) {
     if (!name) throw check.make(TypeError, 'ERR_TLS_REQUIRED_SERVER_NAME', '"servername" is required parameter for Server.addContext');
-    const pattern = new RegExp(`^${name.replace(/([.^$+?\-\\[\]{}])/g, '\\$1').replaceAll('*', '[^.]*')}$`);
+    const pattern = new RegExp(`^${name.replace(/([.^$+?\-\\[\]{}])/g, '\\$1').replaceAll('*', '[^.]*')}$`, 'i');
     this.#contexts.push([pattern, context instanceof SecureContext ? context : createSecureContext(context)]);
     this._resecure(this._tls());
   }
   getTicketKeys() { return notYet('ticket keys'); }
-  setTicketKeys() { notYet('ticket keys'); }
+  setTicketKeys(keys) {
+    check.view(keys, 'buffer');
+    if (keys.byteLength !== 48) throw check.make(Error, 'ERR_ASSERTION', 'Session ticket keys must be a 48-byte buffer');
+    notYet('ticket keys');
+  }
 }
 
 // ---- Authorities
@@ -436,9 +565,11 @@ const getCACertificates = (type = 'default') => {
 };
 const setDefaultCACertificates = (certificates) => {
   check.array(certificates, 'certs');
-  const text = certificates.map((one, i) => {
-    if (typeof one !== 'string' && !ArrayBuffer.isView(one)) throw check.invalidType(`certs[${i}]`, ['string', 'ArrayBufferView'], one);
-    return new X509Certificate(one).toString();
+  for (const [i, one] of certificates.entries()) if (typeof one !== 'string' && !ArrayBuffer.isView(one)) throw check.invalidType(`certs[${i}]`, ['string', 'ArrayBufferView'], one);
+  const all = certificates.flatMap((one) => listOf(host.pemText(one)));
+  if (certificates.length && !all.length) throw check.make(Error, 'ERR_CRYPTO_OPERATION_FAILED', 'No valid certificates found in the provided array');
+  const text = all.map((one) => {
+    try { return new X509Certificate(one).toString(); } catch { throw opensslError('0488000D', 'PEM routines', 'ASN1 lib', 'ERR_OSSL_PEM_ASN1_LIB'); }
   }).join('');
   // Without any, nobody is trusted: text that is not empty says so.
   host.setAuthorities(text || '\n');
@@ -446,8 +577,9 @@ const setDefaultCACertificates = (certificates) => {
 
 module.exports = {
   Server: callable(Server), createServer: (options, listener) => new Server(options, listener), SecureContext: callable(SecureContext),
-  TLSSocket: callable(TLSSocket), connect, createSecureContext, _describe: describe, _merged: merged, checkServerIdentity, convertALPNProtocols, getCACertificates, setDefaultCACertificates,
+  TLSSocket: callable(TLSSocket), connect, createSecureContext, checkServerIdentity, convertALPNProtocols, getCACertificates, setDefaultCACertificates,
   get rootCertificates() { return systemList(); },
   DEFAULT_MIN_VERSION: 'TLSv1.3', DEFAULT_MAX_VERSION: 'TLSv1.3', DEFAULT_ECDH_CURVE: 'auto', DEFAULT_CIPHERS: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256', CLIENT_RENEG_LIMIT: 3, CLIENT_RENEG_WINDOW: 600,
+  getCertificateCompressionAlgorithms: () => [],
   getCiphers: () => ['tls_aes_128_gcm_sha256', 'tls_aes_256_gcm_sha384', 'tls_chacha20_poly1305_sha256'],
 };

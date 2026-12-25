@@ -1,0 +1,32 @@
+Error ERR_SSL_NO_CIPHER_MATCH error:0A0000B9:SSL routines::no cipher match
+Error ERR_SSL_NO_CIPHER_MATCH error:0A0000B9:SSL routines::no cipher match
+TypeError ERR_TLS_INVALID_PROTOCOL_METHOD Unknown method: blargh
+TypeError ERR_TLS_INVALID_PROTOCOL_METHOD SSLv3 methods disabled
+TypeError ERR_TLS_PROTOCOL_VERSION_CONFLICT TLS protocol version "TLSv1.2" conflicts with secureProtocol "TLS_method"
+TypeError ERR_INVALID_ARG_TYPE The "options.clientCertEngine" property must be of type string or one of null or undefined. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The property 'options.sigalgs' is invalid. Received ''
+RangeError ERR_OUT_OF_RANGE The value of "options.sessionTimeout" is out of range. It must be >= 0 && <= 2147483647. Received -1
+TypeError ERR_INVALID_ARG_VALUE The property 'options.certificateCompression[0]' must be 'zlib', 'brotli', or 'zstd'. Received 'gzip'
+TypeError ERR_INVALID_ARG_VALUE The argument 'protocols[0]' must be a non-empty string. Received ''
+RangeError ERR_OUT_OF_RANGE The byte length of the protocol at index 0 exceeds the maximum length. It must be <= 255. Received 256
+TypeError ERR_INVALID_ARG_VALUE The argument 'ALPNProtocols' must not contain zero-length protocol. Received <Buffer 00>
+TypeError ERR_INVALID_ARG_VALUE The argument 'ALPNProtocols' contains truncated protocol. Received <Buffer 04 61>
+0268320178
+TypeError ERR_INVALID_ARG_VALUE The property 'options.servername' Setting the TLS ServerName to an IP address is not permitted.. Received '127.0.0.1'
+TypeError ERR_INVALID_ARG_TYPE The "options.checkServerIdentity" property must be of type function. Received null
+TypeError
+a.com Host: a.com. is not in the cert's altnames: DNS:*.com
+b.a.com undefined
+a b Host contains a forbidden host code point
+1.2.3.4 undefined
+0x7f.1 Host is a non-canonical IP address
+true true true false null Localhost TLSv1.3 CN=localhost {}
+TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('x')
+RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be >= 1 && <= 4294967295. Received 0
+Error ERR_TLS_SNI_FROM_SERVER Cannot issue SNI from a TLS server-side socket
+[ 'hello' ] true
+AbortError
+AbortError
+nothing ECONNRESET Client network socket disconnected before secure TLS connection was established 127.0.0.1
+junk ERR_SSL_WRONG_VERSION_NUMBER false undefined
+ERR_SSL_WRONG_VERSION_NUMBER true
