@@ -120,8 +120,12 @@ class Socket extends Duplex {
       this.attach(id);
       __bao_queue(id, ADOPT, options.fd * 4 + 2);
     }
-    if (options.signal) addAbortSignal(options.signal, this);
+    if (options.signal) {
+      this.#signal = options.signal;
+      addAbortSignal(options.signal, this);
+    }
   }
+  #signal; // one that has aborted ends the attempts for a name, though connect() makes the socket anew
   // Goes on with a socket of the system instead of a new connection.
   static GIVEN = Symbol('given');
   // Uses a connection that is there already. With `head`, the program first writes the head of
@@ -212,7 +216,7 @@ class Socket extends Duplex {
       if (odd) return void this.destroy(Object.assign(check.make(RangeError, 'ERR_INVALID_ADDRESS_FAMILY', `Invalid address family: ${odd.family} ${host}:${port}`), { host, port }));
       const open = list.filter((one) => !blockList?.check(one.address, `ipv${isIP(one.address)}`));
       if (!open.length) return void this.destroy(blocked(list.at(-1).address));
-      this.#try(all && !secure ? byTurns(open) : open, port, wait, go, secure, all);
+      if (!this.#signal?.aborted) this.#try(all && !secure ? byTurns(open) : open, port, wait, go, secure, all);
     };
     const { lookup = require('dns').lookup } = options;
     process.nextTick(() => { if (!over()) (lookup ?? require('dns').lookup)(host, { family: options.family === undefined ? undefined : family, hints, all }, found); });
