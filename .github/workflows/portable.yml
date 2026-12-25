@@ -1,0 +1,66 @@
+# Builds the engine and bao on an old distribution, so that they work on newer ones too, and
+# starts that bao on several.
+name: Portable build
+on:
+  push:
+    branches: [bundler]
+    paths: [engine/**, scripts/build.sh, .github/workflows/portable.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container:
+      image: almalinux:9
+      options: --init
+    env:
+      EIDER_VERSION: 0.10.7
+    steps:
+      - name: Install build tools
+        run: |
+          dnf install -y epel-release dnf-plugins-core
+          dnf config-manager --set-enabled crb
+          dnf install -y --allowerasing git clang lld gcc-toolset-14 gcc-toolset-14-libatomic-devel cmake ninja-build make ruby python3 perl openssl curl findutils diffutils gawk which procps-ng tar gzip binutils
+          clang++ --version; cmake --version; ldd --version | head -1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: engine
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/out
+          key: engine-el9-x86_64-${{ hashFiles('engine/pin.sh', 'engine/build.sh', 'engine/patches/*') }}
+      - name: Install Eider
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL -o /tmp/install.sh "https://raw.githubusercontent.com/klxdev/eider-lang/v$EIDER_VERSION/install.sh"
+          sh /tmp/install.sh --version "$EIDER_VERSION" --toolchain-version "$EIDER_VERSION"
+          echo "$HOME/.eider/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: scripts/build.sh
+      - name: What it needs of the system
+        run: |
+          objdump -p build/bao | grep NEEDED
+          for v in GLIBC GLIBCXX CXXABI; do objdump -T build/bao | grep -o "${v}_[0-9.]*" | sort -uV | tail -1; done
+      - name: Test
+        run: tests/test.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bao-el9-x86_64
+          path: build/bao
+          retention-days: 3
+  start:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["almalinux:9", "debian:12", "ubuntu:22.04", "ubuntu:24.04", "fedora:44", "archlinux:latest"]
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: bao-el9-x86_64
+      - name: Start bao on ${{ matrix.image }}
+        run: |
+          chmod +x bao
+          docker run --rm -v "$PWD/bao:/bao:ro" "${{ matrix.image }}" /bao -e 'console.log(process.version, new Intl.DateTimeFormat("ja-JP", { dateStyle: "full", timeZone: "Asia/Tokyo" }).format(0))'
