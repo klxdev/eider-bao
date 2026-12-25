@@ -2,7 +2,7 @@
 
 bao runs on JavaScriptCore, built from a stable WebKitGTK release with the patches in `patches/`.
 
-- `pin.sh` names the release and its commit.
+- `pin.sh` names the release and its commit, and the ICU release that is linked in.
 - `build.sh` fetches it, applies the patches and builds `out/`. It does nothing when `out/` matches
   the pin, the patches and the script.
 - `newer.sh` prints a stable release newer than the pin. A workflow runs it every week and opens an
@@ -19,6 +19,11 @@ comment that starts with `bao:`.
 
 To change a patch, edit the sources in the work directory (`BAO_ENGINE_WORK`), run `ninja -C build jsc`
 there, then write the patch again from `git diff` in `src` and copy it to `applied.patch` next to `src`.
+
+## ICU
+
+ICU is built from its own release as static libraries with all its data, which is 33 MB of the binary.
+To move it, change the version in `pin.sh` and take the checksum from `SHASUM512.txt` on the release page.
 
 ## Moving the pin
 

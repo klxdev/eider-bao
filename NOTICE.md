@@ -14,5 +14,7 @@ here: `engine/build.sh` fetches and builds the pinned source, and `scripts/build
 this repository's code and links it. To use a changed engine, edit the files in
 `engine/work/src`, delete `engine/out`, and run `scripts/build.sh` again.
 
-`bao` also uses the system's **ICU**, linked dynamically, under the
-[Unicode licence](https://www.unicode.org/license.txt).
+`bao` also links statically to **ICU** with all its data, from the
+[ICU](https://github.com/unicode-org/icu) release named in [engine/pin.sh](engine/pin.sh). It is under the
+[Unicode licence](https://www.unicode.org/license.txt), and parts of it are under others: ICU's own
+`LICENSE` lists them, and the build puts it in `engine/out/LICENSE-ICU`.

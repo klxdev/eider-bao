@@ -112,7 +112,7 @@ Two rules shape it:
 ## Building
 
 Linux x86-64, tested on Fedora. Needs an [Eider](https://github.com/klxdev/eider-lang)
-toolchain (0.10.5), clang, CMake, Ninja, Ruby, Python 3, Perl and the ICU headers.
+toolchain (0.10.5), clang, CMake, Ninja, Ruby, Python 3, Perl, make and curl.
 
 ```console
 $ scripts/build.sh      # build/bao

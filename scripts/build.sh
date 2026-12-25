@@ -60,7 +60,7 @@ link() { # program bytecode
   clang++ "${objects[@]}" "$out/bytecode.o" "$out/libbaocore.a" "${crypto[0]}" \
     -Wl,--start-group "$engine"/lib/libJavaScriptCoreObjects.a "$engine"/lib/libJavaScriptCore.a \
     "$engine"/lib/libWTF.a "$engine"/lib/libbmalloc.a -Wl,--end-group -Wl,--build-id="0x$id" \
-    -Wl,--gc-sections -licui18n -licuuc -licudata -lpthread -ldl -latomic -lm -o "$1"
+    -Wl,--gc-sections "$engine"/lib/libicu{i18n,uc,data}.a -lpthread -ldl -latomic -lm -o "$1"
 }
 : > "$out/bytecode.none"
 link "$out/bao-first" "$out/bytecode.none"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds JavaScriptCore from the pinned WebKit release into engine/out/{include,lib}.
+# Builds JavaScriptCore from the pinned WebKit release, and the ICU it uses, into engine/out/{include,lib}.
 #
 #   engine/build.sh            does nothing when engine/out already matches this script and the pin
 #
@@ -8,7 +8,7 @@
 # BAO_ENGINE_WORK  where the sources and the build tree go (default engine/work; about 1 GB)
 # BAO_JOBS         compile jobs (default: the CPU count)
 #
-# Needs: git clang cmake ninja ruby python3 perl (with English, FindBin and JSON::PP), ICU headers.
+# Needs: git clang cmake ninja make curl ruby python3 perl (with English, FindBin and JSON::PP).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/pin.sh"
@@ -52,9 +52,25 @@ if [ "$(source_commit)" != "$WEBKIT_COMMIT" ] || ! cmp -s "$work/wanted.patch" "
   cp "$work/wanted.patch" "$work/applied.patch"
 fi
 
+# ICU as static libraries, so that bao does not depend on the version a system has.
+icu=$work/icu-$ICU_VERSION
+if [ ! -e "$icu/done" ]; then
+  rm -rf "$icu"
+  mkdir -p "$icu/build"
+  curl -fsSL --retry 3 -o "$icu/sources.tgz" "$ICU_URL"
+  echo "$ICU_SHA512  $icu/sources.tgz" | sha512sum --check --quiet
+  tar -xzf "$icu/sources.tgz" -C "$icu"
+  (cd "$icu/build" && CC=clang CXX=clang++ CFLAGS="-O2 -ffunction-sections -fdata-sections" \
+    CXXFLAGS="-O2 -ffunction-sections -fdata-sections" ../icu/source/configure --prefix="$icu/install" \
+    --enable-static --disable-shared --with-data-packaging=static --disable-tests --disable-samples \
+    --disable-extras --disable-icuio && make -j "$jobs" && make install) > "$icu/log" 2>&1 ||
+    { tail -20 "$icu/log" >&2; echo "engine: ICU does not build, see $icu/log" >&2; exit 1; }
+  touch "$icu/done"
+fi
+
 cmake -S "$work/src" -B "$work/build" -G Ninja -DPORT=JSCOnly -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DENABLE_STATIC_JSC=ON -DUSE_THIN_ARCHIVES=OFF \
-  -DDEBUG_FISSION=OFF -DENABLE_REMOTE_INSPECTOR=OFF -DCMAKE_CXX_FLAGS=-g0 -DCMAKE_C_FLAGS=-g0
+  -DDEBUG_FISSION=OFF -DENABLE_REMOTE_INSPECTOR=OFF -DICU_ROOT="$icu/install" -DCMAKE_CXX_FLAGS=-g0 -DCMAKE_C_FLAGS=-g0
 ninja -C "$work/build" -j "$jobs" jsc
 
 rm -rf "$out"
@@ -66,6 +82,9 @@ cp -rL "$work/build/WTF/Headers/wtf" "$out/include/wtf"
 cp -rL "$work/build/bmalloc/Headers/bmalloc" "$out/include/bmalloc"
 cp "$work/build/cmakeconfig.h" "$out/include/"
 cp "$work/build/lib/libJavaScriptCore.a" "$work/build/lib/libWTF.a" "$work/build/lib/libbmalloc.a" "$out/lib/"
+cp "$icu"/install/lib/libicu{i18n,uc,data}.a "$out/lib/"
+cp -r "$icu/install/include/unicode" "$out/include/unicode"
+cp "$icu/icu/LICENSE" "$out/LICENSE-ICU"
 # CMake leaves the JIT and more as loose objects outside libJavaScriptCore.a. Archive every object
 # the engine's own shell links, apart from the shell itself.
 (cd "$work/build" && ninja -t commands bin/jsc | tail -1 | tr ' ' '\n' | grep '\.o$' | grep -v '/shell/CMakeFiles/' \
