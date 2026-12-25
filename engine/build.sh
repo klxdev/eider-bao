@@ -68,9 +68,11 @@ if [ ! -e "$icu/done" ]; then
   touch "$icu/done"
 fi
 
-cmake -S "$work/src" -B "$work/build" -G Ninja -DPORT=JSCOnly -DCMAKE_BUILD_TYPE=Release \
+# -U: a build tree from before may remember another ICU. CMake names the data library before the one that
+# needs it, which does not do for static libraries, so it comes again at the end.
+cmake -S "$work/src" -B "$work/build" -G Ninja -U 'ICU_*' -DPORT=JSCOnly -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DENABLE_STATIC_JSC=ON -DUSE_THIN_ARCHIVES=OFF \
-  -DDEBUG_FISSION=OFF -DENABLE_REMOTE_INSPECTOR=OFF -DICU_ROOT="$icu/install" -DCMAKE_CXX_FLAGS=-g0 -DCMAKE_C_FLAGS=-g0
+  -DDEBUG_FISSION=OFF -DENABLE_REMOTE_INSPECTOR=OFF -DICU_ROOT="$icu/install" -DCMAKE_CXX_STANDARD_LIBRARIES="$icu/install/lib/libicudata.a" -DCMAKE_CXX_FLAGS=-g0 -DCMAKE_C_FLAGS=-g0
 ninja -C "$work/build" -j "$jobs" jsc
 
 rm -rf "$out"
