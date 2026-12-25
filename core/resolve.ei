@@ -19,10 +19,17 @@ pub fn done(code: i32, data: List[u8]) -> i32 uses ffi {
 /// `referrer` is the absolute path of the importing file, or "" for the entry module.
 /// The answer has no symlinks, so that a linked package is one module wherever it is used.
 pub fn resolve_path(specifier: List[u8], referrer: List[u8], want: packages.Want) -> packages.Found uses fs {
+    match fs.canonical(find(specifier, referrer, want)?) {
+        Ok(p) => Ok(p)
+        Err(e) => Err(e.bytes())
+    }
+}
+
+fn find(specifier: List[u8], referrer: List[u8], want: packages.Want) -> packages.Found uses fs {
     let entry = referrer.len() == 0
     let above = bytes.starts_with(specifier, sys.lit("../")) || bytes.eq(specifier, sys.lit(".."))
     let relative = above || bytes.starts_with(specifier, sys.lit("./")) || bytes.eq(specifier, sys.lit("."))
-    let found = if entry || relative || path.is_absolute(specifier) {
+    if entry || relative || path.is_absolute(specifier) {
         let base = if entry {
             match fs.cwd() {
                 Ok(d) => d
@@ -31,22 +38,24 @@ pub fn resolve_path(specifier: List[u8], referrer: List[u8], want: packages.Want
         } else {
             path.parent(referrer).unwrap_or(sys.lit("/"))
         }
-        let full = if path.is_absolute(specifier) { specifier } else { path.join(base, specifier) }
-        match packages.file_at(full, want) {
-            Some(p) => p
-            None => { return Err(sys.lit("no such file")) }
+        let full = path.normalize(if path.is_absolute(specifier) { specifier } else { path.join(base, specifier) })
+        // What ends like this is a directory, also where a file has its name.
+        let mut directory = bytes.eq(specifier, sys.lit(".")) || bytes.eq(specifier, sys.lit(".."))
+        for end in List["/", "/.", "/.."] { directory = directory || bytes.ends_with(specifier, sys.lit(end)) }
+        match packages.file_at(if directory && !bytes.ends_with(full, sys.lit("/")) { bytes.concat(full, sys.lit("/")) } else { full }, want) {
+            Some(p) => Ok(p)
+            None => Err(sys.lit("no such file"))
         }
     } else {
-        packages.resolve(specifier, referrer, want)?
-    }
-    match fs.canonical(found) {
-        Ok(p) => Ok(p)
-        Err(e) => Err(e.bytes())
+        packages.resolve(specifier, referrer, want)
     }
 }
 
-pub fn resolve(specifier: List[u8], referrer: List[u8], require: bool) -> i32 uses fs, ffi {
-    match resolve_path(specifier, referrer, packages.Want(require, false)) {
+/// `links` keeps the symlinks in the answer (`--preserve-symlinks`).
+pub fn resolve(specifier: List[u8], referrer: List[u8], require: bool, links: bool) -> i32 uses fs, ffi {
+    let want = packages.Want(require, false)
+    let found = if links { find(specifier, referrer, want) } else { resolve_path(specifier, referrer, want) }
+    match found {
         Ok(p) => done(0, p)
         Err(e) => done(1, e)
     }
@@ -101,6 +110,11 @@ pub fn load(file: List[u8], mocks: bool) -> i32 uses fs, ffi {
         Ok(b) => b
         Err(e) => { return done(1, e.bytes()) }
     }
+    load_text(file, text, mocks)
+}
+
+/// The same for a text that is not, or not quite, what is in the file.
+pub fn load_text(file: List[u8], text: List[u8], mocks: bool) -> i32 uses fs, ffi {
     let js = match packages.compiler_options(file) {
         Ok(Some(options)) => {
             match typescript.compile(text, options) {

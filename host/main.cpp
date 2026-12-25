@@ -165,7 +165,7 @@ Options
 static bool isNodeOption(std::string_view option)
 {
     static constexpr std::string_view kKnown[] = {
-        "--insecure-http-parser", "--pending-deprecation", "--no-warnings", "--warnings", "--trace-warnings", "--no-deprecation", "--trace-deprecation",
+        "--insecure-http-parser", "--pending-deprecation", "--preserve-symlinks", "--preserve-symlinks-main", "--no-warnings", "--warnings", "--trace-warnings", "--no-deprecation", "--trace-deprecation",
         "--throw-deprecation", "--trace-uncaught", "--expose-gc", "--expose_gc", "--enable-source-maps", "--use-system-ca", "--node-snapshot",
         "--no-node-snapshot", "--abort-on-uncaught-exception", "--verify-base-objects", "--no-addons", "--track-heap-objects", "--experimental-strip-types",
         "--no-experimental-strip-types", "--experimental-transform-types", "--experimental-vm-modules", "--experimental-worker", "--experimental-require-module",

@@ -81,7 +81,9 @@ run on the server and in the browser.
   imports may leave out extensions and `index` files.
 - **CommonJS.** `require`, `module` and `exports`, from the same resolver; ES modules can import
   CommonJS ones with their named exports, and `require` loads ES modules that have no top-level
-  `await`. Native addons (`.node`) do not load.
+  `await`. Tools can hook in as in Node, through `Module._load`, `Module._resolveFilename`,
+  `require.extensions` and `module._compile`; `module.registerHooks` is missing. Native addons
+  (`.node`) do not load.
 - **Web APIs.** `fetch` (also of `data:` and `blob:` URLs), `Request`, `Response`, `Headers`,
   `FormData`, `Blob`, `File`, `URL`, `URLSearchParams`, `URLPattern`, the streams with their byte
   streams, `CompressionStream`, `TextEncoder`, `TextDecoder` with all encodings of the web,

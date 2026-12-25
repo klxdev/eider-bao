@@ -93,6 +93,7 @@ struct State {
     int exitCode = 0;                      // process.exitCode
     bool loaded = false;                   // the program's first file has been read
     std::unordered_map<std::string, std::string> commonjs; // JavaScript read but not run yet, by path
+    std::unordered_map<std::string, std::string> given;    // what `_compile` got for an ES module, until that is loaded
     std::string evalPath, evalSource;      // for `bao -e`: a file that is not there, and its text
     std::unordered_set<std::string> mocked; // modules that a test replaced, by path
     std::string envFiles = "-";            // `.env` files to read: "" the usual ones, "-" none, else paths, each with a NUL

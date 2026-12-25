@@ -231,6 +231,10 @@ static int loadModule(const std::string& path)
         return loadData(path);
     if (path != state().evalPath) {
         loaded(path);
+        if (auto text = state().given.extract(path)) {
+            state().op.first = std::move(text.mapped());
+            return eider_load_text(path.c_str());
+        }
         return eider_load_module(path.c_str(), path == state().testFile);
     }
     auto transpiled = [](std::string source) {
@@ -294,7 +298,13 @@ static bool findModule(const std::string& specifier, const std::string& referrer
         state().result = "a NUL byte in the name";
         return false;
     }
-    if (!eider_resolve_module(specifier.c_str(), referrer.c_str(), require))
+    static const auto keeps = [](const char* option, const char* variable) {
+        const char* value = getenv(variable);
+        return std::find(nodeOptions.begin(), nodeOptions.end(), option) != nodeOptions.end() || (value && !strcmp(value, "1"));
+    };
+    static const bool keepsLinks = keeps("--preserve-symlinks", "NODE_PRESERVE_SYMLINKS"),
+                      keepsMain = keeps("--preserve-symlinks-main", "NODE_PRESERVE_SYMLINKS_MAIN");
+    if (!eider_resolve_module(specifier.c_str(), referrer.c_str(), require + 2 * (referrer.empty() ? keepsMain : keepsLinks)))
         return true;
     if (!isNodeModule(name))
         return false;
@@ -703,19 +713,29 @@ JSC_DEFINE_HOST_FUNCTION(loadBuiltin, (JSGlobalObject* globalObject, CallFrame* 
     RELEASE_AND_RETURN(scope, commonJSFunction(globalObject, source, "node:" + name, URL({ }, fromUTF8("node:" + name))));
 }
 
-// __bao_commonjs(path): the function that runs a CommonJS module, or undefined for an ES module
+// __bao_commonjs(path, text): the function that runs a CommonJS module, or undefined for an ES module.
+// The text is that of the file, if it is not given.
 JSC_DEFINE_HOST_FUNCTION(loadCommonJS, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     std::string path = bytesOf(globalObject, callFrame->argument(0));
     RETURN_IF_EXCEPTION(scope, { });
     std::string js;
-    if (auto read = state().commonjs.extract(path))
+    auto read = state().commonjs.extract(path);
+    bool given = callFrame->argument(1).isString();
+    if (read && !given)
         js = std::move(read.mapped());
     else {
-        int kind = loadModule(path);
-        if (kind == Load::Module)
+        if (given) {
+            state().op.first = bytesOf(globalObject, callFrame->argument(1));
+            RETURN_IF_EXCEPTION(scope, { });
+        }
+        int kind = given ? eider_load_text(path.c_str()) : loadModule(path);
+        if (kind == Load::Module) {
+            if (given)
+                state().given[path] = std::move(state().result);
             return JSValue::encode(jsUndefined());
+        }
         js = std::move(state().result);
         if (kind != Load::CommonJS && kind != Load::Either) {
             String why = kind == Load::Invalid ? fromUTF8(js) : fromUTF8("Cannot read " + path + ": " + js);
@@ -1807,7 +1827,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_on_module"_s, onModule, 1);
     add("__bao_resolve"_s, resolveRequired, 2);
     add("__bao_builtin"_s, loadBuiltin, 1);
-    add("__bao_commonjs"_s, loadCommonJS, 1);
+    add("__bao_commonjs"_s, loadCommonJS, 2);
     add("__bao_mock"_s, mockModule, 1);
     add("__bao_coverage"_s, coverage, 0);
     add("__bao_names"_s, names, 1);

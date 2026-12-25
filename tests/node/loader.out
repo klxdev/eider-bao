@@ -1,0 +1,15 @@
+green
+compiled as it is
+a note a note
+green true
+extra
+extra true
+Error MODULE_NOT_FOUND Cannot find module './nowhere' [ 'loader.cjs' ]
+TypeError ERR_INVALID_ARG_VALUE The argument 'id' must be a non-empty string. Received '' undefined
+TypeError ERR_INVALID_ARG_TYPE The "id" argument must be of type string. Received type number (7) undefined
+TypeError ERR_INVALID_ARG_VALUE The property 'options.paths' is invalid. Received 'x' undefined
+TypeError ERR_INVALID_ARG_VALUE The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received './x' undefined
+null 1 fs null true
+false
+changed
+true true

@@ -357,10 +357,10 @@ class REPLServer extends Interface {
       context.global = context;
       Object.defineProperty(context, 'console', { value: new Console(this.output), writable: true, configurable: true });
     }
-    const own = new Module('<repl>'), file = path.resolve('repl');
-    own.paths = ['repl', ...Module._nodeModulePaths(process.cwd())].slice(1);
+    const own = new Module('<repl>');
+    own.paths = Module._nodeModulePaths(process.cwd());
     Object.defineProperty(context, 'module', { value: own, writable: true, configurable: true });
-    Object.defineProperty(context, 'require', { value: Module.createRequire(file), writable: true, configurable: true });
+    Object.defineProperty(context, 'require', { value: globalThis.__bao_internal.requireOf(own), writable: true, configurable: true });
     addBuiltins(context);
     return context;
   }

@@ -20,7 +20,7 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | http | 391 | 403 | 97 % |
 | http2 | 251 | 263 | 95 % |
 | https | 52 | 67 | 77 % |
-| module | 17 | 49 | 34 % |
+| module | 41 | 49 | 83 % |
 | net | 153 | 170 | 90 % |
 | os | 6 | 6 | 100 % |
 | path | 16 | 16 | 100 % |
@@ -44,4 +44,4 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | worker_threads | 107 | 129 | 82 % |
 | zlib | 72 | 92 | 78 % |
 | others | 89 | 267 | 33 % |
-| **all** | 2934 | 3632 | 80 % |
+| **all** | 2958 | 3632 | 81 % |

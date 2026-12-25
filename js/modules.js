@@ -35,58 +35,279 @@ const missingModule = (name) => {
 };
 
 const directoryOf = (path) => path.slice(0, path.lastIndexOf('/')) || '/';
-class Module {
-  constructor(id = '', parent) {
-    this.id = id;
-    this.path = directoryOf(id);
-    this.exports = {};
-    this.filename = id;
-    this.loaded = false;
-    this.children = [];
-    this.paths = [];
-    for (let at = this.path; ; at = directoryOf(at)) {
-      if (!at.endsWith('/node_modules')) this.paths.push(`${at === '/' ? '' : at}/node_modules`);
+const isRelative = (name) => /^\.\.?(?:\/|$)/.test(name);
+const own = (object, key, value, enumerable = true) => Object.defineProperty(object, key, { value, writable: true, enumerable, configurable: true });
+
+// `Module` and its functions are Node's, and used as there: tools put their own in the place of `_load`,
+// `_resolveFilename`, `_extensions[…]` or `_compile` to compile, replace or watch what is required. So
+// each step goes through the property and not to the function.
+const parentKey = Symbol('parent');
+function Module(id = '', parent) {
+  this.id = id;
+  this.path = directoryOf(id);
+  own(this, 'exports', {});
+  this.filename = null;
+  this.loaded = false;
+  this.children = [];
+  own(this, parentKey, parent, false);
+  addChild(parent, this);
+}
+const addChild = (parent, module) => { const list = parent?.children; if (Array.isArray(list) && !list.includes(module)) list.push(module); };
+const usualPaths = new Map();
+const pathsAbove = (directory) => {
+  let list = usualPaths.get(directory);
+  if (!list) {
+    usualPaths.set(directory, list = []);
+    for (let at = directory; ; at = directoryOf(at)) {
+      if (!at.endsWith('/node_modules')) list.push(`${at === '/' ? '' : at}/node_modules`);
       if (at === '/') break;
     }
-    Object.defineProperty(this, 'parent', { value: parent, writable: true, configurable: true });
-    parent?.children.push(this);
   }
-  require(name) { return requireFrom(this.filename, this)(name); }
-  get isPreloading() { return !!internal.preloading; }
-}
+  return list;
+};
+let modulePaths = []; // $NODE_PATH and the like, for what is in no node_modules
+let started = false; // the program, after what is loaded before it
+const relativeKnown = new Map(); // by directory: what the names in its files led to
+const builtinNames = new Map(); // names that led to a module of bao's own, and this one's
+const fileSystem = () => requireBuiltin('fs');
 
-const loadCommonJS = (path, parent, actual = false) => {
-  if (path.startsWith('node:')) return requireBuiltin(path);
-  const known = requireCache[path];
-  if (known) return known.exports;
-  const module = requireCache[path] = new Module(path, parent);
-  const isMain = path === mainPath && !mainModule;
+// In the words of Node, with bao's reason.
+const notFound = (request, parent, why) => {
+  const stack = [];
+  for (let at = parent; at && !stack.includes(at.filename || at.id); at = at[parentKey]) stack.push(at.filename || at.id);
+  const error = new Error(`Cannot find module '${request}'${why ? `: ${why}` : ''}${stack.length ? `\nRequire stack:\n- ${stack.join('\n- ')}` : ''}`);
+  return Object.assign(error, { code: 'MODULE_NOT_FOUND', requireStack: stack });
+};
+const lookUp = (request, from) => {
+  try { return { path: __bao_resolve(request, from) }; } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    return { why: error.message.slice(`Cannot find module '${request}' from ${from}: `.length) };
+  }
+};
+const isBuiltinName = (request) => {
+  if (builtinNames.has(request)) return true;
+  if (request[0] === '/' || request[0] === '.' || request[0] === '#') return false;
+  const { path } = lookUp(request, '/_');
+  if (!path?.startsWith('node:')) return false;
+  builtinNames.set(request, path);
+  return true;
+};
+const extensionOf = (path) => {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  for (let at = name.indexOf('.', 1); at > 0; at = name.indexOf('.', at + 1)) if (Module._extensions[name.slice(at)]) return name.slice(at);
+  return '.js';
+};
+// The program can use what a module exports before that module has run to its end. That is seldom meant if
+// the name is not there yet.
+const warnOfMissing = (key) => process.emitWarning(`Accessing non-existent property '${String(key)}' of module exports inside circular dependency`);
+const unfinishedExports = new Proxy({}, {
+  get(target, key) { if (key in target || key === '__esModule') return target[key]; warnOfMissing(key); },
+  getOwnPropertyDescriptor(target, key) { if (Object.hasOwn(target, key) || key === '__esModule') return Reflect.getOwnPropertyDescriptor(target, key); warnOfMissing(key); },
+});
+const isPlainExports = (value, prototype) => value !== null && typeof value === 'object' && __bao_kind(value) !== 'Proxy' && Object.getPrototypeOf(value) === prototype;
+const exportsSoFar = (module) => {
+  if (isPlainExports(module.exports, Object.prototype) && !module.exports.__esModule) Reflect.setPrototypeOf(module.exports, unfinishedExports);
+  return module.exports;
+};
+const cachedExports = (module, parent) => {
+  addChild(parent, module);
+  return module.loaded === false ? exportsSoFar(module) : module.exports;
+};
+const loadPath = (path, parent, isMain) => {
+  const module = new Module(path, parent);
   if (isMain) {
     mainModule = module;
     module.id = '.';
   }
+  Module._cache[path] = module;
   let done = false;
   try {
-    if (path.endsWith('.json')) {
-      const text = __bao_decode(__bao_file(1, path), false);
-      try { module.exports = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text); } catch (error) {
-        error.message = `${path}: ${error.message}`;
-        throw error;
-      }
-    } else if (path.endsWith('.node')) {
-      throw Object.assign(new Error(`bao cannot load native addons: ${path}`), { code: 'ERR_DLOPEN_FAILED' });
-    } else {
-      const run = __bao_commonjs(path);
-      if (run) run.call(module.exports, module.exports, requireFrom(path, module), module, path, module.path);
-      else module.exports = fromESModule(__bao_require_module(path, actual));
-    }
-    module.loaded = done = true;
+    module.load(path);
+    done = true;
     if (isMain) runTicks(); // before promises, as in Node, where the program is no promise's work
   } finally {
     // A module that failed runs again when it is asked for again.
-    if (!done) Reflect.deleteProperty(requireCache, path);
+    if (!done) {
+      Reflect.deleteProperty(Module._cache, path);
+      const at = parent?.children?.indexOf?.(module) ?? -1;
+      if (at >= 0) parent.children.splice(at, 1);
+    } else if (isPlainExports(module.exports, unfinishedExports)) Reflect.setPrototypeOf(module.exports, Object.prototype);
   }
   return module.exports;
+};
+
+const resolveName = (request, parent, isMain, options) => {
+  if (builtinNames.has(request)) return request;
+  const from = parent?.filename, paths = parent?.paths;
+  const usual = from && paths ? pathsAbove(directoryOf(from)) : undefined;
+  // Without changes by the program the core finds it at once.
+  const plain = options?.paths === undefined && Module._findPath === findPath && Module._resolveLookupPaths === lookupPaths && (isRelative(request) || request[0] === '/' || request[0] === '#' || (usual && paths.length === usual.length && paths[0] === usual[0]));
+  let why;
+  if (plain) {
+    const found = lookUp(request, from || `${process.cwd()}/_`);
+    if (found.path?.startsWith('node:')) { builtinNames.set(request, found.path); return request; }
+    if (found.path) return found.path;
+    ({ why } = found);
+  } else if (isBuiltinName(request)) return request;
+  let list;
+  if (options?.paths === undefined) list = Module._resolveLookupPaths(request, parent);
+  else if (!Array.isArray(options.paths)) throw checks.invalidValue('options.paths', options.paths);
+  else if (isRelative(request)) list = options.paths;
+  else {
+    const stand = new Module('', null);
+    list = [...new Set(options.paths.flatMap((path) => { stand.paths = Module._nodeModulePaths(path); return Module._resolveLookupPaths(request, stand) ?? []; }))];
+  }
+  const found = Module._findPath(request, list, isMain);
+  if (found) return found;
+  // The package that the file is in goes by its own name too.
+  const inside = from || (parent?.id === '<repl>' && `${process.cwd()}/_`);
+  if (!plain && inside && options?.paths === undefined) {
+    const last = lookUp(request, inside);
+    if (last.path) return last.path;
+    ({ why } = last);
+  }
+  throw notFound(request, parent, why);
+};
+const kindAt = (path) => { if (path.includes('\0')) return -2; const stat = fileSystem().statSync(path, { throwIfNoEntry: false }); return stat ? (stat.isDirectory() ? 1 : 0) : -2; };
+const findPath = (request, paths) => {
+  const absolute = request[0] === '/';
+  if (absolute) paths = [''];
+  else if (!paths?.length) return false;
+  const key = `${request}\0${paths.join('\0')}`, known = Module._pathCache[key];
+  if (known) return known;
+  const directory = /(?:^|\/)\.{0,2}$/.test(request), more = Object.keys(Module._extensions).filter((name) => !usualExtensions.includes(name));
+  const { resolve } = requireBuiltin('path');
+  const search = (path) => {
+    if (typeof path !== 'string') throw checks.invalidType('paths', 'array of strings', paths);
+    // A package that is there is found with all its rules.
+    if (!absolute && !isRelative(request) && path.endsWith('/node_modules')) {
+      const name = /^(?:@[^/]+\/)?[^/]+/.exec(request)?.[0];
+      if (kindAt(`${path}/${name}`) === 1) {
+        const found = lookUp(request, `${path.slice(0, -13)}/_`).path;
+        if (found) return found;
+      }
+    }
+    const base = resolve(path, request);
+    const found = lookUp(directory && base !== '/' ? `${base}/` : base, '/_').path;
+    if (found) return found;
+    for (const start of directory ? [`${base}/index`] : [base, `${base}/index`]) for (const extension of more) if (kindAt(start + extension) === 0) return fileSystem().realpathSync(start + extension);
+  };
+  for (const path of paths) {
+    const found = search(path);
+    if (found) return (Module._pathCache[key] = found);
+  }
+  return false;
+};
+const lookupPaths = (request, parent) => {
+  if (isBuiltinName(request)) return null;
+  if (!isRelative(request)) {
+    const paths = [...(parent?.paths ?? []), ...modulePaths];
+    return paths.length ? paths : null;
+  }
+  return parent?.id && parent.filename ? [directoryOf(parent.filename)] : ['.'];
+};
+
+// Runs a file. Where somebody has put a function in the place of `_compile`, or changed the wrapper, that
+// gets the text; otherwise the host reads the file by itself.
+let wrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'], wrapperChanged = false, actualOnly = false;
+const runScript = (module, path, text) => {
+  let run;
+  if (wrapperChanged) {
+    text ??= internal.toText(__bao_file(1, path));
+    run = requireBuiltin('vm').runInThisContext(Module.wrap(text.replace(/^#!/, '//')), { filename: path });
+  } else run = __bao_commonjs(path, text);
+  if (run) return Reflect.apply(run, module.exports, [module.exports, requireOf(module), module, path, directoryOf(path)]);
+  module.exports = fromESModule(__bao_require_module(path, actualOnly));
+};
+const compileScript = function _compile(content, filename) { return runScript(this, filename, `${content}`); };
+const loadScript = (module, path) => {
+  if (module._compile === compileScript) runScript(module, path);
+  else module._compile(internal.toText(__bao_file(1, path)), path);
+};
+const usualExtensions = ['.js', '.json', '.node', '.ts', '.cts', '.mts'];
+Object.assign(Module, {
+  _cache: requireCache, _pathCache: Object.create(null), globalPaths: [],
+  _extensions: Object.assign(Object.create(null), {
+    '.js': loadScript,
+    '.json'(module, path) {
+      const text = internal.toText(__bao_file(1, path));
+      try { own(module, 'exports', JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)); } catch (error) {
+        error.message = `${path}: ${error.message}`;
+        throw error;
+      }
+    },
+    '.node'(module, path) { throw Object.assign(new Error(`bao cannot load native addons: ${path}`), { code: 'ERR_DLOPEN_FAILED' }); },
+    '.ts': loadScript, '.cts': loadScript, '.mts': loadScript,
+  }),
+  _load(request, parent, isMain) {
+    const directory = parent?.path;
+    let names = parent ? relativeKnown.get(directory) : undefined, path = names?.[request];
+    if (path !== undefined) {
+      const known = Module._cache[path];
+      if (known !== undefined) return cachedExports(known, parent);
+      delete names[request];
+    }
+    path = Module._resolveFilename(request, parent, isMain);
+    if (path.startsWith('node:')) return requireBuiltin(path);
+    const known = Module._cache[path];
+    if (known !== undefined) return cachedExports(known, parent);
+    if (path[0] !== '/' && isBuiltinName(path)) return requireBuiltin(builtinNames.get(path));
+    if (parent) {
+      if (!names) relativeKnown.set(directory, names = Object.create(null));
+      names[request] = path;
+    }
+    return loadPath(path, parent, isMain);
+  },
+  _resolveFilename: resolveName, _findPath: findPath, _resolveLookupPaths: lookupPaths, _stat: kindAt,
+  _nodeModulePaths: (from) => [...pathsAbove(requireBuiltin('path').resolve(from))],
+  _initPaths() {
+    const { resolve } = requireBuiltin('path'), { HOME, NODE_PATH } = process.env;
+    modulePaths = [...(NODE_PATH ?? '').split(':').filter(Boolean), ...(HOME ? [resolve(HOME, '.node_modules'), resolve(HOME, '.node_libraries')] : []), resolve(process.execPath, '../../lib/node')];
+    Module.globalPaths = [...modulePaths];
+  },
+  _preloadModules(requests) {
+    if (!Array.isArray(requests)) return;
+    const parent = new Module('internal/preload', null);
+    parent.paths = Module._nodeModulePaths(process.cwd());
+    internal.preloading = true;
+    for (const request of requests) parent.require(request);
+    internal.preloading = false;
+  },
+  // The host runs the program; this is for one that has put another in its own place.
+  runMain(main = process.argv[1]) { if (started) Module._load(main, null, true); },
+  wrap: (script) => `${Module.wrapper[0]}${script}${Module.wrapper[1]}`,
+});
+const watchWrapper = (list) => new Proxy(list, { set(target, key, value) { wrapperChanged = true; return Reflect.set(target, key, value); }, defineProperty(target, key, value) { wrapperChanged = true; return Reflect.defineProperty(target, key, value); } });
+wrapper = watchWrapper(wrapper);
+Object.defineProperty(Module, 'wrapper', { get: () => wrapper, set(value) { wrapper = value; wrapperChanged = true; }, configurable: true });
+Object.assign(Module.prototype, {
+  load(path) {
+    this.filename ??= path;
+    this.paths ??= Module._nodeModulePaths(directoryOf(path));
+    Module._extensions[extensionOf(path)](this, path);
+    this.loaded = true;
+  },
+  require(id) {
+    checks.string(id, 'id');
+    if (!id) throw checks.invalidValue('id', id, 'must be a non-empty string');
+    const traced = internal.modulesTraced?.require;
+    return traced?.hasSubscribers ? traced.traceSync(Module._load, { __proto__: null, parentFilename: this.filename, id }, Module, id, this, false) : Module._load(id, this, false);
+  },
+  _compile: compileScript,
+});
+Object.defineProperties(Module.prototype, {
+  parent: { get() { return this[parentKey]; }, set(value) { own(this, parentKey, value, false); }, configurable: true },
+  isPreloading: { get: () => !!internal.preloading, configurable: true },
+  constructor: { value: Module, writable: true, configurable: true },
+});
+
+// What `import` and the program itself come to: a file by its path.
+const loadCommonJS = (path) => {
+  if (path.startsWith('node:')) return requireBuiltin(path);
+  const known = Module._cache[path];
+  if (known) return known.exports;
+  const isMain = path === mainPath && !mainModule;
+  return loadPath(path, isMain ? null : undefined, isMain);
 };
 // A module that a test has mocked, as it is without that.
 const actuals = new Map();
@@ -95,7 +316,8 @@ const loadActual = (path) => {
   if (!actuals.has(path)) {
     const now = requireCache[path];
     Reflect.deleteProperty(requireCache, path);
-    try { actuals.set(path, loadCommonJS(path, undefined, true)); } finally { if (now) requireCache[path] = now; else Reflect.deleteProperty(requireCache, path); }
+    actualOnly = true;
+    try { actuals.set(path, loadCommonJS(path)); } finally { actualOnly = false; if (now) requireCache[path] = now; else Reflect.deleteProperty(requireCache, path); }
   }
   return actuals.get(path);
 };
@@ -108,32 +330,21 @@ const fromESModule = (names) => {
   for (const name of [...Object.keys(names), '__esModule']) Object.defineProperty(out, name, { get: () => (name === '__esModule' ? true : names[name]), enumerable: true });
   return out;
 };
-const requireFrom = (file, parent) => {
-  const find = (name, from = file) => {
-    if (typeof name !== 'string' || !name) throw Object.assign(new TypeError('The "id" argument must be a string that is not empty.'), { code: 'ERR_INVALID_ARG_TYPE' });
-    return __bao_resolve(name, from);
-  };
-  const read = (name) => loadCommonJS(find(name), parent);
-  const require = (name) => {
-    const traced = internal.modulesTraced?.require;
-    return traced?.hasSubscribers ? traced.traceSync(read, { __proto__: null, parentFilename: file, id: name }, undefined, name) : read(name);
-  };
-  require.resolve = (name, options) => {
-    let path;
-    if (!options?.paths) path = find(name);
-    else {
-      let failed;
-      for (const directory of options.paths) {
-        try { path = find(name, `${directory}/_`); break; } catch (error) { failed = error; }
-      }
-      if (path === undefined) throw failed ?? new Error(`Cannot find module '${name}'`);
-    }
-    return path.startsWith('node:') && !name.startsWith('node:') ? name : path;
-  };
-  require.resolve.paths = (name) => (/^\.\.?(\/|$)/.test(name) ? [directoryOf(file)] : new Module(file).paths);
-  require.cache = requireCache;
-  require.main = mainModule;
+// The `require` of a module.
+const requireOf = (module) => {
+  const require = function require(id) { return module.require(id); };
+  require.resolve = function resolve(request, options) { return Module._resolveFilename(checks.string(request, 'request'), module, false, options); };
+  require.resolve.paths = function paths(request) { return Module._resolveLookupPaths(checks.string(request, 'request'), module); };
+  own(require, 'main', mainModule);
+  require.extensions = Module._extensions;
+  require.cache = Module._cache;
   return require;
+};
+const requireFrom = (file) => {
+  const module = new Module(file);
+  module.filename = file;
+  module.paths = Module._nodeModulePaths(module.path);
+  return requireOf(module);
 };
 
 // The source of the ES module that stands for a CommonJS one or a `node:` module: its default
@@ -153,15 +364,19 @@ __bao_on_module((key, names, entry) => {
     });
   }
   list = [...new Set(list)].filter((name) => name !== 'default' && name !== 'module.exports' && name.isWellFormed());
+  // The names of a `node:` module follow it with `module.syncBuiltinESMExports()`.
+  const follows = names === undefined && !mocked;
   let source = `const m = __bao_import(${JSON.stringify(key)}), o = Object(m ?? {}); ${mocked && list.length !== Object.keys(requireCache[key].exports).length ? 'const d = o.default; export { d as default };' : 'export { m as default, m as "module.exports" };'}\n`;
   if (list.length) {
-    source += `const ${list.map((name, i) => `$${i} = o[${JSON.stringify(name)}]`).join(', ')};\n`;
+    source += `${follows ? 'let' : 'const'} ${list.map((name, i) => `$${i} = o[${JSON.stringify(name)}]`).join(', ')};\n`;
+    if (follows) source += `__bao_import.follow(() => { ${list.map((name, i) => `$${i} = o[${JSON.stringify(name)}];`).join(' ')} });\n`;
     source += `export { ${list.map((name, i) => `$${i} as ${JSON.stringify(name)}`).join(', ')} };\n`;
   }
   return source;
 });
-Object.defineProperty(globalThis, '__bao_import', { value: (key) => loadCommonJS(key) });
-Object.assign(internal, { requireFrom, requireBuiltin, requireCache, Module, actuals, loadActual });
+const followers = [];
+Object.defineProperty(globalThis, '__bao_import', { value: Object.assign((key) => loadCommonJS(key), { follow: (run) => followers.push(run) }) });
+Object.assign(internal, { followers, requireFrom, requireOf, requireBuiltin, requireCache, Module, actuals, loadActual });
 
 // Code that is not in a file is a module, and has `require` too, as in Node.
 const evaluated = __bao_system('eval');
@@ -185,5 +400,20 @@ if (env.NODE_CHANNEL_FD && !internal.worker) {
 
 // What Node's options ask for before the program runs.
 applyOptions(process.execArgv);
-if (process.execArgv.length) preload(process.execArgv);
+{
+  let known;
+  Object.defineProperty(process, 'mainModule', { get: () => known ?? mainModule, set(value) { known = value; }, enumerable: true, configurable: true });
+  Module._initPaths();
+}
+if (process.execArgv.length) {
+  if (process.execArgv.includes('--pending-deprecation')) {
+    const { deprecate } = requireBuiltin('util'), { get, set } = Object.getOwnPropertyDescriptor(Module.prototype, 'parent');
+    const old = (run) => deprecate(run, 'module.parent is deprecated due to accuracy issues. Please use require.main to find program entry point instead.', 'DEP0144');
+    Object.defineProperty(Module.prototype, 'parent', { get: old(get), set: old(set), configurable: true });
+  }
+  const { runMain } = Module;
+  preload(process.execArgv);
+  if (Module.runMain !== runMain) Module.runMain(process.argv[1]);
+}
+started = true;
 internal.readyAt = __bao_now();
