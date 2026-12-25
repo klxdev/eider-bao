@@ -22,9 +22,9 @@ const start = async (server) => { server.listen(0); await once(server, 'listenin
 
 // Streams
 {
-  const server = http2.createServer();
+  const server = http2.createServer(), failures = [];
   server.on('stream', (stream, headers, flags, raw) => {
-    stream.on('error', (error) => console.log('server stream', error.code, error.message));
+    stream.on('error', (error) => failures.push(`server stream ${error.code} ${error.message}`));
     switch (headers[':path']) {
       case '/echo': stream.respond(); stream.pipe(stream); break;
       case '/headers': stream.respond({ ':status': 201, 'X-Raw': raw.join(), many: ['1', '2'], 'set-cookie': ['a=1', 'b=2'], [http2.sensitiveHeaders]: ['many'] }); stream.end(); break;
@@ -46,7 +46,7 @@ const start = async (server) => { server.listen(0); await once(server, 'listenin
     }
   });
   const port = await start(server), client = http2.connect(`http://localhost:${port}`);
-  client.on('stream', async (stream, headers) => { let text = ''; for await (const part of stream) text += part; console.log(headers[':path'], text); });
+  const pushed = new Promise((resolve) => client.on('stream', async (stream, headers) => { let text = ''; for await (const part of stream) text += part; resolve(`${headers[':path']} ${text}`); }));
   const large = Buffer.alloc(1_000_003, 'abcdefg');
   const echo = await ask(client, { ':path': '/echo', ':method': 'POST' }, large);
   console.log(echo.status, echo.body.length, sha(echo.body) === sha(large));
@@ -61,7 +61,7 @@ const start = async (server) => { server.listen(0); await once(server, 'listenin
   console.log(early.early, early.status, String(early.body));
   const trailing = await ask(client, { ':path': '/trailers' });
   console.log(String(trailing.body), trailing.trailers.sum);
-  console.log(String((await ask(client, { ':path': '/push' })).body));
+  console.log(String((await ask(client, { ':path': '/push' })).body), await pushed);
   const request = client.request({ ':path': '/reset' });
   const [error] = await once(request, 'error');
   console.log(error.code, error.message, request.rstCode);
@@ -82,6 +82,7 @@ const start = async (server) => { server.listen(0); await once(server, 'listenin
   console.log((await once(client.request(), 'error'))[0].code);
   server.close();
   await once(server, 'close');
+  console.log(failures);
 }
 
 // A peer that breaks the rules
@@ -91,11 +92,11 @@ const start = async (server) => { server.listen(0); await once(server, 'listenin
   const hello = Buffer.concat([Buffer.from('PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'), frame(4, 0, 0)]);
   server.on('stream', (stream) => stream.on('error', () => {}));
   for (const [name, bytes] of [['no preface', Buffer.from('GET / HTTP/1.1\r\n\r\n')], ['data for no stream', Buffer.concat([hello, frame(0, 0, 1, Buffer.from('x'))])], ['an even stream', Buffer.concat([hello, frame(1, 5, 2, Buffer.from([0x82, 0x86, 0x84]))])], ['bad header block', Buffer.concat([hello, frame(1, 5, 1, Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))])], ['settings of five bytes', Buffer.concat([hello, frame(4, 0, 0, Buffer.alloc(5))])]]) {
-    const socket = net.connect(port, 'localhost').on('error', () => {}).resume();
+    const socket = net.connect(port, 'localhost').on('error', () => {}).resume(), closed = once(socket, 'close');
     socket.write(bytes);
     const [error] = await once(server, 'sessionError');
     console.log(name, error.code);
-    await once(socket, 'close');
+    await closed;
   }
   server.close();
   await once(server, 'close');

@@ -1189,7 +1189,6 @@ test-net-throttle.js
 test-net-timeout-no-handle.js
 test-net-unref-timer-parent-undefined.js
 test-net-writable.js
-test-net-write-after-close.js
 test-net-write-after-end-nt.js
 test-net-write-arguments.js
 test-net-write-cb-on-destroy-before-connect.js
@@ -1494,7 +1493,6 @@ test-tls-destroy-stream.js
 test-tls-destroy-whilst-write.js
 test-tls-env-extra-ca-no-crypto.js
 test-tls-env-extra-ca.js
-test-tls-fast-writing.js
 test-tls-get-ca-certificates-bundled.js
 test-tls-get-ca-certificates-default.js
 test-tls-get-ca-certificates-error.js

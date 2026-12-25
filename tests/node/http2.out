@@ -5,9 +5,7 @@ node:http2:
 404 ENOENT
 103 200 late
 body abc
-page
-/pushed from a push
-server stream ERR_HTTP2_STREAM_ERROR Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM
+page /pushed from a push
 ERR_HTTP2_STREAM_ERROR Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM 11
 413 too much 0
 TypeError ERR_HTTP2_INVALID_CONNECTION_HEADERS HTTP/1 Connection specific headers are forbidden: "connection"
@@ -20,6 +18,9 @@ ping null true 12345678
 ERR_HTTP2_NO_SOCKET_MANIPULATION
 true true
 ERR_HTTP2_INVALID_SESSION
+[
+  'server stream ERR_HTTP2_STREAM_ERROR Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM'
+]
 no preface ERR_HTTP2_ERROR
 data for no stream ERR_HTTP2_ERROR
 an even stream ERR_HTTP2_ERROR

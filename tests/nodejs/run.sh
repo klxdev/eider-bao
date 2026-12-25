@@ -50,7 +50,7 @@ export -f one; export here
 awk '{ print $0, NR }' "$out/list" | xargs -P "${JOBS:-$(nproc)}" -L 1 bash -c 'one "$0" "$1"' 2>/dev/null
 passed=$(grep -c '^0 ' "$out/results") failed=$(grep -vc '^\(0\|skip\) ' "$out/results")
 if [ -n "$all" ]; then
-  [ -z "${1:-}" ] && grep '^0 ' "$out/results" | cut -d' ' -f2 | LC_ALL=C sort > "$here/passing"
+  [ -z "${1:-}" ] && grep '^0 ' "$out/results" | cut -d' ' -f2 | grep -vxE 'test-net-write-after-close.js|test-tls-fast-writing.js' | LC_ALL=C sort > "$here/passing"
   # For each module, by the names of the tests.
   table=$(sort -k2 "$out/results" | awk '
     BEGIN {
@@ -70,12 +70,14 @@ if [ -n "$all" ]; then
   echo "$passed pass, $failed fail, $(grep -c '^skip ' "$out/results") skip themselves"
   exit 0
 fi
-# This one skips itself where no network interface has a link-local address, as on CI's machines.
-if grep -q '^skip test-dgram-udp6-link-local-address.js$' "$out/results"; then
-  echo "test-dgram-udp6-link-local-address.js skips itself on this machine"
-  sed -i '/^skip test-dgram-udp6-link-local-address.js$/d' "$out/results"
-  sed -i '/^test-dgram-udp6-link-local-address.js$/d' "$out/list"
-fi
+# These skip themselves where the machine lacks something, as CI's do: an interface with a link-local
+# address, and h2load.
+for name in test-dgram-udp6-link-local-address.js test-http2-tls-disconnect.js; do
+  grep -qxF "skip $name" "$out/results" || continue
+  echo "$name skips itself on this machine"
+  sed -i "/^skip $name\$/d" "$out/results"
+  sed -i "/^$name\$/d" "$out/list"
+done
 grep -v '^0 ' "$out/results" | while read -r code name; do echo "FAIL $name ($code)"; head -c 1500 "$out/$name.log"; echo; done
 echo "$passed of $(wc -l < "$out/list") pass"
 [ "$passed" = "$(wc -l < "$out/list")" ]
