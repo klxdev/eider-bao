@@ -1434,12 +1434,35 @@ JSC_DEFINE_HOST_FUNCTION(randomBytes, (JSGlobalObject*, CallFrame* callFrame))
     return callFrame->argument(0).isUndefined() ? JSValue::encode(jsUndefined()) : JSValue::encode(callFrame->argument(0));
 }
 
-// __bao_now(): milliseconds on the monotonic clock
-JSC_DEFINE_HOST_FUNCTION(now, (JSGlobalObject*, CallFrame*))
+double monotonic()
 {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return JSValue::encode(jsNumber(t.tv_sec * 1e3 + t.tv_nsec / 1e6));
+    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+// __bao_now(): milliseconds on the monotonic clock
+JSC_DEFINE_HOST_FUNCTION(now, (JSGlobalObject*, CallFrame*))
+{
+    return JSValue::encode(jsNumber(monotonic()));
+}
+
+static const double processStart = monotonic();
+static const double processStartTime = [] {
+    timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}();
+
+// __bao_milestones(): [start of the process, of this engine, of the loop, end of the loop, idle, rounds, turns,
+// the time of day when the process started]
+JSC_DEFINE_HOST_FUNCTION(milestones, (JSGlobalObject* globalObject, CallFrame*))
+{
+    const State& s = state();
+    MarkedArgumentBuffer values;
+    for (double value : { processStart, s.engineStart, s.loopStart, s.loopEnd, s.idle, s.rounds, s.turns, processStartTime })
+        values.append(jsNumber(value));
+    return JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), values));
 }
 
 // __bao_arguments(): [this executable, the program's file, its arguments...]
@@ -1734,6 +1757,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_latin1"_s, latin1Text, 1);
     add("__bao_random"_s, randomBytes, 1);
     add("__bao_now"_s, now, 0);
+    add("__bao_milestones"_s, milestones, 0);
     add("__bao_arguments"_s, arguments, 0);
     add("__bao_env"_s, environment, 0);
     add("__bao_system"_s, systemFact, 1);

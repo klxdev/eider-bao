@@ -513,6 +513,7 @@ bool bao_worker_begin(int64_t id)
         if (worker.stopped)
             stop(worker);
     }
+    s->loopStart = monotonic();
     if (ok && !s->stopping)
         start(file.c_str());
     return ok && !s->stopping;

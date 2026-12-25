@@ -10,7 +10,7 @@ symbols = [
     "bao_result",
     "bao_next", "bao_op_id", "bao_op_number", "bao_op_len", "bao_op_text", "bao_note_len", "bao_note_text", "bao_note_put",
     "bao_fire", "bao_settle", "bao_request", "bao_event",
-    "bao_engine", "bao_engine_ready", "bao_engine_pending", "bao_engine_fd",
+    "bao_engine", "bao_engine_ready", "bao_waited", "bao_engine_pending", "bao_engine_fd",
     "bao_posix", "bao_posix_size", "bao_posix_take",
     "bao_worker_begin", "bao_worker_end", "bao_worker_gone",
     "bao_failed", "bao_fail", "bao_idle", "bao_exit", "bao_arm", "bao_tune",

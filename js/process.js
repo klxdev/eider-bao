@@ -1,30 +1,178 @@
 // process and performance.
-const started = __bao_now(), timeOrigin = Date.now();
+// `milestones()`: when the process and this thread's engine started, when its loop did and ended (or 0), all as
+// __bao_now does; for how long the loop waited, its rounds and its turns; and the time of day of the first.
+const ENTRY = Symbol('entry');
+const environmentAt = __bao_now(), milestones = __bao_milestones, { 0: began, 7: timeOrigin } = milestones();
+const nameText = (name) => { if (typeof name === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return `${name}`; };
+const sinceStart = () => __bao_now() - began;
+const illegalEntry = () => internal.check.make(TypeError, 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
+const badThis = (name) => internal.check.make(TypeError, 'ERR_INVALID_THIS', `Value of "this" must be of type ${name}`);
+const wrongTimestamp = (value) => internal.check.make(TypeError, 'ERR_PERFORMANCE_INVALID_TIMESTAMP', `${value} is not a valid timestamp`);
+const tagged = (Class, names, tag = Class.name) => { listable(Class.prototype, names); Object.defineProperty(Class.prototype, Symbol.toStringTag, { value: tag, configurable: true }); };
 class PerformanceEntry {
   #values;
-  constructor(token, values) { if (token !== started) throw new TypeError('Illegal constructor'); this.#values = values; }
-  get name() { return this.#values.name; }
-  get entryType() { return this.#values.entryType; }
-  get startTime() { return this.#values.startTime; }
-  get duration() { return this.#values.duration; }
-  get detail() { return this.#values.detail; }
-  toJSON() { return { ...this.#values }; }
+  constructor(token, values) { if (token !== ENTRY) throw illegalEntry(); this.#values = values; }
+  static of(entry, name) { if (!isObject(entry) || !(#values in entry)) throw badThis(name); return entry.#values; }
+  get name() { return entryValues(this, 'PerformanceEntry').name; }
+  get entryType() { return entryValues(this, 'PerformanceEntry').entryType; }
+  get startTime() { return entryValues(this, 'PerformanceEntry').startTime; }
+  get duration() { return entryValues(this, 'PerformanceEntry').duration; }
+  toJSON() { return { ...entryValues(this, 'PerformanceEntry') }; }
+  [CUSTOM](depth, options, inspect) { return depth < 0 ? this : `${this.constructor.name} ${inspect(this.toJSON(), { ...options, depth: options.depth == null ? null : options.depth - 1 })}`; }
 }
+const entryValues = PerformanceEntry.of;
+delete PerformanceEntry.of;
+listable(PerformanceEntry.prototype, ['name', 'entryType', 'startTime', 'duration', 'toJSON']);
+// What node: modules tell of themselves.
+class PerformanceNodeEntry extends PerformanceEntry { get detail() { return entryValues(this, 'NodePerformanceEntry').detail; } }
+
+// The names of nodeTiming's own times can be measured from, but not marked.
+const TIMES = new Set(['nodeStart', 'v8Start', 'environment', 'loopStart', 'loopExit', 'bootstrapComplete']);
+const markTimes = new Map();
+const copyDetail = (detail) => (detail === undefined || detail === null ? null : structuredClone(detail));
 class PerformanceMark extends PerformanceEntry {
-  constructor(name, { startTime = performance.now(), detail = null } = {}) {
-    if (!(Number(startTime) >= 0)) throw new TypeError('PerformanceMark: startTime must be 0 or more');
-    super(started, { name: `${name}`, entryType: 'mark', startTime: Number(startTime), duration: 0, detail: structuredClone(detail) });
+  constructor(name, options) {
+    if (!arguments.length) throw internal.check.missing('name');
+    name = nameText(name);
+    if (TIMES.has(name)) throw internal.check.invalidValue('name', name);
+    if (options !== undefined && options !== null) internal.check.object(options, 'options');
+    const startTime = options?.startTime ?? sinceStart();
+    internal.check.number(startTime, 'startTime');
+    if (startTime < 0) throw wrongTimestamp(startTime);
+    markTimes.set(name, startTime);
+    super(ENTRY, { name, entryType: 'mark', startTime, duration: 0, detail: copyDetail(options?.detail) });
+  }
+  get detail() { return entryValues(this, 'PerformanceMark').detail; }
+}
+class PerformanceMeasure extends PerformanceEntry { get detail() { return entryValues(this, 'PerformanceMeasure').detail; } }
+tagged(PerformanceMark, ['detail']);
+tagged(PerformanceMeasure, ['detail']);
+
+// `timing` is the "fetch timing info" of the Fetch standard.
+class PerformanceResourceTiming extends PerformanceEntry {
+  #more;
+  constructor(token, values, more) { super(token, values); this.#more = more; }
+  static of(entry) { if (!isObject(entry) || !(#more in entry)) throw badThis('PerformanceResourceTiming'); return entry.#more; }
+  toJSON() { const { name, entryType, startTime, duration } = this, out = { name, entryType, startTime, duration }; for (const key of Object.keys(RESOURCE)) out[key] = this[key]; return out; }
+}
+const resourceParts = PerformanceResourceTiming.of;
+delete PerformanceResourceTiming.of;
+const RESOURCE = {
+  initiatorType: ({ initiator }) => initiator,
+  nextHopProtocol: ({ timing }) => timing.finalConnectionTimingInfo?.ALPNNegotiatedProtocol,
+  workerStart: ({ timing }) => timing.finalServiceWorkerStartTime,
+  redirectStart: ({ timing }) => timing.redirectStartTime,
+  redirectEnd: ({ timing }) => timing.redirectEndTime,
+  fetchStart: ({ timing }) => timing.postRedirectStartTime,
+  domainLookupStart: ({ timing }) => timing.finalConnectionTimingInfo?.domainLookupStartTime,
+  domainLookupEnd: ({ timing }) => timing.finalConnectionTimingInfo?.domainLookupEndTime,
+  connectStart: ({ timing }) => timing.finalConnectionTimingInfo?.connectionStartTime,
+  connectEnd: ({ timing }) => timing.finalConnectionTimingInfo?.connectionEndTime,
+  secureConnectionStart: ({ timing }) => timing.finalConnectionTimingInfo?.secureConnectionStartTime,
+  requestStart: ({ timing }) => timing.finalNetworkRequestStartTime,
+  finalResponseHeadersStart: ({ timing }) => timing.finalNetworkResponseStartTime,
+  firstInterimResponseStart: ({ timing }) => timing.firstInterimNetworkResponseStartTime ?? 0,
+  responseStart: ({ timing }) => timing.firstInterimNetworkResponseStartTime || timing.finalNetworkResponseStartTime,
+  responseEnd: ({ timing }) => timing.endTime,
+  transferSize: ({ timing, cache }) => (cache === 'local' ? 0 : timing.encodedBodySize + 300),
+  encodedBodySize: ({ timing }) => timing.encodedBodySize,
+  decodedBodySize: ({ timing }) => timing.decodedBodySize,
+  deliveryType: ({ delivery }) => delivery,
+  responseStatus: ({ status }) => status,
+  renderBlockingStatus: ({ timing }) => (timing.renderBlocking === true ? 'blocking' : 'non-blocking'),
+  contentType: ({ body }) => body?.contentType ?? '',
+  contentEncoding: ({ body }) => body?.contentEncoding ?? '',
+};
+for (const [name, read] of Object.entries(RESOURCE)) {
+  const { get } = Object.getOwnPropertyDescriptor({ get [name]() { return read(resourceParts(this)); } }, name);
+  Object.defineProperty(PerformanceResourceTiming.prototype, name, { get, configurable: true });
+}
+tagged(PerformanceResourceTiming, [...Object.keys(RESOURCE), 'toJSON']);
+
+// Resources are kept up to a limit. Those above it wait for the listeners of `resourcetimingbufferfull`,
+// which may make room.
+let resources = [], resourceLimit = 250, resourcesWaiting = null;
+const keepResource = (entry) => {
+  if (resourcesWaiting) return void resourcesWaiting.push(entry);
+  if (resources.length < resourceLimit) return void resources.push(entry);
+  resourcesWaiting = [entry];
+  setImmediate(() => {
+    while (resourcesWaiting.length) {
+      const before = resourcesWaiting.length;
+      performance.dispatchEvent(trustedEvent(new Event('resourcetimingbufferfull')));
+      resources.push(...resourcesWaiting.splice(0, Math.max(0, resourceLimit - resources.length)));
+      if (resourcesWaiting.length >= before) break;
+    }
+    resourcesWaiting = null;
+  });
+};
+function markResourceTiming(timing, url, initiator, global, cache, body, status, delivery = '') {
+  if (cache !== '' && cache !== 'local') throw internal.check.make(Error, 'ERR_INTERNAL_ASSERTION', "cache must be an empty string or 'local'");
+  const entry = new PerformanceResourceTiming(ENTRY, { name: url, entryType: 'resource', startTime: timing.startTime, duration: timing.endTime - timing.startTime }, { timing, initiator, cache, body, status, delivery });
+  tellObservers(entry);
+  keepResource(entry);
+  return entry;
+}
+// For `fetch`: a call has started. Answers what to call when the head of the answer is here; that answers what
+// to call when its body is, with the number of bytes in it.
+internal.timedFetch = (url) => {
+  const start = sinceStart();
+  return (status, headers) => {
+    const response = sinceStart(), type = headers.get('content-type'), encoding = headers.get('content-encoding'), sent = Number(headers.get('content-length') ?? NaN);
+    return (size) => {
+      const connection = { domainLookupStartTime: start, domainLookupEndTime: start, connectionStartTime: start, connectionEndTime: start, secureConnectionStartTime: start, ALPNNegotiatedProtocol: '' };
+      markResourceTiming({
+        startTime: start, redirectStartTime: 0, redirectEndTime: 0, postRedirectStartTime: start, finalServiceWorkerStartTime: 0, finalNetworkRequestStartTime: start, finalNetworkResponseStartTime: response,
+        endTime: sinceStart(), encodedBodySize: Number.isNaN(sent) ? size : sent, decodedBodySize: size, finalConnectionTimingInfo: connection,
+      }, url, 'fetch', globalThis, '', { contentType: type ? type.split(';', 1)[0].trim() : '', contentEncoding: encoding ?? '' }, status);
+    };
+  };
+};
+
+// performance.nodeTiming
+const loopTime = (at) => (at ? at - began : -1);
+class PerformanceNodeTiming {
+  constructor() {
+    const info = (as) => { const { 5: rounds, 6: turns } = milestones(); return { loopCount: as(rounds), events: as(turns), eventsWaiting: as(0) }; };
+    const own = (name, value) => Object.defineProperty(this, name, { ...(typeof value === 'function' ? { get: value } : { value }), enumerable: name !== 'uvMetricsInfoBigInt', configurable: true });
+    own('name', 'node');
+    own('entryType', 'node');
+    own('startTime', 0);
+    own('duration', sinceStart);
+    own('nodeStart', () => 0);
+    own('v8Start', () => milestones()[1] - began);
+    own('environment', () => environmentAt - began);
+    own('loopStart', () => loopTime(milestones()[2]));
+    own('loopExit', () => loopTime(milestones()[3]));
+    own('bootstrapComplete', () => internal.readyAt - began);
+    own('idleTime', () => milestones()[4]);
+    own('uvMetricsInfo', () => info(Number));
+    own('uvMetricsInfoBigInt', () => info(BigInt));
+  }
+  [CUSTOM](depth, options, inspect) { return depth < 0 ? this : `PerformanceNodeTiming ${inspect(this.toJSON(), { ...options, depth: options.depth == null ? null : options.depth - 1 })}`; }
+  toJSON() {
+    const { startTime, duration, nodeStart, v8Start, bootstrapComplete, environment, loopStart, loopExit, idleTime } = this;
+    return { name: 'node', entryType: 'node', startTime, duration, nodeStart, v8Start, bootstrapComplete, environment, loopStart, loopExit, idleTime };
   }
 }
-class PerformanceMeasure extends PerformanceEntry {}
-class PerformanceResourceTiming extends PerformanceEntry {}
+Object.setPrototypeOf(PerformanceNodeTiming.prototype, PerformanceEntry.prototype);
+const nodeTiming = new PerformanceNodeTiming();
+// How much of its time the loop had something to do: since it started, since `one`, or from `two` to `one`.
+function eventLoopUtilization(one, two) {
+  const { 2: loopStart, 4: idle } = milestones();
+  if (!loopStart) return { idle: 0, active: 0, utilization: 0 };
+  const between = (idle, active) => ({ idle, active, utilization: active / (idle + active) });
+  if (two) return between(one.idle - two.idle, one.active - two.active);
+  const active = __bao_now() - loopStart - idle;
+  return one ? between(idle - one.idle, active - one.active) : between(idle, active);
+}
 
 // PerformanceObserver. Entries are handed over after the current turn, all of them at once.
-const ENTRY_TYPES = Object.freeze(['dns', 'function', 'mark', 'measure']);
+const ENTRY_TYPES = Object.freeze(['dns', 'function', 'http', 'mark', 'measure', 'net', 'resource']);
 const observers = new Set();
 class PerformanceObserverEntryList {
   #entries;
-  constructor(token, entries) { if (token !== started) throw new TypeError('Illegal constructor'); this.#entries = entries.toSorted((a, b) => a.startTime - b.startTime); }
+  constructor(token, entries) { if (token !== ENTRY) throw illegalEntry(); this.#entries = entries.toSorted((a, b) => a.startTime - b.startTime); }
   getEntries() { return [...this.#entries]; }
   getEntriesByType(type) { return this.#entries.filter(({ entryType }) => entryType === `${type}`); }
   getEntriesByName(name, type) { return this.#entries.filter((entry) => entry.name === `${name}` && (type === undefined || entry.entryType === type)); }
@@ -62,23 +210,24 @@ class PerformanceObserver {
     setImmediate(() => {
       this.#waiting = false;
       const entries = this.takeRecords();
-      if (entries.length) this.#callback.call(this, new PerformanceObserverEntryList(started, entries), this);
+      if (entries.length) this.#callback.call(this, new PerformanceObserverEntryList(ENTRY, entries), this);
     });
   }
-  static wants(token, type) { if (token === started) for (const observer of observers) if (observer.#types.has(type)) return true; return false; }
-  static tell(token, entry) { if (token === started) for (const observer of observers) if (observer.#types.has(entry.entryType)) observer.#take(entry); }
+  static wants(token, type) { if (token === ENTRY) for (const observer of observers) if (observer.#types.has(type)) return true; return false; }
+  static tell(token, entry) { if (token === ENTRY) for (const observer of observers) if (observer.#types.has(entry.entryType)) observer.#take(entry); }
   get [Symbol.toStringTag]() { return 'PerformanceObserver'; }
 }
-const tellObservers = PerformanceObserver.tell.bind(null, started);
+const tellObservers = PerformanceObserver.tell.bind(null, ENTRY);
 delete PerformanceObserver.tell;
-const observed = PerformanceObserver.wants.bind(null, started);
+const observed = PerformanceObserver.wants.bind(null, ENTRY);
 delete PerformanceObserver.wants;
 // For the node: modules: what they did, for observers of `entryType`. Answers what to call at the end with
-// more details, or nothing if nobody asks.
+// more details, or nothing if nobody asks. `detail` may be a function that makes it.
 internal.timed = (entryType, name, detail) => {
   if (!observers.size || !observed(entryType)) return;
-  const startTime = performance.now();
-  return (more) => { if (observed(entryType)) tellObservers(new PerformanceEntry(started, { name, entryType, startTime, duration: performance.now() - startTime, detail: { ...detail, ...more } })); };
+  const startTime = sinceStart();
+  if (typeof detail === 'function') detail = detail();
+  return (more) => { if (observed(entryType)) tellObservers(new PerformanceNodeEntry(ENTRY, { name, entryType, startTime, duration: sinceStart() - startTime, detail: { ...detail, ...more } })); };
 };
 
 function timerify(fn, { histogram } = {}) {
@@ -88,7 +237,7 @@ function timerify(fn, { histogram } = {}) {
     const duration = performance.now() - start;
     histogram?.record(Math.max(1, Math.round(duration * 1e6)));
     if (!observers.size) return;
-    const entry = new PerformanceEntry(started, { name: fn.name, entryType: 'function', startTime: start, duration, detail: values });
+    const entry = new PerformanceNodeEntry(ENTRY, { name: fn.name, entryType: 'function', startTime: start, duration, detail: values });
     values.forEach((value, i) => { entry[i] = value; });
     tellObservers(entry);
   };
@@ -102,39 +251,87 @@ function timerify(fn, { histogram } = {}) {
   return Object.defineProperties(timerified, { length: { value: fn.length, configurable: true }, name: { value: `timerified ${fn.name}`, configurable: true } });
 }
 
+// The time of a mark, or of nodeTiming, by its name; a number is one already.
+const timeAt = (place) => {
+  if (place === undefined) return undefined;
+  if (typeof place === 'number') { if (place < 0) throw wrongTimestamp(place); return place; }
+  place = `${place}`;
+  if (TIMES.has(place)) return nodeTiming[place];
+  if (!markTimes.has(place)) throw new DOMException(`The "${place}" performance mark has not been set`, 'SyntaxError');
+  return markTimes.get(place);
+};
+const measured = (from, to) => {
+  const wrong = (why) => internal.check.make(TypeError, 'ERR_PERFORMANCE_MEASURE_INVALID_OPTIONS', why);
+  const { start, end, duration } = isObject(from) ? from : {}, given = start !== undefined || end !== undefined;
+  if (given && to !== undefined) throw wrong('endMark must not be specified');
+  if (start !== undefined && end !== undefined && duration !== undefined) throw wrong('Must not have options.start, options.end, and options.duration specified');
+  let last;
+  if (to !== undefined) last = timeAt(to);
+  else if (end !== undefined) last = timeAt(end);
+  else if (start !== undefined && duration !== undefined) last = timeAt(start) + timeAt(duration);
+  else last = sinceStart();
+  let first = 0;
+  if (typeof from === 'string') first = timeAt(from);
+  else if (start !== undefined) first = timeAt(start);
+  else if (given && duration !== undefined) first = last - timeAt(duration);
+  return { startTime: first, duration: last - first };
+};
 class Performance extends EventTarget {
-  #entries = [];
-  get timeOrigin() { return timeOrigin; }
-  now() { return __bao_now() - started; }
-  toJSON() { return { timeOrigin }; }
-  mark(name, options) { const mark = new PerformanceMark(name, options ?? undefined); this.#entries.push(mark); tellObservers(mark); return mark; }
-  #at(place) {
-    if (typeof place === 'number') return place;
-    const mark = this.#entries.findLast(({ name, entryType }) => entryType === 'mark' && name === `${place}`);
-    if (!mark) throw new DOMException(`The mark ${place} does not exist`, 'SyntaxError');
-    return mark.startTime;
+  #marks = []; #measures = [];
+  constructor(token) { if (token !== ENTRY) throw illegalEntry(); super(); }
+  #check(given, name) { if (name && !given.length) throw internal.check.missing(name); }
+  static #of(it) { if (!isObject(it) || !(#marks in it)) throw badThis('Performance'); return it; }
+  get timeOrigin() { Performance.#of(this); return timeOrigin; }
+  now() { return __bao_now() - began; }
+  toJSON() { Performance.#of(this); return { nodeTiming: this.nodeTiming, timeOrigin, eventLoopUtilization: this.eventLoopUtilization() }; }
+  mark(name, options) {
+    Performance.#of(this).#check(arguments, 'name');
+    const mark = new PerformanceMark(name, options);
+    tellObservers(mark);
+    this.#marks.push(mark);
+    return mark;
   }
   measure(name, from, to) {
-    let detail = null, duration;
-    if (isObject(from)) ({ start: from, end: to, duration, detail = null } = from);
-    const end = to !== undefined ? this.#at(to) : duration !== undefined && from !== undefined ? this.#at(from) + duration : this.now();
-    const start = from !== undefined ? this.#at(from) : duration !== undefined ? end - duration : 0;
-    const measure = new PerformanceMeasure(started, { name: `${name}`, entryType: 'measure', startTime: start, duration: end - start, detail: structuredClone(detail) });
-    this.#entries.push(measure);
+    Performance.#of(this).#check(arguments, 'name');
+    internal.check.string(name, 'name');
+    const { startTime, duration } = measured(from, to);
+    const measure = new PerformanceMeasure(ENTRY, { name, entryType: 'measure', startTime, duration, detail: copyDetail(from?.detail) });
     tellObservers(measure);
+    this.#measures.push(measure);
     return measure;
   }
-  #clear(type, name) { this.#entries = this.#entries.filter((entry) => entry.entryType !== type || (name !== undefined && entry.name !== `${name}`)); }
-  clearMarks(name) { this.#clear('mark', name); }
-  clearMeasures(name) { this.#clear('measure', name); }
-  getEntries() { return this.#entries.toSorted((a, b) => a.startTime - b.startTime); }
-  getEntriesByType(type) { return this.getEntries().filter(({ entryType }) => entryType === type); }
-  getEntriesByName(name, type) { return this.getEntries().filter((entry) => entry.name === `${name}` && (type === undefined || entry.entryType === type)); }
-  eventLoopUtilization() { return { idle: 0, active: 0, utilization: 0 }; }
-  get [Symbol.toStringTag]() { return 'Performance'; }
+  clearMarks(name) {
+    Performance.#of(this);
+    if (name === undefined) { this.#marks = []; markTimes.clear(); return; }
+    name = nameText(name);
+    if (TIMES.has(name)) throw internal.check.invalidValue('name', name);
+    markTimes.delete(name);
+    this.#marks = this.#marks.filter((entry) => entry.name !== name);
+  }
+  clearMeasures(name) { Performance.#of(this); if (name !== undefined) name = nameText(name); this.#measures = name === undefined ? [] : this.#measures.filter((entry) => entry.name !== name); }
+  clearResourceTimings(name) { Performance.#of(this); if (name !== undefined) name = nameText(name); resources = name === undefined ? [] : resources.filter((entry) => entry.name !== name); }
+  setResourceTimingBufferSize(maxSize) {
+    Performance.#of(this).#check(arguments, 'maxSize');
+    for (const [kind, text] of [['bigint', 'BigInt'], ['symbol', 'Symbol']]) if (typeof maxSize === kind) throw internal.check.make(TypeError, 'ERR_INVALID_ARG_TYPE', `maxSize is a ${text} and cannot be converted to a number.`);
+    resourceLimit = Number(maxSize) >>> 0;
+  }
+  #sorted(entries) { return entries.sort((a, b) => a.startTime - b.startTime); }
+  getEntries() { return Performance.#of(this).#sorted([...this.#marks, ...this.#measures, ...resources]); }
+  getEntriesByType(type) {
+    Performance.#of(this).#check(arguments, 'type');
+    type = `${type}`;
+    return this.#sorted([...(type === 'mark' ? this.#marks : type === 'measure' ? this.#measures : type === 'resource' ? resources : [])]);
+  }
+  getEntriesByName(name, type) {
+    Performance.#of(this).#check(arguments, 'name');
+    name = nameText(name);
+    return (type === undefined ? this.getEntries() : this.getEntriesByType(type)).filter((entry) => entry.name === name);
+  }
 }
-const performance = new Performance();
-Object.defineProperty(Performance.prototype, 'timerify', { value: timerify, writable: true, enumerable: true, configurable: true });
+eventAttribute(Performance, 'resourcetimingbufferfull');
+tagged(Performance, ['clearMarks', 'clearMeasures', 'clearResourceTimings', 'getEntries', 'getEntriesByName', 'getEntriesByType', 'mark', 'measure', 'now', 'timeOrigin', 'toJSON', 'setResourceTimingBufferSize']);
+for (const [name, value] of Object.entries({ eventLoopUtilization, nodeTiming, markResourceTiming, timerify })) Object.defineProperty(Performance.prototype, name, { value, writable: true, configurable: true });
+const performance = new Performance(ENTRY);
 
 // `node`: the version whose behaviour is followed. `openssl`: the version whose
 // interface AWS-LC, the library in use, says it is compatible with.

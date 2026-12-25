@@ -5,7 +5,8 @@ const { OutgoingMessage, kOutHeaders, kNeedDrain, kErrored, kUniqueHeaders, pars
 const { parsers, freeParser, HTTPParser, isLenient, validationOf, prepareError, _checkIsHttpToken: isToken } = require('_http_common');
 const agents = require('_http_agent');
 const { channel } = require('diagnostics_channel');
-const { check, context } = globalThis.__bao_internal;
+const { check, context, timed } = globalThis.__bao_internal;
+const kTimed = Symbol('timed'), kPort = Symbol('port');
 const kStores = Symbol('stores'); // of node:async_hooks, for the listeners of a request on a connection that others used before
 
 const make = (code, message, Type = Error) => check.make(Type, code, message);
@@ -96,6 +97,7 @@ function ClientRequest(input, options, callback) {
   this.maxHeadersCount = null;
   this.reusedSocket = false;
   this.host = host;
+  this[kPort] = port === defaultPort ? '' : port;
   this.protocol = protocol;
   this[kUniqueHeaders] = parseUniqueHeadersOption(options.uniqueHeaders ?? this.agent?.options?.uniqueHeaders);
 
@@ -251,6 +253,7 @@ function onIncoming(res, keeps) {
   res.upgrade = false;
   if (request.shouldKeepAlive && !keeps) request.shouldKeepAlive = false; // the server knows better
   if (told.finish.hasSubscribers) told.finish.publish({ request, response: res });
+  request[kTimed]?.({ res: { statusCode: status, statusMessage: res.statusMessage, headers: res.headers } });
   res.req = request;
   res.on('end', onAnswerEnd);
   request.on('finish', onRequestFinish);
@@ -325,6 +328,7 @@ const members = {
   },
   _finish() {
     OutgoingMessage.prototype._finish.call(this);
+    this[kTimed] = timed('http', 'HttpClient', () => ({ req: { method: this.method, url: `${this.protocol}//${this.host}${this[kPort] ? `:${this[kPort]}` : ''}${this.path}`, headers: this.getHeaders() } }));
     if (told.start.hasSubscribers) told.start.publish({ request: this });
   },
   _implicitHeader() {

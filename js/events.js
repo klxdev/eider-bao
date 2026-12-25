@@ -49,7 +49,7 @@ class Event {
   get srcElement() { return this.#state.target; }
   get currentTarget() { return this.#state.current; }
   get eventPhase() { return this.#state.phase; }
-  get timeStamp() { return this.#time; }
+  get timeStamp() { return this.#time - began; }
   get bubbles() { return this.#bubbles; }
   get cancelable() { return this.#cancelable; }
   get composed() { return this.#composed; }

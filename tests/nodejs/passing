@@ -553,6 +553,7 @@ test-diagnostics-channel-tracing-channel-sync.js
 test-diagnostics-channel-udp.js
 test-diagnostics-channel-worker-threads.js
 test-dns-negative-zero.js
+test-dns-perf_hooks.js
 test-dns-promises-exists.js
 test-domain-add-remove.js
 test-domain-bind-timeout.js
@@ -1214,6 +1215,7 @@ test-http-parser.js
 test-http-pause-no-dump.js
 test-http-pause-resume-one-end.js
 test-http-pause.js
+test-http-perf_hooks.js
 test-http-pipe-fs.js
 test-http-pipeline-assertionerror-finish.js
 test-http-pipeline-flood.js
@@ -1756,6 +1758,7 @@ test-net-negative-zero.js
 test-net-onread-static-buffer.js
 test-net-options-lookup.js
 test-net-pause-resume-connecting.js
+test-net-perf_hooks.js
 test-net-persistent-keepalive.js
 test-net-pingpong.js
 test-net-pipe-connect-errors.js
@@ -1852,7 +1855,11 @@ test-path-win32-exists.js
 test-path-zero-length-strings.js
 test-path.js
 test-perf-gc-crash.js
+test-perf-hooks-eventlooputilization.js
 test-perf-hooks-monitor-event-loop-delay-resolution.js
+test-perf-hooks-resourcetiming-attributes.js
+test-perf-hooks-resourcetiming-fetch.mjs
+test-perf-hooks-resourcetiming.js
 test-perf-hooks-timerify-basic.js
 test-perf-hooks-timerify-constructor.js
 test-perf-hooks-timerify-error.js
@@ -1861,10 +1868,18 @@ test-perf-hooks-timerify-histogram-sync.mjs
 test-perf-hooks-timerify-invalid-args.js
 test-perf-hooks-timerify-multiple-wrapping.js
 test-perf-hooks-timerify-return-value.js
+test-perf-hooks-usertiming.js
+test-perf-hooks-worker-timeorigin.js
 test-performance-function-async.js
 test-performance-global.js
 test-performance-many-marks.js
+test-performance-measure-detail.js
 test-performance-measure.js
+test-performance-nodetiming-uvmetricsinfo-worker.js
+test-performance-nodetiming.js
+test-performance-resourcetimingbufferfull.js
+test-performance-resourcetimingbuffersize.js
+test-performance-timeline.mjs
 test-performanceobserver-gc.js
 test-permission-drop-not-enabled.js
 test-permission-fs-supported.js
@@ -2385,6 +2400,7 @@ test-tls-wrap-econnreset-socket.js
 test-tls-wrap-econnreset.js
 test-tls-wrap-event-emmiter.js
 test-tls-zero-clear-in.js
+test-tojson-perf_hooks.js
 test-tty-stdin-end.js
 test-ttywrap-stack.js
 test-uncaught-exception-handler-stack-overflow-on-stack-overflow.js

@@ -99,10 +99,14 @@ struct State {
     std::atomic<bool> engineWoken { false };
     std::atomic<bool> stopping { false };  // a worker that runs no more JavaScript
     std::unordered_set<int> files;         // open in a worker, which closes them when it ends
+    double engineStart = 0, loopStart = 0, loopEnd = 0; // for performance.nodeTiming, as __bao_now gives them
+    double idle = 0;                       // milliseconds that the loop waited
+    double rounds = 0, turns = 0;          // of the loop
     std::deque<Message> inbox;             // under the lock of host/workers.cpp
 };
 
 State& state(); // this thread's
+double monotonic(); // milliseconds
 
 // The program that `bao build --compile` put at the end of this executable, for every thread. Its path is
 // the executable's with .js, so that what it imports or reads is looked for beside the executable.

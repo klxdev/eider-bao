@@ -43,6 +43,8 @@ extern "c" fn bao_event(id: i64, kind: i32, data: List[u8])
 /// Runs the engine's own timers if any is due at `now`; answers when the next one is, on the
 /// monotonic clock (the largest i64 for never).
 extern "c" fn bao_engine(now: i64) -> i64
+/// The loop has waited for so many nanoseconds.
+extern "c" fn bao_waited(time: i64)
 /// Whether the engine has work to run before the loop may wait.
 extern "c" fn bao_engine_ready() -> bool
 /// Whether the engine holds work that will settle a promise, such as a WebAssembly compile.
@@ -674,7 +676,10 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
         }
         if l.look_at > 0 && l.look_at < until { until = l.look_at }
         let dl = if until == NEVER { time.never() } else { time.at_mono_ns(until) }
-        match l.events.recv(dl) {
+        let from = time.mono_ns()
+        let next = l.events.recv(dl)
+        unsafe { bao_waited(time.mono_ns() - from) }
+        match next {
             chan.Value(e) => { l.handle(e) }
             _ => {}
         }

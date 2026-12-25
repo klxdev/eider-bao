@@ -88,6 +88,8 @@ template<typename Work> static void turn(const Work& work)
     JSLockHolder lock(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     vm.finalizeSynchronousJSExecution(); // what a WeakRef kept alive for the last turn
+    if (s.loopStart)
+        s.turns++;
     work(vm, global());
     vm.setAsyncContext(JSValue()); // what `enterWith` left
     // A worker that is told to stop: whatever it was doing ends with this exception.
@@ -134,6 +136,7 @@ void start(const char* file)
 void lastTurn()
 {
     State& s = state();
+    s.loopEnd = monotonic();
     if (!s.failed && s.entry) {
         if (s.worker)
             s.exitCode = s.entryCode;
@@ -341,6 +344,9 @@ void bao_event(int64_t id, int32_t kind, const uint8_t* p, uint64_t n)
 int64_t bao_engine(int64_t now)
 {
     bao::State& s = state();
+    s.rounds++;
+    if (!s.loopStart)
+        s.loopStart = bao::monotonic();
     if (s.stopping)
         return s.engineAt;
     if (s.engineWoken.exchange(false) || s.engineAt <= now) {
@@ -356,6 +362,8 @@ int64_t bao_engine(int64_t now)
     }
     return s.engineAt;
 }
+
+void bao_waited(int64_t time) { state().idle += time / 1e6; }
 
 bool bao_engine_ready() { return state().engineWoken.load(); }
 

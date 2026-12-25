@@ -3,7 +3,7 @@ const EventEmitter = require('events');
 const { Duplex, addAbortSignal } = require('stream');
 const { channel, tracingChannel } = require('diagnostics_channel');
 const told = { client: channel('net.client.socket'), server: channel('net.server.socket'), listen: tracingChannel('net.server.listen') };
-const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, codeOf, nextId, splitAddress, http: host, check, callable, context } = globalThis.__bao_internal;
+const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, codeOf, nextId, splitAddress, http: host, check, timed, callable, context } = globalThis.__bao_internal;
 
 let selects = true, attempt = 500; // whether to try all addresses of a name, and how long each has
 const ADOPT = 22; // core/loop.ei
@@ -283,6 +283,7 @@ class Socket extends Duplex {
       const { address } = list[tried.length];
       tried.push(`${address}:${port}`);
       this._to = { address, port };
+      this.#timed = timed('net', 'connect', { host: address, port });
       const kind = isIP(address);
       if (list.length > 1) this.emit('connectionAttempt', address, port, kind);
       if (this.destroyed) return;
@@ -306,7 +307,7 @@ class Socket extends Duplex {
     this.#settled = () => clearTimeout(timer);
     next();
   }
-  #failed; #settled;
+  #failed; #settled; #timed;
   _refused() {} // an error that is not the system's
   _secure() { return ['', '', '', '']; }
   _accepts() { return true; }
@@ -345,6 +346,7 @@ class Socket extends Duplex {
       if (this.#keepAlive) this._handle?.setKeepAlive?.(true, ...this.#keepAlive);
       if (this.#tos !== undefined) this._handle?.setTypeOfService?.(this.#tos);
       if (this._to) {
+        this.#timed?.();
         if (!this._accepts(bytes)) return; // before anything is sent
         this._connected();
         this.emit('ready');

@@ -658,6 +658,7 @@ const localResponse = ({ method }, url) => {
 const fetch = async (input, init) => {
   const request = new Request(input, init), url = new URL(request.url), { signal, redirect } = request;
   signal.throwIfAborted();
+  const timed = internal.timedFetch(url.href);
   if (url.protocol === 'data:' || url.protocol === 'blob:') {
     const response = localResponse(request, url);
     if (!response) throw new TypeError('fetch failed', { cause: new Error(`there is nothing at this ${url.protocol} URL`) });
@@ -704,8 +705,9 @@ const fetch = async (input, init) => {
     throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
   }
   let data = bytes.slice(4 + length);
-  if (!goesOn) over();
-  else {
+  const answerHeaders = parseHeaders(text.slice(second + 3)), whole = timed(status, answerHeaders);
+  if (!goesOn) { over(); whole(data.length); } else {
+    let size = data.length;
     const start = data;
     data = new ReadableStream({
       start(controller) {
@@ -720,14 +722,13 @@ const fetch = async (input, init) => {
           throw new TypeError('terminated', { cause: Object.assign(error, { code: codeOf(error.message) }) });
         }
         if (signal.aborted) return;
-        if (piece.length) controller.enqueue(piece);
-        else { over(); controller.close(); }
+        if (piece.length) { size += piece.length; controller.enqueue(piece); } else { over(); controller.close(); whole(size); }
       },
       cancel() { over(); giveUp(); },
     }, { highWaterMark: 0 });
     unread.register(data, id);
   }
-  return makeResponse(status, finalUrl, parseHeaders(text.slice(second + 3)), data, finalUrl !== url.href);
+  return makeResponse(status, finalUrl, answerHeaders, data, finalUrl !== url.href);
 };
 // A response that is dropped without being read gives its connection back.
 const unread = new FinalizationRegistry((id) => __bao_queue(id, ABORT));

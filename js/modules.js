@@ -182,3 +182,4 @@ if (internal.worker) {
   const { execArgv } = process, load = requireFrom(`${process.cwd()}/_`);
   execArgv.forEach((option, i) => { const name = /^(?:-r|--require)$/.test(option) ? execArgv[i + 1] : /^--require=(.*)$/s.exec(option)?.[1]; if (name) load(name); });
 }
+internal.readyAt = __bao_now();

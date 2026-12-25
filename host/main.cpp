@@ -83,6 +83,7 @@ static int writeBytecode(const std::string& file)
 bool bao::createEngine()
 {
     bao::State& s = bao::state();
+    s.engineStart = bao::monotonic();
     VM& vm = VM::create(HeapType::Large).leakRef();
     s.vm = &vm;
     JSLockHolder lock(vm);

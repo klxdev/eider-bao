@@ -5,7 +5,8 @@ const { OutgoingMessage, kOutHeaders, kNeedDrain, kUniqueHeaders, parseUniqueHea
 const { IncomingMessage } = require('_http_incoming');
 const { parsers, freeParser, HTTPParser, kIncomingMessage, chunkExpression, continueExpression, validationOf, prepareError, _checkInvalidHeaderChar: isInvalid, CRLF } = require('_http_common');
 const { channel } = require('diagnostics_channel');
-const { check } = globalThis.__bao_internal;
+const { check, timed } = globalThis.__bao_internal;
+const kTimed = Symbol('timed');
 
 const STATUS_CODES = {
   100: 'Continue', 101: 'Switching Protocols', 102: 'Processing', 103: 'Early Hints', 200: 'OK', 201: 'Created', 202: 'Accepted', 203: 'Non-Authoritative Information', 204: 'No Content', 205: 'Reset Content', 206: 'Partial Content', 207: 'Multi-Status', 208: 'Already Reported', 226: 'IM Used',
@@ -32,6 +33,7 @@ function ServerResponse(request, options) {
   }
   if (options?.rejectNonStandardBodyWrites) this.rejectNonStandardBodyWrites = true;
   if (told.created.hasSubscribers) told.created.publish({ request, response: this });
+  this[kTimed] = timed('http', 'HttpRequest', () => ({ req: { method: request.method, url: request.url, headers: request.headers } }));
 }
 Object.setPrototypeOf(ServerResponse.prototype, OutgoingMessage.prototype);
 Object.setPrototypeOf(ServerResponse, OutgoingMessage);
@@ -50,7 +52,10 @@ const linkOf = (value) => {
 const responseMembers = {
   statusCode: 200,
   statusMessage: undefined,
-  _finish() { OutgoingMessage.prototype._finish.call(this); },
+  _finish() {
+    this[kTimed]?.({ res: { statusCode: this.statusCode, statusMessage: this.statusMessage, headers: this.getHeaders() } });
+    OutgoingMessage.prototype._finish.call(this);
+  },
   assignSocket(socket) {
     if (socket._httpMessage) throw make('ERR_HTTP_SOCKET_ASSIGNED', 'Socket already assigned');
     socket._httpMessage = this;
@@ -252,7 +257,6 @@ function connectionListener(socket) {
       else socket.end();
     },
     close: () => {
-      onResponseClose.call(socket);
       for (const response of state.outgoing.splice(0)) { response.destroyed = response._closed = true; response.emit('close'); }
       server[kConnections]?.delete(state);
       if (socket.parser === parser) freeParser(parser, null, socket);
@@ -260,6 +264,7 @@ function connectionListener(socket) {
     },
     drain: () => onDrain(state),
   });
+  socket.on('close', onResponseClose);
   for (const name of ['data', 'end', 'close', 'drain']) socket.on(name, state[name]);
   socket.on('error', onError);
   socket.setEncoding = noEncoding;
@@ -311,6 +316,7 @@ const leave = (state, request, rest) => {
   const { server, socket, parser } = state, event = request.method === 'CONNECT' ? 'connect' : 'upgrade';
   const free = () => {
     for (const name of ['data', 'end', 'close', 'drain']) socket.removeListener(name, state[name]);
+    socket.removeListener('close', onResponseClose);
     socket.removeListener('error', onError);
     socket.removeListener('timeout', onTimeout);
     delete socket.setEncoding;
@@ -340,6 +346,7 @@ const leave = (state, request, rest) => {
   after.setNoDelay = (...args) => { socket.setNoDelay(...args); return after; };
   after.setKeepAlive = (...args) => { socket.setKeepAlive(...args); return after; };
   for (const name of ['data', 'end', 'close']) socket.removeListener(name, state[name]);
+  socket.removeListener('close', onResponseClose);
   socket.removeListener('error', onError);
   socket.removeListener('timeout', onTimeout);
   server[kConnections]?.delete(state);
