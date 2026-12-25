@@ -23,6 +23,9 @@
 #include <unordered_map>
 #include <sys/eventfd.h>
 #include <unistd.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 
 using namespace JSC;
 
@@ -380,6 +383,36 @@ bool bao_arm()
 #else
     return false;
 #endif
+}
+
+// Changes how a TCP socket works. `how` is a letter and numbers: "n 1" for no delay, "k 1 60 1 10" to
+// keep it alive (after how many seconds, how many between two probes, how many probes), "t 16" for
+// the type of service, and "r" to break the connection off so that the other side gets a reset.
+void bao_tune(int32_t fd, const uint8_t* p, uint64_t n)
+{
+    std::string how(reinterpret_cast<const char*>(p), n);
+    int values[4] = {};
+    if (how.size() > 1)
+        sscanf(how.c_str() + 1, "%d %d %d %d", &values[0], &values[1], &values[2], &values[3]);
+    auto set = [&](int level, int name, int value) { setsockopt(fd, level, name, &value, sizeof value); };
+    if (how[0] == 'n')
+        set(IPPROTO_TCP, TCP_NODELAY, values[0]);
+    else if (how[0] == 't') {
+        set(IPPROTO_IP, IP_TOS, values[0]);
+        set(IPPROTO_IPV6, IPV6_TCLASS, values[0]);
+    } else if (how[0] == 'k') {
+        set(SOL_SOCKET, SO_KEEPALIVE, values[0]);
+        if (values[0]) {
+            if (values[1])
+                set(IPPROTO_TCP, TCP_KEEPIDLE, values[1]);
+            set(IPPROTO_TCP, TCP_KEEPINTVL, values[2] ? values[2] : 1);
+            set(IPPROTO_TCP, TCP_KEEPCNT, values[3] ? values[3] : 10);
+        }
+    } else if (how[0] == 'r') {
+        sockaddr none {};
+        none.sa_family = AF_UNSPEC;
+        connect(fd, &none, sizeof none);
+    }
 }
 
 void bao_exit()

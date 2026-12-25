@@ -1,6 +1,6 @@
 // Connections (core/sockets.ei): what the event loop tells of them, and WebSocket on top.
 const WRITE = 16, CONNECT = 17, UNLISTEN = 19, MORE = 20, RESECURE = 24;
-const PIECE = { binary: '0', text: '1', close: '2', ping: '3', end: '4', kill: '5' };
+const PIECE = { binary: '0', text: '1', close: '2', ping: '3', end: '4', kill: '5', tune: '6' };
 const TOLD = { text: 1, binary: 2, closed: 3, opened: 4, failed: 5, accepted: 6, ended: 7, left: 8 };
 
 const connections = new Map(); // by id: what is told of it, as (kind, bytes)
@@ -20,7 +20,9 @@ __bao_on_event((id, kind, bytes) => {
 });
 // Sends a piece; the promise settles when it is written.
 const writePiece = (id, kind, data) => operation(WRITE, id, kind, data);
-const dropConnection = (id) => __bao_queue(0, WRITE, id, PIECE.kill);
+const dropConnection = (id, how) => __bao_queue(0, WRITE, id, PIECE.kill, how);
+// Changes how its socket works (bao_tune in host/bridge.cpp).
+const tuneConnection = (id, how) => __bao_queue(0, WRITE, id, PIECE.tune, how);
 
 const closePayload = (code, reason) => {
   const text = __bao_encode(reason);
@@ -207,4 +209,4 @@ const publishTo = (topics, topic, data, except) => {
   return sent ? bytes.length : 0;
 };
 expose({ CloseEvent, WebSocket });
-Object.assign(internal, { connections, leaving, writePiece, dropConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, readClose, nextId: () => ++lastOperation });
+Object.assign(internal, { connections, leaving, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, readClose, nextId: () => ++lastOperation });

@@ -78,7 +78,7 @@ const ABORT: i32 = 9 // id of a fetch
 const STOP: i32 = 10 // id, number: server, text: "now" to leave its requests unanswered
 
 const CRYPTO: i32 = 11 // id, texts: head and arguments (crypto.ei)
-const READ: i32 = 12 // id, number: a file descriptor; answers no bytes at its end
+const READ: i32 = 12 // id, number: a file descriptor; answers no bytes at its end. With a text it only waits until there is something
 const HOLD: i32 = 13 // id of a READ, a connection or a LISTEN, number: 1 if it keeps the program alive
 const PULL: i32 = 15 // id, number: a FETCH whose body this asks more of; answers no bytes at its end
 const SIGNAL: i32 = 14 // id: which signal, number: 1 to be told of it, 0 to let it do what it does
@@ -347,13 +347,14 @@ impl Loop {
                 }))
             } else if kind == READ {
                 let events = self.events
+                let only_wait = text(0).len() > 0
                 self.work.insert(id, spawn(|| -> () {
                     // Files are always ready, and some systems refuse to wait for them.
                     match task.root().wait_fd(number as i32, fd.READY_READ, time.never()) {
                         Ok(_) => {}
                         Err(_) => {}
                     }
-                    let sent = events.send(Done(id, fd.read(number as i32, 65536)), time.never())
+                    let sent = events.send(Done(id, if only_wait { Ok(List.new()) } else { fd.read(number as i32, 65536) }), time.never())
                 }))
             } else if kind == HOLD {
                 if self.lines.get(id).is_some() || self.listeners.get(id).is_some() {
@@ -503,6 +504,7 @@ impl Loop {
                 unsafe { bao_event(id, kind, data) }
             }
             Accepted(id, s, peer) => {
+                let near = sockets.near(s)
                 self.requests += 1
                 let line = -self.requests
                 let l = sockets.line()
@@ -512,6 +514,8 @@ impl Loop {
                 let mut who = bytes.from_i64(line)
                 who.push(0)
                 bytes.append(inout who, peer)
+                who.push(0)
+                bytes.append(inout who, near)
                 unsafe { bao_event(id, sockets.ACCEPTED, who) }
             }
             Engine => {}

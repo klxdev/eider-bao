@@ -1,0 +1,12 @@
+127.0.0.1 IPv4 true
+sent null 9
+two parts! 127.0.0.1 true 10
+hi! true
+ERR_SOCKET_DGRAM_NOT_RUNNING
+::1 IPv6 true
+sent null 9
+two parts! ::1 true 10
+hi! true
+ERR_SOCKET_DGRAM_NOT_RUNNING
+EADDRINUSE
+true

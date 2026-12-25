@@ -865,6 +865,25 @@ JSC_DEFINE_HOST_FUNCTION(listenRaw, (JSGlobalObject* globalObject, CallFrame* ca
     return JSValue::encode(jsNumber(listening % 65536));
 }
 
+int64_t udpCall(int call, int fd, const std::string& first, const std::string& second, int64_t a, int64_t b, std::string& answer);
+
+// __bao_udp(call, socket, first, second, a, b): see host/udp.cpp. Bytes, or a number: minus the
+// system's error number if it is negative.
+JSC_DEFINE_HOST_FUNCTION(udp, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    std::string texts[2], answer;
+    for (int i = 0; i < 2; i++) {
+        texts[i] = bytesOf(globalObject, callFrame->argument(2 + i));
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    auto number = [&](int i) { JSValue v = callFrame->argument(i); return v.isNumber() ? static_cast<int64_t>(v.asNumber()) : 0; };
+    int64_t n = udpCall(static_cast<int>(number(0)), static_cast<int>(number(1)), texts[0], texts[1], number(4), number(5), answer);
+    if (n < 0 || answer.empty())
+        return JSValue::encode(jsNumber(static_cast<double>(n)));
+    RELEASE_AND_RETURN(scope, JSValue::encode(bytesValue(globalObject, answer)));
+}
+
 // __bao_abort(id): nobody waits for this operation any more
 JSC_DEFINE_HOST_FUNCTION(abort, (JSGlobalObject*, CallFrame* callFrame))
 {
@@ -1343,6 +1362,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_queue"_s, queueOnly, 5);
     add("__bao_on_event"_s, onEvent, 1);
     add("__bao_listen"_s, listenRaw, 4);
+    add("__bao_udp"_s, udp, 6);
     add("__bao_abort"_s, abort, 1);
     add("__bao_file"_s, file, 3);
     add("__bao_url"_s, parseURL, 2);

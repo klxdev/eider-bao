@@ -87,6 +87,8 @@ class CustomEvent extends Event {
 
 class EventTarget {
   #listeners = new Map();
+  // For `getEventListeners` of node:events.
+  static listeners = (target, type) => (target.#listeners.get(`${type}`) ?? []).map((one) => one.listener);
   addEventListener(type, listener, options) {
     type = `${type}`;
     if (listener !== null && listener !== undefined && !isObject(listener)) throw new TypeError('addEventListener: the listener must be a function or an object');
@@ -141,6 +143,9 @@ class EventTarget {
   get [Symbol.toStringTag]() { return 'EventTarget'; }
   static count(target, type) { return target.#listeners.get(type)?.length ?? 0; }
 }
+internal.targetListeners = EventTarget.listeners;
+delete EventTarget.listeners;
+
 const countListeners = EventTarget.count;
 delete EventTarget.count;
 

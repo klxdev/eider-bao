@@ -61,7 +61,12 @@ const shared = {
     return this;
   },
   _destroy(error, callback) { callback(error); },
-  _undestroy() {},
+  // As new, for a stream that can open again.
+  _undestroy() {
+    const { _readableState: r, _writableState: w } = this;
+    if (r) Object.assign(r, { buffer: [], length: 0, ended: false, endEmitted: false, endScheduled: false, reading: false, destroyed: false, closed: false, errored: null, errorEmitted: false });
+    if (w) Object.assign(w, { buffer: [], length: 0, ending: false, ended: false, finished: false, writing: false, needDrain: false, destroyed: false, closed: false, errored: null, errorEmitted: false, finalCalled: false });
+  },
   [Symbol.asyncDispose]() {
     if (!this.destroyed) this.destroy();
     return new Promise((resolve) => finished(this, () => resolve()));
@@ -368,19 +373,18 @@ define(Readable, {
     this.on('readable', ready);
     let over = false;
     const stop = finished(this, { writable: false }, (error) => { failed = error; over = true; wake(); });
-    let finishedWell = false;
     try {
       while (true) {
         const chunk = this.destroyed ? null : this.read();
         if (chunk !== null) yield chunk;
         else if (failed) throw failed;
-        else if (over) { finishedWell = true; return; }
+        else if (over) return;
         else await new Promise((resolve) => { wake = resolve; if (over) resolve(); });
       }
     } finally {
       stop();
       this.removeListener('readable', ready);
-      if (!finishedWell && destroyOnReturn && !this.destroyed) this.destroy();
+      if (destroyOnReturn && (!over || this._readableState.autoDestroy) && !this.destroyed) this.destroy();
     }
   },
   [Symbol.asyncIterator](options) { return this.iterator(options); },
@@ -526,7 +530,7 @@ const writableMembers = {
       } else if (ArrayBuffer.isView(chunk)) {
         if (!Buffer.isBuffer(chunk)) chunk = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
         encoding = 'buffer';
-      } else throw coded('ERR_INVALID_ARG_TYPE', `The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received ${chunk?.constructor?.name ?? typeof chunk}`, TypeError);
+      } else throw globalThis.__bao_internal.check.invalidType('chunk', ['string', 'Buffer', 'TypedArray', 'DataView'], chunk);
     }
     const error = state.ending ? coded('ERR_STREAM_WRITE_AFTER_END', 'write after end') : state.destroyed ? coded('ERR_STREAM_DESTROYED', 'Cannot call write after a stream was destroyed') : null;
     if (error) {

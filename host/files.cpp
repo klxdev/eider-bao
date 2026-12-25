@@ -13,6 +13,7 @@
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -33,7 +34,7 @@ enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
-    ChDir = 50, CopyTree, CopyOver, SocketPair,
+    ChDir = 50, CopyTree, CopyOver, SocketPair, Priority,
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -287,6 +288,14 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
             return -errno;
         answer = std::to_string(pair[0]) + " " + std::to_string(pair[1]);
         return 0;
+    }
+    case Priority: { // data: a process, and the new value if there is one; answers the value
+        errno = 0;
+        if (data.find(' ') != std::string::npos && setpriority(PRIO_PROCESS, static_cast<id_t>(number(0)), static_cast<int>(number(1))))
+            return -errno;
+        int value = getpriority(PRIO_PROCESS, static_cast<id_t>(number(0)));
+        answer = std::to_string(value);
+        return value == -1 && errno ? -errno : 0;
     }
     case CopyOver: // data: 1 if the new file must not be there yet, and its path
         return -copyOver(path.c_str(), data.c_str() + 1, data[0] == '1');

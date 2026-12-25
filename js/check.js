@@ -3,6 +3,7 @@ const checks = (() => {
   const make = (Kind, code, message) => {
     const error = new Kind(message);
     Object.defineProperty(error, 'code', { value: code, writable: true, enumerable: true, configurable: true });
+    Object.defineProperty(error, 'toString', { value() { return `${this.name} [${code}]: ${this.message}`; }, writable: true, enumerable: false, configurable: true });
     return error;
   };
   const show = (value, depth = 0) => internal.inspect?.(value, { depth, colors: false }) ?? String(value);

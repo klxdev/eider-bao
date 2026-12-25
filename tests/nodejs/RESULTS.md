@@ -1,0 +1,47 @@
+# Node's own tests on bao
+
+Node v26.14.0's `test/parallel`, without the tests that need Node's internals or its experimental options, and those that skip themselves. `tests/nodejs/run.sh --all` writes this; the ones that pass are in `passing`, and CI runs them.
+
+| Module | Pass | Tests | |
+|---|--:|--:|--:|
+| assert | 1 | 13 | 7 % |
+| async_hooks | 12 | 46 | 26 % |
+| buffer | 48 | 63 | 76 % |
+| child_process | 58 | 107 | 54 % |
+| cluster | 61 | 79 | 77 % |
+| console | 12 | 21 | 57 % |
+| crypto | 45 | 134 | 33 % |
+| dgram | 68 | 69 | 98 % |
+| diagnostics_channel | 15 | 68 | 22 % |
+| dns | 2 | 22 | 9 % |
+| domain | 1 | 48 | 2 % |
+| events | 25 | 33 | 75 % |
+| fs | 226 | 366 | 61 % |
+| http | 155 | 403 | 38 % |
+| http2 | 1 | 263 | 0 % |
+| https | 19 | 67 | 28 % |
+| module | 17 | 49 | 34 % |
+| net | 146 | 170 | 85 % |
+| os | 5 | 6 | 83 % |
+| path | 12 | 16 | 75 % |
+| perf_hooks | 14 | 38 | 36 % |
+| process | 50 | 158 | 31 % |
+| querystring | 2 | 5 | 40 % |
+| readline | 3 | 15 | 20 % |
+| repl | 2 | 83 | 2 % |
+| stream | 98 | 207 | 47 % |
+| string_decoder | 3 | 4 | 75 % |
+| test | 19 | 68 | 27 % |
+| timers | 27 | 47 | 57 % |
+| tls | 55 | 210 | 26 % |
+| url | 6 | 14 | 42 % |
+| util | 6 | 23 | 26 % |
+| v8 | 2 | 12 | 16 % |
+| vm | 44 | 72 | 61 % |
+| web APIs | 29 | 54 | 53 % |
+| webcrypto | 8 | 60 | 13 % |
+| webstreams | 5 | 17 | 29 % |
+| worker_threads | 50 | 129 | 38 % |
+| zlib | 15 | 92 | 16 % |
+| others | 57 | 267 | 21 % |
+| **all** | 1424 | 3618 | 39 % |

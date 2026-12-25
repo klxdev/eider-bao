@@ -20,6 +20,8 @@ import tls.config
 import tls.server
 import tls.x509
 
+extern "c" fn bao_tune(fd: i32, how: List[u8])
+
 /// Something to send. `op` is the operation to settle when it is written.
 pub type Piece = { op: i64, kind: i32, data: List[u8] }
 
@@ -29,7 +31,8 @@ pub const TEXT: i32 = 1
 pub const CLOSE: i32 = 2 // a WebSocket's: the code in two bytes, then the reason
 pub const PING: i32 = 3
 pub const END: i32 = 4 // nothing more is sent
-pub const KILL: i32 = 5 // the connection ends now
+pub const KILL: i32 = 5 // the connection ends now; with data, after that is done to the socket
+pub const TUNE: i32 = 6 // what bao_tune is to do to the socket
 
 // What JavaScript is told.
 pub const GOT_TEXT: i32 = 1
@@ -269,24 +272,29 @@ pub fn raw_upgrade(id: i64, status: i32, headers: List[http.Header], l: Line, te
                 Ok(_) => Ok(())
                 Err(e) => Err(e.message)
             }
-        }, || { gone.reset(true) }, || { gone.reset(true) })
+        }, || { gone.reset(true) }, || { gone.reset(true) }, |how: List[u8]| -> () {})
     }), true))
     r
 }
 
 /// Bytes both ways until both sides have ended. `read` answers no bytes at the end; `finish`
 /// tells the other side that nothing more comes, and `kill` makes a waiting `read` fail.
-fn carry(id: i64, hello: List[u8], l: Line, tell: Tell, settle: Settle, read: fn() -> Result[List[u8], String], write: fn(List[u8]) -> Result[(), String], finish: fn(), kill: fn()) uses io, clock, threads {
+fn carry(id: i64, hello: List[u8], l: Line, tell: Tell, settle: Settle, read: fn() -> Result[List[u8], String], write: fn(List[u8]) -> Result[(), String], finish: fn(), kill: fn(), tune: fn(List[u8])) uses io, clock, threads {
     tell(id, OPENED, hello)
     let writer = spawn(|| -> () {
         write_all(l, settle, time.seconds(3600), |p: Piece| -> Result[bool, String] {
             if p.kind == PING { return Ok(true) }
+            if p.kind == TUNE {
+                tune(p.data)
+                return Ok(true)
+            }
             if p.kind == END {
                 finish()
                 return Ok(false)
             }
             if p.kind == KILL {
                 l.more.close()
+                if p.data.len() > 0 { tune(p.data) }
                 kill()
                 return Ok(false)
             }
@@ -326,12 +334,23 @@ fn carry(id: i64, hello: List[u8], l: Line, tell: Tell, settle: Settle, read: fn
 
 fn quietly(r: Result[bool, String]) {}
 
-// What JavaScript is told of a connection that opens: the protocol agreed on (ALPN) and `note`,
-// each after its length in one byte; then the certificates of the other end, its own first: for
+/// The address of our end.
+pub fn near(s: i32) -> List[u8] uses net { named(net.local_addr(s)) }
+
+// The address as text, or nothing.
+fn named(a: Result[net.Addr, String]) -> List[u8] {
+    match a {
+        Ok(at) => net.text(at)
+        Err(_) => List.new()
+    }
+}
+
+// What JavaScript is told of a connection that opens: the protocol agreed on (ALPN), `note`, and
+// the addresses of both ends, each after its length in one byte; then the certificates of the other end, its own first: for
 // each its length in four bytes and its DER.
-fn greeting(t: transport.Transport, note: List[u8]) -> List[u8] {
+fn greeting(t: transport.Transport, note: List[u8]) -> List[u8] uses net {
     let mut out: List[u8] = List.new()
-    for text in List[t.alpn(), note] {
+    for text in List[t.alpn(), note, named(net.local_addr(t.fd)), named(net.peer_addr(t.fd))] {
         let n = if text.len() < 256 { text.len() } else { 255 }
         out.push(n as u8)
         bytes.append(inout out, bytes.slice(text, 0, n))
@@ -348,7 +367,7 @@ fn greeting(t: transport.Transport, note: List[u8]) -> List[u8] {
 
 /// A plain or TLS socket that is open already. `note`: on a server the name that the client asked
 /// for, on a client what is wrong with a certificate that was accepted all the same.
-pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Tell, settle: Settle) uses ffi, net, io, clock, threads {
     // Nothing is read once the socket is shut down: Linux then would not tell the other side that
     // what it still sends goes nowhere, and it would wait for room for ever.
     let gone = sync.lock(false)
@@ -380,7 +399,7 @@ pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Te
             g = true
             quietly(net.shutdown(t.fd, net.SHUT_BOTH))
         })
-    })
+    }, |how: List[u8]| -> () { unsafe { bao_tune(t.fd, how) } })
     t.close_now()
 }
 
@@ -418,7 +437,7 @@ pub fn pipe(id: i64, f: i32, way: i32, l: Line, tell: Tell, settle: Settle) uses
             }
         }
         Ok(())
-    }, || { if way == 1 { close() } else if way == 2 { quietly(net.shutdown(f, net.SHUT_WRITE)) } }, || { gone.reset(true) })
+    }, || { if way == 1 { close() } else if way == 2 { quietly(net.shutdown(f, net.SHUT_WRITE)) } }, || { gone.reset(true) }, |how: List[u8]| -> () {})
     close()
 }
 
@@ -456,7 +475,7 @@ pub fn acceptor(how: List[u8]) -> Result[Acceptor, String] uses io, clock {
 }
 
 /// A socket that a listener accepted; with `tls`, after the handshake.
-pub fn accepted(id: i64, s: i32, tls: Option[Acceptor], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+pub fn accepted(id: i64, s: i32, tls: Option[Acceptor], l: Line, tell: Tell, settle: Settle) uses ffi, net, io, clock, threads {
     match tls {
         None => { socket(id, transport.plain(s), List.new(), l, tell, settle) }
         Some(accept) => {
@@ -475,7 +494,7 @@ fn refuse(id: i64, s: i32, why: String, l: Line, tell: Tell, settle: Settle) use
 }
 
 /// The server's side of TLS on a socket that is open already; `how` is as for `acceptor`.
-pub fn secured(id: i64, s: i32, how: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, clock, threads {
+pub fn secured(id: i64, s: i32, how: List[u8], l: Line, tell: Tell, settle: Settle) uses ffi, net, io, clock, threads {
     quietly(fd.set_nonblocking(s, true))
     match acceptor(how) {
         Ok(a) => { accepted(id, s, Some(a), l, tell, settle) }
@@ -508,8 +527,9 @@ fn client_tls(options: List[List[u8]]) -> Result[secure.ClientTls, String] uses 
 
 /// Connects a socket. `to` has the host (or a path for a Unix socket, or a byte 1 and the number
 /// of a socket that is open already), whether to speak TLS ("1"), the name to verify, what
-/// `tls_for` takes, and the protocols to offer with a byte 1 between them, each ended by a NUL.
-pub fn connect(id: i64, port: i32, to: List[u8], l: Line, tell: Tell, settle: Settle) uses net, io, fs, clock, threads {
+/// `tls_for` takes, the protocols to offer with a byte 1 between them, and an address and a port of
+/// this machine to connect from, or nothing, with a byte 1 between them; each ended by a NUL.
+pub fn connect(id: i64, port: i32, to: List[u8], l: Line, tell: Tell, settle: Settle) uses ffi, net, io, fs, clock, threads {
     let parts = bytes.split(to, 0)
     match open(parts, port) {
         Ok((t, note)) => { socket(id, t, note, l, tell, settle) }
@@ -582,7 +602,9 @@ fn reach(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String
             }
         }
     }
-    if let Some(s) = given(parts[0]) {
+    let mut open = given(parts[0])
+    if parts.len() > 6 && parts[5].len() > 0 { open = Some(connect_from(bytes.split(parts[5], 1), parts[0], port, dl)?) }
+    if let Some(s) = open {
         quietly(fd.set_nonblocking(s, true))
         match connector {
             None => { return Ok(transport.plain(s)) }
@@ -601,6 +623,35 @@ fn reach(parts: List[List[u8]], port: i32) -> Result[transport.Transport, String
     let t = c.transport()
     quietly(net.set_option(t.fd, net.NODELAY, 1))
     Ok(t)
+}
+
+// Connects to an address, from one of this machine.
+fn connect_from(from: List[List[u8]], host: List[u8], port: i32, dl: time.Deadline) -> Result[i32, String] uses net, io, clock {
+    let to = net.parse(host, port)?
+    let at = match bytes.parse_u64(from[1]) {
+        Some(n) => n as i32
+        None => 0
+    }
+    let near = net.parse(if from[0].len() > 0 { from[0].copy() } else if to.family == net.IPV6 { "::".bytes() } else { "0.0.0.0".bytes() }, at)?
+    let s = net.socket(to.family, net.STREAM, true)?
+    let tried = connect_bound(s, near, to, dl)
+    match tried {
+        Ok(_) => {
+            quietly(net.set_option(s, net.NODELAY, 1))
+            Ok(s)
+        }
+        Err(e) => {
+            quietly(fd.close(s))
+            Err(e)
+        }
+    }
+}
+
+fn connect_bound(s: i32, near: net.Addr, to: net.Addr, dl: time.Deadline) -> Result[bool, String] uses net, io, clock {
+    let bound = net.bind(s, near)?
+    if net.connect(s, to)? { return Ok(true) }
+    if !fd.wait_ready(s, fd.READY_WRITE, dl)? { return Err(String.from("Connection timed out")) }
+    net.connect_result(s)
 }
 
 /// Accepts connections until `stop`, and those that wait then; `accepted` gets each socket and who is at the other end.

@@ -2,8 +2,9 @@
 # Runs those of Node's own tests that bao passes (tests/nodejs/passing), at a fixed version, and
 # fails if one no longer does. The tests are kept in $BAO_NODE_TESTS, or in ~/.cache/bao-node-tests.
 #   tests/nodejs/run.sh [regex of names]     only some of them
-#   tests/nodejs/run.sh --all [regex]        every test, those that fail too; writes `passing` again
-#                                            when there is no regex
+#   tests/nodejs/run.sh --all [regex]        every test, those that fail too, and how many pass for
+#                                            each module; writes `passing` and RESULTS.md again when
+#                                            there is no regex
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 version=v26.14.0
@@ -30,22 +31,42 @@ else cat "$here/passing"; fi | grep -E "${1:-.}" > "$out/list"
 # Each in a process namespace of its own where that is allowed, so that nothing stays behind.
 export apart=; unshare -Ur --pid --fork --kill-child --mount-proc true 2>/dev/null && apart="unshare -Ur --pid --fork --kill-child --mount-proc"
 one() {
-  for try in 1 2; do # a second time alone does not hide a failure, but a busy machine
+  # A second time alone does not hide a failure, but a busy machine. One that is new to the list
+  # has to pass three times.
+  known=1; grep -qxF "$1" "$here/passing" || known=
+  for try in 1 2 3; do
     mkdir -p "$out/tmp$2"
     NODE_TEST_DIR=$out/tmp$2 TEST_THREAD_ID=$2 TEST_SERIAL_ID=$2 timeout -s KILL "$limit" $apart sh -c '"$0" "$1"; exit $?' "$bao" "$1" > "$out/$1.log" 2>&1 < /dev/null
     code=$?
     chmod -R u+rwx "$out/tmp$2" 2>/dev/null; rm -rf "$out/tmp$2"
     grep -aq '^1..0 # Skipped' "$out/$1.log" && code=skip
-    [ "$code" = 0 ] && break
-    [ -n "$all" ] && break
+    [ "$code" = skip ] && break
+    if [ -n "$known" ]; then { [ "$code" = 0 ] || [ $try = 2 ]; } && break
+    else [ "$code" = 0 ] || break; fi
   done
   echo "$code $1" >> "$out/results"
 }
-export -f one; export all
+export -f one; export here
 awk '{ print $0, NR }' "$out/list" | xargs -P "${JOBS:-$(nproc)}" -L 1 bash -c 'one "$0" "$1"' 2>/dev/null
 passed=$(grep -c '^0 ' "$out/results") failed=$(grep -vc '^\(0\|skip\) ' "$out/results")
 if [ -n "$all" ]; then
   [ -z "${1:-}" ] && grep '^0 ' "$out/results" | cut -d' ' -f2 | LC_ALL=C sort > "$here/passing"
+  # For each module, by the names of the tests.
+  table=$(sort -k2 "$out/results" | awk '
+    BEGIN {
+      split("assert async_hooks buffer child_process cluster console crypto dgram diagnostics_channel dns domain events fs http http2 https module net os path perf_hooks process querystring readline repl stream string_decoder timers tls url util v8 vm worker_threads zlib", names, " ")
+      for (i in names) known[names[i]] = names[i]
+      split("async=async_hooks asyncresource=async_hooks child=child_process cli=process stdin=process stdout=process stdio=process signal=process next=process diagnostics=diagnostics_channel event=events eventtarget=events eventemitter=events file=fs filehandle=fs fastutf8stream=fs listen=net socket=net pipe=net perf=perf_hooks performance=perf_hooks promise=process require=module string=string_decoder stream2=stream stream3=stream readable=stream webstream=webstreams webstreams=webstreams whatwg=web_APIs blob=buffer webcrypto=webcrypto worker=worker_threads runner=test", more, " ")
+      for (i in more) { split(more[i], pair, "="); known[pair[1]] = pair[2] }
+    }
+    { name = $2; sub(/^test-/, "", name); sub(/[^a-z0-9].*/, "", name); m = (name in known) ? known[name] : "~"
+      if ($1 == "skip") next; all[m]++; if ($1 == "0") good[m]++ }
+    END { for (m in all) printf "%s %d %d %d\n", m, good[m], all[m], 100 * good[m] / all[m] }' | LC_ALL=C sort | sed 's/^~/others/;s/^web_APIs/web APIs/' |
+    sed -E 's/^(.*) ([0-9]+) ([0-9]+) ([0-9]+)$/| \1 | \2 | \3 | \4 % |/')
+  echo "$table"
+  [ -z "${1:-}" ] && printf '# %s\n\n%s\n\n| Module | Pass | Tests | |\n|---|--:|--:|--:|\n%s\n| **all** | %s | %s | %s %% |\n' "Node's own tests on bao" \
+    "Node $version's \`test/parallel\`, without the tests that need Node's internals or its experimental options, and those that skip themselves. \`tests/nodejs/run.sh --all\` writes this; the ones that pass are in \`passing\`, and CI runs them." \
+    "$table" "$passed" "$((passed + failed))" "$((100 * passed / (passed + failed)))" > "$here/RESULTS.md"
   echo "$passed pass, $failed fail, $(grep -c '^skip ' "$out/results") skip themselves"
   exit 0
 fi

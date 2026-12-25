@@ -192,7 +192,9 @@ const legacy = (one) => {
 // What the core tells of the other end (`greeting` in core/sockets.ei).
 const readGreeting = (bytes) => {
   const all = Buffer.from(bytes), first = all[0] ?? 0, second = all[1 + first] ?? 0, chain = [];
-  for (let at = 2 + first + second; at + 4 <= all.length;) { const n = all.readUInt32BE(at); chain.push(Buffer.from(all.subarray(at + 4, at + 4 + n))); at += 4 + n; }
+  let after = 2 + first + second;
+  for (let i = 0; i < 2; i++) after += 1 + (all[after] ?? 0); // the addresses
+  for (let at = after; at + 4 <= all.length;) { const n = all.readUInt32BE(at); chain.push(Buffer.from(all.subarray(at + 4, at + 4 + n))); at += 4 + n; }
   return { alpn: all.toString('latin1', 1, 1 + first), note: all.toString('utf8', 2 + first, 2 + first + second), chain };
 };
 // The first, with the ones that vouch for it behind it.

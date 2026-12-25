@@ -1,0 +1,15 @@
+true 127.0.0.1 127.0.0.1 true
+once 4
+true 127.0.0.1 127.0.0.1 true
+twice 5
+asked for some.example true
+[ '::1:port', '127.0.0.1:port' ] 127.0.0.1
+the server hears ECONNRESET
+from 127.0.0.2
+0123|4567|89
+ERR_IP_BLOCKED
+dropped 127.0.0.1 true
+ERR_SOCKET_BAD_PORT
+ERR_MISSING_ARGS
+ERR_SOCKET_BAD_PORT
+ERR_INVALID_IP_ADDRESS
