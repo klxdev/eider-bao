@@ -16,7 +16,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <spawn.h>
-#include <sys/pidfd.h>
+#include <sys/syscall.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -278,7 +278,8 @@ int64_t runProgram(const std::string& what, const std::string& input, std::strin
             close(s.fd);
         s.fd = -1;
     };
-    int watch = pidfd_open(pid, 0), status = 0, error = 0;
+    // glibc has pidfd_open from 2.36 on; releases are built with 2.34.
+    int watch = static_cast<int>(syscall(SYS_pidfd_open, pid, 0)), status = 0, error = 0;
     bool ended = false;
     long long total = 0;
     size_t sent = 0;
