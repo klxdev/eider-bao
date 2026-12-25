@@ -20,7 +20,7 @@ class PerformanceMeasure extends PerformanceEntry {}
 class PerformanceResourceTiming extends PerformanceEntry {}
 
 // PerformanceObserver. Entries are handed over after the current turn, all of them at once.
-const ENTRY_TYPES = Object.freeze(['function', 'mark', 'measure']);
+const ENTRY_TYPES = Object.freeze(['dns', 'function', 'mark', 'measure']);
 const observers = new Set();
 class PerformanceObserverEntryList {
   #entries;
@@ -65,11 +65,21 @@ class PerformanceObserver {
       if (entries.length) this.#callback.call(this, new PerformanceObserverEntryList(started, entries), this);
     });
   }
+  static wants(token, type) { if (token === started) for (const observer of observers) if (observer.#types.has(type)) return true; return false; }
   static tell(token, entry) { if (token === started) for (const observer of observers) if (observer.#types.has(entry.entryType)) observer.#take(entry); }
   get [Symbol.toStringTag]() { return 'PerformanceObserver'; }
 }
 const tellObservers = PerformanceObserver.tell.bind(null, started);
 delete PerformanceObserver.tell;
+const observed = PerformanceObserver.wants.bind(null, started);
+delete PerformanceObserver.wants;
+// For the node: modules: what they did, for observers of `entryType`. Answers what to call at the end with
+// more details, or nothing if nobody asks.
+internal.timed = (entryType, name, detail) => {
+  if (!observers.size || !observed(entryType)) return;
+  const startTime = performance.now();
+  return (more) => { if (observed(entryType)) tellObservers(new PerformanceEntry(started, { name, entryType, startTime, duration: performance.now() - startTime, detail: { ...detail, ...more } })); };
+};
 
 function timerify(fn, { histogram } = {}) {
   if (typeof fn !== 'function') throw internal.check.invalidType('fn', 'Function', fn);

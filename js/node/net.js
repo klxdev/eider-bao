@@ -8,7 +8,7 @@ const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CO
 let selects = true, attempt = 500; // whether to try all addresses of a name, and how long each has
 const ADOPT = 22; // core/loop.ei
 const NAME = 7; // host/udp.cpp
-const HINTS = 1024 | 256 | 2048; // of node:dns
+const HINTS = 32 | 16 | 8; // of node:dns
 const isIPv4 = (text) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(String(text));
 // Eight groups, or fewer with one `::`; an IPv4 address may stand for the last two.
 const isIPv6 = (text) => {

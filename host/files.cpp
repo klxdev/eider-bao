@@ -31,6 +31,8 @@ int64_t runProgram(const std::string& what, const std::string& input, std::strin
 int64_t receiveOn(int fd, std::string& answer);
 int64_t sendOn(int fd, const std::string& data, bool wait, int gift);
 int64_t duplicate(int fd);
+int64_t lookUp(const std::string& name, const std::string& what, std::string& answer);
+int64_t nameAddress(const std::string& address, int port, std::string& answer);
 int64_t codecStep(int64_t id);
 int64_t sharedPort(const std::string& host, int port, bool listening);
 }
@@ -42,6 +44,7 @@ enum Call {
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
     ChDir = 50, CopyTree, CopyOver, SocketPair, Priority, CodecStep, ListKinds, MkSTemp,
     Run, Receive, // host/spawn.cpp
+    LookUp = 60, NameAddress, // host/names.cpp
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
@@ -341,6 +344,10 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
         sscanf(path.c_str(), "%d %d %d", &to, &wait, &gift);
         return bao::sendOn(to, data, wait, gift);
     }
+    case LookUp:
+        return bao::lookUp(path, data, answer);
+    case NameAddress: // data: the port
+        return bao::nameAddress(path, static_cast<int>(number(0)), answer);
     case Duplicate:
         return bao::duplicate(fd);
     case KeepPort: // the port; it is kept until this program ends

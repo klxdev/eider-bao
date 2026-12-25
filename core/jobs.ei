@@ -1,4 +1,4 @@
-// Work for the node: modules that is not about files: looking up names and child processes. As for files.ei, JavaScript waits for it or has it done in a task.
+// Work for the node: modules that is not about files: child processes. As for files.ei, JavaScript waits for it or has it done in a task.
 import core.sys
 import std.bytes
 import std.child
@@ -6,20 +6,10 @@ import std.net
 import std.time
 import http.client
 
-const LOOKUP: i32 = 101 // path: a name; an address on each line
 const WAIT: i32 = 103 // path: a process; "code signal"
 
 pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock, threads {
     let parts = bytes.split(path, 0)
-    if op == LOOKUP {
-        let mut out: List[u8] = List.new()
-        for a in client.resolve(parts[0], 80, time.after(time.seconds(30)))? {
-            let text = net.text(a)
-            bytes.append(inout out, text)
-            out.push(10)
-        }
-        return Ok(out)
-    }
     if op == WAIT {
         let e = child.wait(int(parts[0]))?
         return Ok("{e.code} {e.signal}".bytes())

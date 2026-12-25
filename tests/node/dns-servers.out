@@ -1,0 +1,145 @@
+resolve4 a.test [ '10.0.0.1', '10.0.0.2' ]
+resolve4 A.Test [ { address: '10.0.0.1', ttl: 60 }, { address: '10.0.0.2', ttl: 70 } ]
+resolve6 six.test [
+  { address: '2001:db8::1', ttl: 5 },
+  { address: '::ffff:10.0.0.1', ttl: 6 },
+  { address: '::1', ttl: 7 },
+  { address: '2001:db8:1::1:0:1', ttl: 8 }
+]
+resolve4 alias.test [ { address: '10.0.0.1', ttl: 20 } ]
+resolveCname alias.test [ 'other.test' ]
+resolveNs ns.test [ 'one.test', 'two.test' ]
+resolveMx mx.test [ { exchange: 'mail.test', priority: 10, type: 'MX' } ]
+resolvePtr ptr.test [ 'x.test', 'y.test' ]
+resolveTxt txt.test [ [ 'one', 'two' ], [ '' ], [ 'Ã©' ] ]
+resolveSrv srv.test [ { name: 'web.test', port: 80, priority: 1, weight: 2, type: 'SRV' } ]
+resolveCaa caa.test [
+  { critical: 0, type: 'CAA', issue: 'ca.test' },
+  { critical: 128, type: 'CAA', iodef: 'mailto:a@b' }
+]
+resolveAny all.test [
+  { address: '1.2.3.4', ttl: 8, type: 'A' },
+  { address: '::42', ttl: 3, type: 'AAAA' },
+  { exchange: 'm.test', priority: 1, type: 'MX' },
+  { value: 'n.test', type: 'NS' },
+  { entries: [ 't' ], type: 'TXT' },
+  { name: 's.test', port: 1, priority: 1, weight: 1, type: 'SRV' },
+  { critical: 0, type: 'CAA', issue: 'c' }
+]
+resolveAny alias.test [ { value: 'other.test', type: 'CNAME' } ]
+resolve4 bücher.test [ '10.0.0.9' ]
+resolve4 a.test. [ '10.0.0.1', '10.0.0.2' ]
+reverse 10.2.3.4 [ 'back.test' ]
+reverse 2001:db8::8 [ 'back6.test' ]
+resolve4 ns.test queryA ENODATA ns.test {
+  code: 'ENODATA',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'ns.test'
+}
+resolveMx nothing.test queryMx ENODATA nothing.test {
+  code: 'ENODATA',
+  errno: undefined,
+  syscall: 'queryMx',
+  hostname: 'nothing.test'
+}
+resolveAny nothing.test queryAny ENODATA nothing.test {
+  code: 'ENODATA',
+  errno: undefined,
+  syscall: 'queryAny',
+  hostname: 'nothing.test'
+}
+resolveSoa nothing.test querySoa ENODATA nothing.test {
+  code: 'ENODATA',
+  errno: undefined,
+  syscall: 'querySoa',
+  hostname: 'nothing.test'
+}
+resolve4 format.test queryA EFORMERR format.test {
+  code: 'EFORMERR',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'format.test'
+}
+resolve4 fails.test queryA ESERVFAIL fails.test {
+  code: 'ESERVFAIL',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'fails.test'
+}
+resolve4 none.test queryA ENOTFOUND none.test {
+  code: 'ENOTFOUND',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'none.test'
+}
+resolve4 cannot.test queryA ENOTIMP cannot.test {
+  code: 'ENOTIMP',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'cannot.test'
+}
+resolve4 refused.test queryA EREFUSED refused.test {
+  code: 'EREFUSED',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'refused.test'
+}
+resolve4 silent.test queryA ETIMEOUT silent.test {
+  code: 'ETIMEOUT',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'silent.test'
+}
+resolve4 x.onion queryA ENOTFOUND x.onion {
+  code: 'ENOTFOUND',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'x.onion'
+}
+resolve4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.test queryA EBADNAME xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.test {
+  code: 'EBADNAME',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.test'
+}
+resolve4 a..test queryA EBADNAME a..test {
+  code: 'EBADNAME',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'a..test'
+}
+reverse nonsense getHostByAddr EINVAL nonsense {
+  code: 'EINVAL',
+  errno: -22,
+  syscall: 'getHostByAddr',
+  hostname: 'nonsense'
+}
+[[{"flags":"s","service":"SIP+D2U","regexp":"","replacement":"_sip._udp.test","order":30,"preference":100}],{"nsname":"ns.test","hostmaster":"root.test","serial":4000000000,"refresh":1,"retry":2,"expire":3,"minttl":4}]
+{ certUsage: 3, selector: 1, match: 1 } <Buffer ab cd ef>
+big 100
+asked again 2
+second [ '10.0.0.1', '10.0.0.2' ]
+nobody queryA ECONNREFUSED a.test {
+  code: 'ECONNREFUSED',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'a.test'
+}
+no server queryA UNKNOWN_ARES_ERROR a.test {
+  code: 'UNKNOWN_ARES_ERROR',
+  errno: undefined,
+  syscall: 'queryA',
+  hostname: 'a.test'
+}
+[ '127.0.0.1:port', '[::1]:5353', '::1', '1.1.1.1' ]
+from [ { exchange: 'mail.test', priority: 10, type: 'MX' } ]
+[ '10.0.0.1', '10.0.0.2' ] [ '10.0.0.1', '10.0.0.2' ] 1
+{ address: '127.0.0.1', family: 4 } [ { address: '::1', family: 6 } ] [ { exchange: 'mail.test', priority: 10, type: 'MX' } ]
+unknown getaddrinfo ENOTFOUND name.invalid {
+  code: 'ENOTFOUND',
+  errno: -3008,
+  syscall: 'getaddrinfo',
+  hostname: 'name.invalid'
+}
+127.0.0.1 string
