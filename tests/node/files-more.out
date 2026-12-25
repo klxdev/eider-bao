@@ -1,0 +1,54 @@
+[ 5, 'hello' ]
+[ 2, 'hello' ]
+[ 3, 'hworo' ]
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (6)
+RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be <= 5. Received 9
+TypeError ERR_INVALID_ARG_TYPE The "position" argument must be of type bigint or integer. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received type string ('room')
+RangeError ERR_OUT_OF_RANGE The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+2
+2
+RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be <= 2. Received 3
+TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid for data of length 3. Received 'hex'
+HELLo world [ 'null', '5', 'HELLo' ]
+TypeError ERR_INVALID_ARG_TYPE The "fd" argument must be of type number. Received type string ('1')
+RangeError ERR_OUT_OF_RANGE The value of "len" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid encoding. Received 'nonsense'
+TypeError ERR_INVALID_ARG_VALUE The argument 'flags' is invalid. Received 'rr'
+Error ENOTDIR ENOTDIR: not a directory, mkdir 'ROOT/text/inside'
+TypeError ERR_INVALID_ARG_VALUE The argument 'type' must be one of: 'dir', 'file', 'junction', null, undefined. Received 'folder'
+**/*.js [ 'src/a.js', 'src/deep/c.js' ]
+src/*.{js,ts} [ 'src/a.js', 'src/b.ts' ]
+src/!(a).* [ 'src/b.ts' ]
+**/.hidden/* [ 'src/deep/.hidden/d.js' ]
+** [ '.', 'src', 'src/a.js', 'src/b.ts', 'text' ]
+[ 'src/*', '*' ] [ 'src', 'src/a.js', 'src/b.ts', 'src/deep', 'text' ]
+**/*.js [ 'src/a.js', 'src/deep/c.js' ]
+src/** [ 'src', 'src/a.js', 'src/b.ts', 'src/deep' ]
+a.js true true
+[
+  'a.js',
+  'b.ts',
+  'deep',
+  'deep/.hidden',
+  'deep/c.js',
+  'deep/.hidden/d.js'
+] [ '2e68696464656e', '632e6a73', '726f756e64' ]
+10 made 600
+true undefined false
+true true true true bigint
+HELLo world -1 [ 'EBADF', 'fstat' ]
+[ 'AbortError', 'enough' ] false
+AbortError
+one two
+[ 'open', 'write', 'write', 'close' ] 9 true me te true
+TypeError ERR_INVALID_ARG_TYPE The "start" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "start" is out of range. It must be <= "end" (here: 1). Received 3
+TypeError ERR_INVALID_ARG_TYPE The "options.fd" property must be of type number or an instance of FileHandle. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options.fs.open" property must be of type function. Received type number (1)
+9 text/plain some text text
+NotReadableError
+false
+SystemError ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (ROOT/copy already exists) ROOT/copy
+[ 'a.js', 'b.ts', 'deep' ]

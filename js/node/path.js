@@ -60,12 +60,38 @@ const format = ({ dir, root = '', base, name = '', ext = '' }) => {
   return !dir ? root + file : dir === root ? dir + file : `${dir}/${file}`;
 };
 const toNamespacedPath = (path) => path;
-// * and ? stay inside a part, ** goes over parts, and there are [a-z], [!a] and {a,b}.
+// * and ? stay inside a part, ** goes over parts, and there are [a-z], [!a], {a,b} and !(a|b), ?(a), *(a), +(a), @(a).
 const patterns = new Map();
-const globPattern = (glob) => {
+const MANY = { '?': '?', '*': '*', '+': '+', '@': '' };
+const closing = (glob, at) => { // the bracket that ends the one at `at`, or -1
+  for (let i = at, depth = 0; i < glob.length; i++) {
+    if (glob[i] === '\\') i++;
+    else if (glob[i] === '(') depth++;
+    else if (glob[i] === ')' && !--depth) return i;
+  }
+  return -1;
+};
+const choicesOf = (inside) => {
+  const out = [''];
+  for (let i = 0, depth = 0; i < inside.length; i++) {
+    if (inside[i] === '(') depth++; else if (inside[i] === ')') depth--;
+    if (inside[i] === '|' && !depth) out.push(''); else out[out.length - 1] += inside[i];
+  }
+  return out;
+};
+const globPattern = (glob) => new RegExp(`^${globSource(glob)}$`, 's');
+const globSource = (glob, begins = true) => {
   let out = '', depth = 0;
   for (let i = 0; i < glob.length; i++) {
-    const c = glob[i], start = i === 0 || glob[i - 1] === '/';
+    const c = glob[i], start = i === 0 ? begins : glob[i - 1] === '/';
+    const end = glob[i + 1] === '(' && (c === '!' || c in MANY) ? closing(glob, i + 1) : -1;
+    if (end > 0) {
+      const choices = choicesOf(glob.slice(i + 2, end)).map((one) => globSource(one, start)).join('|');
+      if (c !== '!') out += `(?:${choices})${MANY[c]}`;
+      else out += `${start ? '(?!\\.)(?=[^/])' : ''}(?!(?:${choices})${globSource(glob.slice(end + 1).split('/')[0], false)}(?:/|$))[^/]*`;
+      i = end;
+      continue;
+    }
     if (c === '*' && glob[i + 1] === '*' && start && (glob[i + 2] === '/' || i + 2 === glob.length)) {
       if (glob[i + 2] === '/') { out += '(?:(?!\\.)[^/]+/)*'; i += 2; } else { out += '(?:(?!\\.)[^/]+(?:/(?!\\.)[^/]+)*)?'; i++; }
     } else if (c === '*') { while (glob[i + 1] === '*') i++; out += start ? '(?!\\.)(?=[^/])[^/]*' : '[^/]*'; } else if (c === '?') out += start ? '(?!\\.)[^/]' : '[^/]';
@@ -76,7 +102,7 @@ const globPattern = (glob) => {
     } else if (c === '{' && glob.indexOf('}', i) > 0) { out += '(?:'; depth++; } else if (c === '}' && depth) { out += ')'; depth--; } else if (c === ',' && depth) out += '|';
     else { if (c === '\\' && i + 1 < glob.length) i++; out += glob[i].replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'); }
   }
-  return new RegExp(`^${out}$`, 's');
+  return out;
 };
 const matchesGlob = (path, pattern) => {
   check(path);

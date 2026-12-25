@@ -59,6 +59,7 @@ class File extends Blob {
   get webkitRelativePath() { return ''; }
   get [Symbol.toStringTag]() { return 'File'; }
 }
+for (const name of ['name', 'lastModified']) Object.defineProperty(File.prototype, name, { enumerable: true });
 
 // The iterators of Headers, FormData and URLSearchParams see what changes while they run.
 const listIterator = (name) => {

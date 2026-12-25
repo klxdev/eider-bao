@@ -234,6 +234,7 @@ int main(int argc, char** argv)
     nothing.sa_handler = [](int) { };
     nothing.sa_flags = SA_RESTART;
     sigaction(SIGPIPE, &nothing, nullptr);
+    sigaction(SIGXFSZ, &nothing, nullptr); // a file that may not grow is an error of the write
     std::vector<std::string> arguments(argv + std::min(argc, 1), argv + argc);
     std::string called = argc ? argv[0] : "";
     // A program that was compiled gets all the arguments. With BAO_AS_BAO, which `fork` and Bao.build set,

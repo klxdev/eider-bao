@@ -1407,6 +1407,14 @@ JSC_DEFINE_HOST_FUNCTION(setIdentity, (JSGlobalObject* globalObject, CallFrame* 
     return JSValue::encode(jsNumber(failed ? errno : 0));
 }
 
+// __bao_collect(): frees what is not used any more, now
+JSC_DEFINE_HOST_FUNCTION(collectGarbage, (JSGlobalObject* globalObject, CallFrame*))
+{
+    VM& vm = globalObject->vm();
+    vm.heap.collectNow(Sync, CollectionScope::Full);
+    return JSValue::encode(jsUndefined());
+}
+
 // __bao_umask(mask): the mask before; without a mask it stays
 JSC_DEFINE_HOST_FUNCTION(fileMask, (JSGlobalObject*, CallFrame* callFrame))
 {
@@ -1543,6 +1551,7 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_system"_s, systemFact, 1);
     add("__bao_identity"_s, setIdentity, 2);
     add("__bao_umask"_s, fileMask, 1);
+    add("__bao_collect"_s, collectGarbage, 0);
     add("__bao_exec"_s, becomeProgram, 3);
     add("__bao_timezone"_s, setTimeZone, 1);
     add("__bao_exit"_s, exitNow, 1);

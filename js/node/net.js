@@ -90,7 +90,7 @@ function ended() { if (!this.allowHalfOpen) this.write = writeAfterEnd; }
 
 class Socket extends Duplex {
   #id = 0; #open = false; #closed = false; #timer; #timeout = 0; #ref = true; #asked = false; #head; #last = 0;
-  #sent = 0; #flying = 0; #noDelay = false; #keepAlive; #tos; #onread; #rest; #attempt = 0;
+  #sent = 0; #flying = 0; #ending = false; #noDelay = false; #keepAlive; #tos; #onread; #rest; #attempt = 0;
   constructor(options = {}) {
     if (typeof options === 'number') options = { fd: options };
     options ??= {};
@@ -181,7 +181,7 @@ class Socket extends Duplex {
   #again() {
     this._undestroy();
     this.#id = this.#sent = this.#flying = this.bytesRead = 0;
-    this.#open = this.#closed = this.#asked = false;
+    this.#open = this.#closed = this.#asked = this.#ending = false;
     this.#rest = undefined;
     this._handle = null;
     for (const name of ['remoteAddress', 'remotePort', 'remoteFamily', 'localAddress', 'localPort', 'localFamily']) this[name] = undefined;
@@ -377,14 +377,15 @@ class Socket extends Duplex {
   _final(callback) {
     if (this.connecting) return void this.#whenOpen(() => this._final(callback), () => callback());
     if (!this.#id || this.#closed) return callback();
-    this.#flying++;
+    const id = this.#id;
+    this.#ending = true;
     if (this.#over) this.#keep();
-    const done = () => { this.#flying--; if (this.#over) this.#keep(); callback(); };
+    const done = () => { if (this.#id === id) this.#ending = false; if (this.#over) this.#keep(); callback(); };
     writePiece(this.#id, PIECE.end).then(done, done);
   }
   // Nothing can come any more: only what is still being sent keeps the program alive.
   #over = false;
-  #keep() { if (this.#id && !this.#closed) __bao_hold(this.#id, this.#ref && (!this.#over || this.#flying > 0)); }
+  #keep() { if (this.#id && !this.#closed) __bao_hold(this.#id, this.#ref && (!this.#over || this.#ending || this.#flying > 0)); }
   _destroy(error, callback) {
     this.hadError = !!error;
     this.connecting = false;

@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/fs.h>
@@ -15,7 +17,8 @@
 #include <sys/socket.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
+#include <sys/statfs.h>
+#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -35,22 +38,60 @@ enum Call {
     Open = 20, Close, Read, Write, Stat, LStat, FStat, FTruncate, FSync, ReadLink, UTimes, Link, Chown, Access,
     Truncate, MkDir, RmDir, Unlink, FUTimes, FChmod, StatFS, FDataSync, LUTimes, MkDTemp, LChown, FChown,
     Spawn = 46, Send, Duplicate, KeepPort, // host/spawn.cpp
-    ChDir = 50, CopyTree, CopyOver, SocketPair, Priority, CodecStep,
+    ChDir = 50, CopyTree, CopyOver, SocketPair, Priority, CodecStep, ListKinds, MkSTemp,
 };
 
 static int64_t result(int64_t n) { return n < 0 ? -errno : n; }
 
-static int64_t described(int n, const struct stat& s)
+// dev mode nlink uid gid rdev blksize ino size blocks, then the seconds and nanoseconds of the last
+// access, change of the content, change of anything, and of birth (where unknown, the one before).
+static int64_t described(int at, const char* path, int flags)
 {
-    if (n < 0)
+    struct statx s;
+    if (statx(at, path, flags | AT_NO_AUTOMOUNT, STATX_BASIC_STATS | STATX_BTIME, &s) < 0)
         return -errno;
-    char text[512];
-    auto ms = [](const timespec& t) { return static_cast<double>(t.tv_sec) * 1000 + static_cast<double>(t.tv_nsec) / 1e6; };
-    snprintf(text, sizeof text, "%llu %llu %u %llu %u %u %llu %lld %lld %lld %.6f %.6f %.6f", static_cast<unsigned long long>(s.st_dev),
-        static_cast<unsigned long long>(s.st_ino), s.st_mode, static_cast<unsigned long long>(s.st_nlink), s.st_uid, s.st_gid,
-        static_cast<unsigned long long>(s.st_rdev), static_cast<long long>(s.st_size), static_cast<long long>(s.st_blksize),
-        static_cast<long long>(s.st_blocks), ms(s.st_atim), ms(s.st_mtim), ms(s.st_ctim));
-    answer = text;
+    answer.clear();
+    for (unsigned long long n : { static_cast<unsigned long long>(makedev(s.stx_dev_major, s.stx_dev_minor)), static_cast<unsigned long long>(s.stx_mode),
+             static_cast<unsigned long long>(s.stx_nlink), static_cast<unsigned long long>(s.stx_uid), static_cast<unsigned long long>(s.stx_gid),
+             static_cast<unsigned long long>(makedev(s.stx_rdev_major, s.stx_rdev_minor)), static_cast<unsigned long long>(s.stx_blksize),
+             static_cast<unsigned long long>(s.stx_ino), static_cast<unsigned long long>(s.stx_size), static_cast<unsigned long long>(s.stx_blocks) })
+        answer += std::to_string(n) + " ";
+    for (const statx_timestamp& t : { s.stx_atime, s.stx_mtime, s.stx_ctime, s.stx_mask & STATX_BTIME ? s.stx_btime : s.stx_ctime })
+        answer += std::to_string(static_cast<long long>(t.tv_sec)) + " " + std::to_string(t.tv_nsec) + " ";
+    answer.pop_back();
+    return 0;
+}
+
+// For each entry its kind, as core/files.ei numbers them, its name and a NUL; in order of the names.
+static int64_t listKinds(const std::string& path)
+{
+    DIR* directory = opendir(path.c_str());
+    if (!directory)
+        return -errno;
+    std::vector<std::pair<std::string, char>> all;
+    errno = 0;
+    while (dirent* entry = readdir(directory)) {
+        std::string name = entry->d_name;
+        if (name == "." || name == "..")
+            continue;
+        int type = entry->d_type;
+        struct stat s;
+        if (type == DT_UNKNOWN && !fstatat(dirfd(directory), entry->d_name, &s, AT_SYMLINK_NOFOLLOW))
+            type = IFTODT(s.st_mode);
+        char kind = type == DT_REG ? '1' : type == DT_DIR ? '2' : type == DT_LNK ? '4' : type == DT_FIFO ? '5' : type == DT_SOCK ? '6' : type == DT_CHR ? '7' : type == DT_BLK ? '8' : '3';
+        all.emplace_back(std::move(name), kind);
+        errno = 0;
+    }
+    int error = errno;
+    closedir(directory);
+    if (error)
+        return -error;
+    std::sort(all.begin(), all.end());
+    for (auto& [name, kind] : all) {
+        answer += kind;
+        answer += name;
+        answer += '\0';
+    }
     return 0;
 }
 
@@ -180,8 +221,15 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
             value = strtod(at, &end);
         return value;
     };
+    auto whole = [&](int which) { // what a double cannot hold
+        const char* at = data.c_str();
+        char* end = nullptr;
+        long long value = 0;
+        for (int i = 0; i <= which; i++, at = end)
+            value = strtoll(at, &end, 10);
+        return static_cast<int64_t>(value);
+    };
     int fd = static_cast<int>(call == Write ? strtol(path.c_str(), nullptr, 10) : number(0));
-    struct stat s;
     switch (call) {
     case Open:
         return result(open(path.c_str(), static_cast<int>(number(0)) | O_CLOEXEC, static_cast<mode_t>(number(1))));
@@ -191,10 +239,10 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
         return bao::codecStep(strtoll(path.c_str(), nullptr, 10));
     case Read: {
         size_t length = static_cast<size_t>(std::min(number(1), 1073741824.0));
-        double at = number(2);
+        int64_t at = whole(2);
         answer.resize_and_overwrite(length, [&](char* out, size_t) -> size_t {
             ssize_t n;
-            do n = at < 0 ? read(fd, out, length) : pread(fd, out, length, static_cast<off_t>(at));
+            do n = at < 0 ? read(fd, out, length) : pread(fd, out, length, at);
             while (n < 0 && errno == EINTR);
             length = static_cast<size_t>(n);
             return n < 0 ? 0 : static_cast<size_t>(n);
@@ -203,26 +251,26 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
     }
     case Write: {
         const char* where = strchr(path.c_str(), ' ');
-        double at = where ? strtod(where, nullptr) : -1;
+        int64_t at = where ? strtoll(where, nullptr, 10) : -1;
         size_t done = 0;
         while (done < data.size()) {
-            ssize_t n = at < 0 ? write(fd, data.data() + done, data.size() - done) : pwrite(fd, data.data() + done, data.size() - done, static_cast<off_t>(at) + done);
+            ssize_t n = at < 0 ? write(fd, data.data() + done, data.size() - done) : pwrite(fd, data.data() + done, data.size() - done, at + static_cast<int64_t>(done));
             if (n < 0 && errno == EINTR)
                 continue;
-            if (n < 0)
-                return -errno;
+            if (n < 0) // what has gone out before counts
+                return done ? static_cast<int64_t>(done) : -errno;
             done += static_cast<size_t>(n);
         }
         return static_cast<int64_t>(done);
     }
     case Stat:
-        return described(stat(path.c_str(), &s), s);
+        return described(AT_FDCWD, path.c_str(), 0);
     case LStat:
-        return described(lstat(path.c_str(), &s), s);
+        return described(AT_FDCWD, path.c_str(), AT_SYMLINK_NOFOLLOW);
     case FStat:
-        return described(fstat(fd, &s), s);
+        return described(fd, "", AT_EMPTY_PATH);
     case FTruncate:
-        return result(ftruncate(fd, static_cast<off_t>(number(1))));
+        return result(ftruncate(fd, whole(1)));
     case FSync:
         return result(fsync(fd));
     case FDataSync:
@@ -254,7 +302,7 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
     case Access:
         return result(access(path.c_str(), static_cast<int>(number(0))));
     case Truncate:
-        return result(truncate(path.c_str(), static_cast<off_t>(number(0))));
+        return result(truncate(path.c_str(), whole(0)));
     case MkDir:
         return result(mkdir(path.c_str(), static_cast<mode_t>(number(0))));
     case RmDir:
@@ -269,6 +317,16 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
             return -errno;
         answer = path;
         return 0;
+    case MkSTemp: { // the descriptor and the path
+        path += "XXXXXX";
+        int made = mkostemp(path.data(), O_CLOEXEC);
+        if (made < 0)
+            return -errno;
+        answer = std::to_string(made) + " " + path;
+        return 0;
+    }
+    case ListKinds:
+        return listKinds(path);
     case Spawn:
         return bao::spawnProgram(path, answer);
     case Send: { // path: the descriptor, and 1 to wait until everything is sent
@@ -305,12 +363,13 @@ int64_t bao_posix(int32_t call, const uint8_t* p, uint64_t pn, const uint8_t* d,
     case CopyTree: // data: 1 for a project, and the new directory
         return -copyTree(path, data.substr(1), data[0] == '1');
     case StatFS: {
-        struct statvfs f;
-        if (statvfs(path.c_str(), &f) < 0)
+        struct statfs f;
+        if (statfs(path.c_str(), &f) < 0)
             return -errno;
-        for (auto n : { f.f_bsize, static_cast<unsigned long>(f.f_blocks), static_cast<unsigned long>(f.f_bfree), static_cast<unsigned long>(f.f_bavail),
-                 static_cast<unsigned long>(f.f_files), static_cast<unsigned long>(f.f_ffree) })
+        for (auto n : { static_cast<unsigned long>(f.f_type), static_cast<unsigned long>(f.f_bsize), static_cast<unsigned long>(f.f_frsize), static_cast<unsigned long>(f.f_blocks),
+                 static_cast<unsigned long>(f.f_bfree), static_cast<unsigned long>(f.f_bavail), static_cast<unsigned long>(f.f_files), static_cast<unsigned long>(f.f_ffree) })
             answer += std::to_string(n) + " ";
+        answer.pop_back();
         return 0;
     }
     }

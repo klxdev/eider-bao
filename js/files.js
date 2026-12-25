@@ -31,6 +31,29 @@ const statOf = (path) => {
 };
 const BLOCK = 65536;
 
+// For openAsBlob of node:fs: a part of a file, which must not have changed.
+class PathBlob extends Blob {
+  #path; #same; #from; #size;
+  constructor(path, type, size, same, from = 0) {
+    super();
+    [this.#path, this.#same, this.#from, this.#size] = [path, same, from, size];
+    deferBlob(this, () => { this.#check(); return __bao_file(FILES.part, path, `${from} ${size}`); }, type);
+  }
+  #check() { if (!this.#same()) throw new DOMException('The blob could not be read', 'NotReadableError'); }
+  get size() { return this.#size; }
+  async bytes() { this.#check(); return this.#size ? fileOp('part', this.#path, `${this.#from} ${this.#size}`) : new Uint8Array(0); }
+  async arrayBuffer() { return (await this.bytes()).buffer; }
+  async text() { return new TextDecoder().decode(await this.bytes()); }
+  stream() { return new ReadableStream({ type: 'bytes', pull: async (controller) => { const all = await this.bytes(); if (all.length) controller.enqueue(all); controller.close(); } }); }
+  slice(start = 0, end = this.#size, type = '') {
+    const place = (at) => { at = Math.trunc(Number(at)) || 0; return at < 0 ? Math.max(0, this.#size + at) : Math.min(at, this.#size); }, from = place(start);
+    return new PathBlob(this.#path, `${type}`, Math.max(0, place(end) - from), this.#same, this.#from + from);
+  }
+}
+Object.defineProperty(PathBlob, 'name', { value: 'Blob' });
+Object.defineProperty(PathBlob.prototype, 'constructor', { value: Blob });
+internal.fileBlob = (path, type, size, same) => new PathBlob(path, type, size, same);
+
 // A file that is read when its content is asked for. With `from` and `to`, a part of it.
 class BaoFile extends Blob {
   #path; #from; #to;

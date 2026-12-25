@@ -1243,6 +1243,8 @@ for (const Class of [CompressionStream, DecompressionStream, ReadableStream, Rea
 Object.defineProperty(ReadableStream, 'from', { enumerable: true });
 Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, { value: ReadableStream.prototype.values, writable: true, configurable: true });
 // For node:stream: the state of a stream, a way to hear of its end, and one to end it.
+// For FileHandle.readableWebStream: one that has a reader, too.
+internal.cancelStream = (stream) => rsCancel(readableOf(stream));
 internal.streamState = (stream) => {
   const reads = isReadable(stream), s = reads ? readableOf(stream) : writableOf(stream);
   return {

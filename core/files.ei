@@ -32,6 +32,7 @@ const COPY: i32 = 10 // data: the new path
 const REALPATH: i32 = 11
 const SYMLINK: i32 = 12 // data: what it points to
 const CHMOD: i32 = 13 // data: the mode, in decimal
+const READ_WHOLE: i32 = 15 // as READ, for node:fs, which has a limit
 const PART: i32 = 14 // data: where to start and how much to read, with a space between
 
 pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, ffi {
@@ -44,6 +45,11 @@ pub fn run(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] 
         let mut out = serve.zeros(size as usize)
         unsafe { bao_posix_take(inout out) }
         return Ok(out)
+    }
+    if op == READ_WHOLE {
+        let s = fs.stat(path)?
+        if s.kind == 1 && s.size > 2147483647 { return Err("too large {s.size}") }
+        return run(READ, path, data)
     }
     if op == READ {
         // The system lets a directory be opened, and then says only "input/output error".

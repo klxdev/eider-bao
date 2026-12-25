@@ -45,7 +45,8 @@ const toText = (bytes, encoding = 'utf8') => decoders[encodingOf(encoding)](byte
 const MOST_BYTES = 2 ** 32, MOST_TEXT = 2 ** 31 - 1;
 const isBytes = (value) => value instanceof Uint8Array || Object.prototype.toString.call(value) === '[object Uint8Array]';
 const needBytes = (value, name) => { if (!isBytes(value)) throw checks.invalidType(name, ['Buffer', 'Uint8Array'], value); };
-const needSize = (size) => checks.number(size, 'size', 0, MOST_BYTES);
+// Before a very large one, those that are not used any more go: the collector may not have come round.
+const needSize = (size) => { checks.number(size, 'size', 0, MOST_BYTES); if (size >= 1073741824) __bao_collect(); };
 const hasSize = (value) => { try { return value.byteLength >= 0; } catch { return false; } }; // not for an object with a buffer's prototype
 const outOfBounds = (name) => checks.make(RangeError, 'ERR_BUFFER_OUT_OF_BOUNDS', name ? `"${name}" is outside of buffer bounds` : 'Attempt to access memory outside buffer bounds');
 const asOffset = (value, otherwise) => { value = +value; return value >= Number.MIN_SAFE_INTEGER && value <= Number.MAX_SAFE_INTEGER ? Math.floor(value) : otherwise; };

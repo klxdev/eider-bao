@@ -2,14 +2,17 @@
 const { resolve } = require('path');
 const { check } = globalThis.__bao_internal;
 const URL = globalThis.URL, URLSearchParams = globalThis.URLSearchParams;
-const fileURLToPath = (url) => {
+const pathnameOf = (url) => {
   if (typeof url !== 'string' && !(url instanceof URL) && !(typeof url?.href === 'string' && url.protocol)) throw check.invalidType('path', ['string', 'URL'], url);
   url = new URL(url);
   if (url.protocol !== 'file:') throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
   if (url.hostname) throw Object.assign(new TypeError('File URL host must be "localhost" or empty on linux'), { code: 'ERR_INVALID_FILE_URL_HOST' });
   if (/%2f/i.test(url.pathname)) throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
-  return decodeURIComponent(url.pathname);
+  return url.pathname;
 };
+const fileURLToPath = (url) => decodeURIComponent(pathnameOf(url));
+// For names that are not UTF-8.
+const fileURLToPathBuffer = (url) => Buffer.from(pathnameOf(url).replace(/%([\da-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))), 'latin1');
 const pathToFileURL = (path) => {
   check.string(path, 'path');
   const full = resolve(path) + (path.endsWith('/') && path !== '/' ? '/' : '');
@@ -90,6 +93,6 @@ const resolveUrl = (from, to) => {
   const url = new URL(to, new URL(from, 'resolve://'));
   return url.protocol === 'resolve:' ? url.pathname + url.search + url.hash : url.href;
 };
-module.exports = { URL, URLSearchParams, URLPattern: globalThis.URLPattern, fileURLToPath, pathToFileURL, domainToASCII, domainToUnicode: domainToASCII, urlToHttpOptions, Url, parse, format, resolve: resolveUrl, resolveObject: (from, to) => parse(resolveUrl(typeof from === 'string' ? from : format(from), typeof to === 'string' ? to : format(to))) };
+module.exports = { URL, URLSearchParams, URLPattern: globalThis.URLPattern, fileURLToPath, fileURLToPathBuffer, pathToFileURL, domainToASCII, domainToUnicode: domainToASCII, urlToHttpOptions, Url, parse, format, resolve: resolveUrl, resolveObject: (from, to) => parse(resolveUrl(typeof from === 'string' ? from : format(from), typeof to === 'string' ? to : format(to))) };
 Url.prototype.resolve = function (to) { return resolveUrl(format(this), to); };
 Url.prototype.resolveObject = function (to) { return parse(resolveUrl(format(this), typeof to === 'string' ? to : format(to))); };
