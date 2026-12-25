@@ -13,8 +13,9 @@ with 4 processors (Fedora 44, 2026-12-24). The load comes from the same machine.
 The p99 is one request that waits 20 ms for its upstream on purpose.
 
 - **The leak.** The older build grew by doubling: a `Map` of Eider 0.10.5 never uses the place of a
-  removed entry again (eider-lang#298), and every request passes through some. `renew` in
-  `core/loop.ei` works around it.
+  removed entry again (eider-lang#298), and every request passes through some. The build
+  measured here worked around it. Eider 0.10.7 fixes it, and bao has no workaround since: in 4 minutes at
+  2000 requests a second (2026-12-25) memory stayed from 93 to 107 MB, and from 94 to 102 MB with it.
 - **The step.** The fixed build went from about 100 to 144 MB in minute 52, when answers took up to
   0.7 s and the number of connections rose from 58 to 290 for a moment. Why it paused is not known.
   Memory then stayed from 125 to 132 MB for two hours.
