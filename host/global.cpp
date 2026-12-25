@@ -172,6 +172,11 @@ static String fromUTF8(const std::string& s)
 // Reads a module as eider_load_module does, also the one that is only on the command line.
 static int loadModule(const std::string& path)
 {
+    if (!program.path.empty() && path == program.path) {
+        state().op.first = "js" + std::string(2, '\0') + path + '\0';
+        state().op.second = program.source;
+        return eider_transpile() ? Load::Invalid : Load::Module;
+    }
     if (path != state().evalPath) {
         loaded(path);
         return eider_load_module(path.c_str(), path == state().testFile);
@@ -201,6 +206,10 @@ static bool findModule(const std::string& specifier, const std::string& referrer
     }
     if (!state().evalPath.empty() && (specifier == "./[eval].tsx" || specifier == state().evalPath)) {
         state().result = state().evalPath;
+        return true;
+    }
+    if (!program.path.empty() && specifier == program.path) {
+        state().result = program.path;
         return true;
     }
     if (specifier.find('\0') != std::string::npos) { // the core takes C strings

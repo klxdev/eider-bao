@@ -42,6 +42,11 @@ run on the server and in the browser.
   programs share get files of their own, and modules still run in the order the program says;
   without it a dynamic `import()` is in the same file and runs when it is reached. No CSS yet.
   Sizes and times beside esbuild and Bun: `bench/bundle/RESULTS.md`.
+- **Executables.** `bao build main.ts --compile --outfile app` writes one file with the program and bao
+  in it (about 86 MB), which runs where there is no bao. All arguments are the program's, and it reads no
+  `.env` files. Files that the program opens, and those of workers, are not in it: `import.meta.url` is
+  beside the executable, so put them there. It runs on the systems that the `bao` it was made with runs
+  on. Before you give one to others, read [NOTICE.md](NOTICE.md).
 - **Tests.** `bao test` runs each test file in a process of its own, several at a time. `bao:test`
   has Jest's `test`, `describe`, `expect`, mocks, fake timers and snapshots, which are globals too;
   `bao test --help` lists the options, among them `--coverage`, `-t`, `--bail` and JUnit reports.

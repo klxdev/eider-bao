@@ -18,7 +18,7 @@ module.exports = async (options) => {
     if (splitting) args.push('--splitting');
     for (const name of list(external)) args.push('--external', name);
     for (const name in define) args.push('--define', `${name}=${define[name]}`);
-    const child = Bao.spawn([process.execPath, ...args], { cwd: root, stderr: 'pipe' });
+    const child = Bao.spawn([process.execPath, ...args], { cwd: root, stderr: 'pipe', env: { ...process.env, BAO_AS_BAO: '1' } });
     const [out, error] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     let answer;
     try { answer = JSON.parse(out); } catch { throw new Error(error.replace(/^error: /, '').trim() || 'Bao.build: the build stopped'); }

@@ -203,6 +203,6 @@ const fork = (path, args, options) => {
   const { execPath = process.execPath, silent = false, stdio = silent ? 'pipe' : 'inherit' } = options, list = Array.isArray(stdio) ? stdio : [silent || stdio === 'pipe' ? 'pipe' : stdio, stdio, stdio, 'ipc'];
   if (!list.includes('ipc')) throw coded(Error, 'ERR_CHILD_PROCESS_IPC_REQUIRED', "Forked processes must have an IPC channel, missing value 'ipc' in options.stdio");
   const own = execPath === process.execPath, file = own ? require('path').resolve(options.cwd instanceof URL ? require('url').fileURLToPath(options.cwd) : options.cwd ?? '', path) : path;
-  return new ChildProcess()._start(execPath, [...(own ? [] : options.execArgv ?? process.execArgv), file, ...args], { ...options, shell: false, stdio: list });
+  return new ChildProcess()._start(execPath, [...(own ? [] : options.execArgv ?? process.execArgv), file, ...args], { ...options, ...(own && { env: { ...(options.env ?? process.env), BAO_AS_BAO: '1' } }), shell: false, stdio: list });
 };
 module.exports = { ChildProcess, spawn, exec, execFile, spawnSync, execSync, execFileSync, fork };

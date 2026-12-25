@@ -18,7 +18,7 @@ fn say(parts: List[List[u8]]) -> List[u8] {
     out
 }
 
-const HELP: str = "usage: bao build <file>... [options]\n\nPuts each program in one file with all its modules, without what it does not use.\n\n  --outdir <directory>    Where the files go (default: dist)\n  --outfile <file>        The name of the only file; - prints it\n  --target <target>       bao (the default), node or browser\n  --format <format>       esm (the default), cjs or iife\n  --minify                As short as possible; also --minify-whitespace,\n                          --minify-syntax and --minify-identifiers\n  --sourcemap [<kind>]    linked (the default), inline or external\n  --splitting             Files of their own for what import() loads and what several files need\n  --external <name>       Leaves a module to be imported when the program runs; may have a *\n  --define <name>=<value> JavaScript to put in place of a global name, such as process.env.NODE_ENV\n"
+const HELP: str = "usage: bao build <file>... [options]\n\nPuts each program in one file with all its modules, without what it does not use.\n\n  --outdir <directory>    Where the files go (default: dist)\n  --outfile <file>        The name of the only file; - prints it\n  --target <target>       bao (the default), node or browser\n  --format <format>       esm (the default), cjs or iife\n  --compile               One executable of the program with bao in it (default: named like the file,\n                          in this directory)\n  --minify                As short as possible; also --minify-whitespace,\n                          --minify-syntax and --minify-identifiers\n  --sourcemap [<kind>]    linked (the default), inline or external\n  --splitting             Files of their own for what import() loads and what several files need\n  --external <name>       Leaves a module to be imported when the program runs; may have a *\n  --define <name>=<value> JavaScript to put in place of a global name, such as process.env.NODE_ENV\n"
 
 // With `--json`, for Bao.build, the answer is on the standard output.
 fn fail_as(text: List[u8], report: bool) uses io, fs {
@@ -87,6 +87,37 @@ fn build(program: List[(List[u8], List[u8])], opt: link.Options, as_json: bool) 
     }
 }
 
+// What host/main.cpp looks for at the end of its own file.
+fn mark() -> List[u8] { say(List[List[0 as u8], b("bao program 1"), List[0 as u8, 0]]) }
+
+fn u64_at(data: List[u8], at: usize) -> usize {
+    let mut n: usize = 0
+    for i in 0..8 { n = n * 256 + data[at + 7 - i as usize] as usize }
+    n
+}
+
+/// This executable with the program at its end, in place of another that may be there.
+fn compiled(js: List[u8]) -> Result[List[u8], String] uses fs {
+    let mut out = fs.read(b("/proc/self/exe"))?
+    let size = out.len()
+    if size > 24 && bytes.eq(bytes.slice(out, size - 16, size), mark()) { out = bytes.slice(out, 0, size - 24 - u64_at(out, size - 24)) }
+    bytes.append(inout out, js)
+    let mut n = js.len()
+    for i in 0..8 {
+        out.push((n % 256) as u8)
+        n = n / 256
+    }
+    bytes.append(inout out, mark())
+    Ok(out)
+}
+
+// An executable that is running cannot be written to, but it can be replaced.
+fn put_executable(file: List[u8], data: List[u8]) -> Result[bool, String] uses fs {
+    let new = bytes.concat(file, b(".new"))
+    let _written = fs.write_mode(new, data, 493)? // 0o755
+    fs.rename(new, file)
+}
+
 pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
     let started = time.mono_ms()
     let root = match fs.cwd() {
@@ -99,6 +130,8 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
     let mut outfile: List[u8] = List.new()
     let mut map_kind: List[u8] = List.new()
     let mut as_json = false
+    let mut compile = false
+    let mut in_dir = false
     let mut i: usize = 0
     while i < arguments.len() {
         let mut option = arguments[i].copy()
@@ -122,6 +155,10 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
         }
         if is(option, "--splitting") {
             opt.split = true
+            continue
+        }
+        if is(option, "--compile") {
+            compile = true
             continue
         }
         if is(option, "--minify") {
@@ -160,7 +197,10 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
             i += 1
         }
         let v = value.unwrap()
-        if is(option, "--outdir") { outdir = v } else if is(option, "--outfile") { outfile = v } else if is(option, "--external") || is(option, "-e") { opt.external.push(v) } else if is(option, "--target") {
+        if is(option, "--outdir") {
+            outdir = v
+            in_dir = true
+        } else if is(option, "--outfile") { outfile = v } else if is(option, "--external") || is(option, "-e") { opt.external.push(v) } else if is(option, "--target") {
             if !is(v, "bao") && !is(v, "node") && !is(v, "browser") { fail(b("--target is bao, node or browser")) }
             opt.browser = is(v, "browser")
         } else if is(option, "--format") {
@@ -177,6 +217,14 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
     if outfile.len() > 0 && entries.len() > 1 { fail(b("--outfile is for one program; use --outdir")) }
     if opt.split && outfile.len() > 0 { fail(b("--splitting makes several files; use --outdir")) }
     if opt.split && opt.format != link.Esm { fail(b("--splitting needs --format esm")) }
+    if compile {
+        if entries.len() > 1 { fail(b("--compile is for one program")) }
+        if opt.split || opt.browser || opt.format != link.Esm { fail(b("--compile does not go with --splitting, --target browser or another --format than esm")) }
+        if outfile.len() == 0 { outfile = if in_dir { path.join(outdir, base_name(entries[0])) } else { base_name(entries[0]) } }
+        if is(outfile, "-") { fail(b("--compile needs a file to write")) }
+        if fs.is_dir(outfile) || bytes.eq(outfile, entries[0]) { fail(say(List[outfile, b(" is there already; name the executable with --outfile")])) }
+        if opt.maps { map_kind = b("inline") }
+    }
     let mut has = false
     for (name, value) in opt.define { has = has || is(name, "process.env.NODE_ENV") }
     // Packages have a part for development that a small program does not want.
@@ -217,13 +265,24 @@ pub fn run(arguments: List[List[u8]]) uses io, fs, clock, ffi {
                 Err(e) => { fail_as(e.bytes(), as_json) }
             }
         }
-        match fs.write(file, js) {
+        let mut size = js.len()
+        let mut written: Result[bool, String] = Ok(true)
+        if compile {
+            written = match compiled(js) {
+                Ok(all) => {
+                    size = all.len()
+                    put_executable(file, all)
+                }
+                Err(e) => Err(e)
+            }
+        } else { written = fs.write(file, js) }
+        match written {
             Ok(_) => {}
             Err(e) => { fail_as(e.bytes(), as_json) }
         }
         if outputs.len() > 0 { outputs.push(44) }
         bytes.append(inout outputs, say(List[json.quote(file), b(","), json.quote(if opt.maps && !is(map_kind, "inline") { bytes.concat(file, b(".map")) } else { List.new() }), b(if output.entry { ",\"entry-point\"" } else { ",\"chunk\"" })]))
-        bytes.append(inout report, say(List[b("  "), file, b("  "), kilobytes(js.len()), b("\n")]))
+        bytes.append(inout report, say(List[b("  "), file, b("  "), kilobytes(size), b("\n")]))
         if output.map.len() > 0 && !is(map_kind, "inline") {
             let name = bytes.concat(file, b(".map"))
             match fs.write(name, output.map) {

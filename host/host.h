@@ -102,6 +102,13 @@ struct State {
 };
 
 State& state(); // this thread's
+
+// The program that `bao build --compile` put at the end of this executable, for every thread. Its path is
+// the executable's with .js, so that what it imports or reads is looked for beside the executable.
+struct Program {
+    std::string path, source;
+};
+extern Program program;
 // Makes this thread's engine and runs the prelude in it; and gives its memory back.
 bool createEngine();
 void dropEngine();

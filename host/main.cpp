@@ -11,10 +11,13 @@
 #include <wtf/FileHandle.h>
 #include <wtf/MainThread.h>
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
+#include <fcntl.h>
 #include <sched.h>
 #include <unistd.h>
 
@@ -181,6 +184,41 @@ static void suitOneCPU()
     bao::finish(1);
 }
 
+bao::Program bao::program;
+
+// What `bao build --compile` appends (core/build.ei): the program, its length in 8 bytes, the least first, and this.
+static constexpr std::string_view kCompiled { "\0bao program 1\0\0", 16 };
+
+static bool readProgram()
+{
+    char path[4096];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path);
+    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    char end[24];
+    off_t size = lseek(fd, 0, SEEK_END);
+    bool ok = n > 0 && size > 24 && pread(fd, end, 24, size - 24) == 24 && std::string_view(end + 8, 16) == kCompiled;
+    uint64_t length = 0;
+    for (int i = 8; ok && i--;)
+        length = length << 8 | static_cast<uint8_t>(end[i]);
+    ok = ok && length <= static_cast<uint64_t>(size - 24);
+    if (ok) {
+        std::string source(length, '\0');
+        for (size_t at = 0; ok && at < length;) {
+            ssize_t got = pread(fd, source.data() + at, length - at, size - 24 - static_cast<off_t>(length - at));
+            ok = got > 0 || (got < 0 && errno == EINTR);
+            at += got > 0 ? static_cast<size_t>(got) : 0;
+        }
+        if (ok)
+            bao::program = { std::string(path, static_cast<size_t>(n)) + ".js", std::move(source) };
+        else
+            fputs("error: cannot read the program in this executable\n", stderr);
+    }
+    close(fd);
+    return ok;
+}
+
 static bool isFile(const std::string& name)
 {
     return !eider_resolve_module(name.c_str(), "", 0);
@@ -196,6 +234,17 @@ int main(int argc, char** argv)
     sigaction(SIGPIPE, &nothing, nullptr);
     std::vector<std::string> arguments(argv + std::min(argc, 1), argv + argc);
     std::string called = argc ? argv[0] : "";
+    // A program that was compiled gets all the arguments. With BAO_AS_BAO, which `fork` and Bao.build set,
+    // its executable is bao, and the first argument says what to run.
+    bool asBao = getenv("BAO_AS_BAO");
+    unsetenv("BAO_AS_BAO");
+    if (readProgram()) {
+        bool own = !asBao || (!arguments.empty() && arguments[0] == bao::program.path);
+        if (asBao && own)
+            arguments.erase(arguments.begin());
+        if (own)
+            runProgram(bao::program.path, std::move(arguments));
+    }
     // Packages' commands ask for Node, and may give it options that mean nothing here.
     bool node = called == "node" || called.ends_with("/node");
     if (arguments.size() == 2 && arguments[0] == "--write-bytecode")
