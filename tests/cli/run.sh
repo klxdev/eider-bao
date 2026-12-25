@@ -14,6 +14,7 @@ check() { if [ "$2" != "$3" ]; then printf 'FAIL cli: %s\n  expected: %s\n  actu
 
 check "--version" 0 "$("$bao" --version > /dev/null; echo $?)"
 check "an unknown option" "error: unknown option --nope 2" "$("$bao" --nope 2>&1 > /dev/null | head -1) $("$bao" --nope 2> /dev/null; echo $?)"
+check "--print with statements" 5 "$("$bao" -p 'let a: number = 2; const { EOL } = require("os"); a + 3;')"
 check "--print" 3 "$("$bao" -p '(1 as number) + 2')"
 check "--eval with arguments" "7 a b" "$("$bao" -e 'enum E { x = 7 } console.log(E.x, ...process.argv.slice(2))' a b)"
 check "--eval imports" "3" "$("$bao" -e 'import { add } from "./math"; console.log(add(1, 2))')"

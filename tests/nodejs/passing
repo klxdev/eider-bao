@@ -1,3 +1,4 @@
+test-abortsignal-any.mjs
 test-arm-math-illegal-instruction.js
 test-assert-checktag.js
 test-assert-class-destructuring.js
@@ -36,14 +37,17 @@ test-beforeexit-event-exit.js
 test-buffer-arraybuffer.js
 test-buffer-ascii.js
 test-buffer-badhex.js
+test-buffer-bigint64.js
 test-buffer-bytelength.js
 test-buffer-compare-offset.js
 test-buffer-compare.js
+test-buffer-concat.js
 test-buffer-copy.js
 test-buffer-equals.js
 test-buffer-failed-alloc-typed-arrays.js
 test-buffer-fakes.js
 test-buffer-from.js
+test-buffer-generic-methods.js
 test-buffer-includes.js
 test-buffer-inheritance.js
 test-buffer-inspect.js
@@ -68,6 +72,7 @@ test-buffer-set-inspect-max-bytes.js
 test-buffer-sharedarraybuffer.js
 test-buffer-slice.js
 test-buffer-slow.js
+test-buffer-stringlength.js
 test-buffer-swap.js
 test-buffer-tojson.js
 test-buffer-tostring-range.js
@@ -587,6 +592,7 @@ test-duplex-error.js
 test-emit-after-uncaught-exception.js
 test-eval-strict-referenceerror.js
 test-eval.js
+test-event-capture-rejections.js
 test-event-emitter-add-listeners.js
 test-event-emitter-check-listener-leaks.js
 test-event-emitter-emit-context.js
@@ -595,6 +601,7 @@ test-event-emitter-errors.js
 test-event-emitter-get-max-listeners.js
 test-event-emitter-invalid-listener.js
 test-event-emitter-listener-count.js
+test-event-emitter-listeners-side-effects.js
 test-event-emitter-listeners.js
 test-event-emitter-max-listeners.js
 test-event-emitter-method-names.js
@@ -604,11 +611,14 @@ test-event-emitter-num-args.js
 test-event-emitter-once.js
 test-event-emitter-prepend.js
 test-event-emitter-remove-all-listeners.js
+test-event-emitter-remove-listeners.js
 test-event-emitter-set-max-listeners-side-effects.js
 test-event-emitter-special-event-names.js
 test-event-emitter-subclass.js
 test-event-emitter-symbols.js
 test-event-target.js
+test-events-add-abort-listener.mjs
+test-events-getmaxlisteners.js
 test-events-list.js
 test-events-listener-count-with-listener.js
 test-eventsource-disabled.js
@@ -2247,9 +2257,11 @@ test-timers-setimmediate-infinite-loop.js
 test-timers-socket-timeout-removes-other-socket-unref-timer.js
 test-timers-this.js
 test-timers-throw-when-cb-not-function.js
+test-timers-timeout-to-interval.js
 test-timers-timeout-with-non-integer.js
 test-timers-to-primitive.js
 test-timers-uncaught-exception.js
+test-timers-unenroll-unref-interval.js
 test-timers-unref-throw-then-ref.js
 test-timers-unref.js
 test-timers-unrefd-interval-still-fires.js

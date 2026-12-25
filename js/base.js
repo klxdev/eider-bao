@@ -141,6 +141,13 @@ class Timeout {
       else if (!this.#started) waiting.delete(this.#id);
     }
   }
+  // What Node's timers have inside, which some programs look at and change.
+  get _repeat() { return this.#repeat ? this.#delay : null; }
+  set _repeat(value) { this.#repeat = !!value; if (value) this.#delay = Math.max(1, Math.trunc(value) || 1); }
+  get _idleTimeout() { return this.#cleared ? -1 : this.#delay; }
+  set _idleTimeout(value) { if (value < 0) this.close(); else this.#delay = value; }
+  get _onTimeout() { return this.#callback; }
+  set _onTimeout(value) { this.#callback = value; if (typeof value !== 'function') this.close(); }
   close() {
     this.#cleared = true;
     if (waiting.delete(this.#id)) { stopTimer(this.#id); internal.hooks?.drop(this); }

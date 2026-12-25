@@ -109,6 +109,7 @@ class BufferClass extends Uint8Array {
   }
   static stringLength(value, encoding) {
     if ((!ArrayBuffer.isView(value) && !isArrayBuffer(value)) || value instanceof DataView) throw checks.invalidType('input', ['ArrayBuffer', 'Buffer', 'TypedArray'], value);
+    if (encoding !== undefined) checks.string(encoding, 'encoding');
     const kind = encodingOf(encoding ?? 'utf8'), length = value.byteLength;
     switch (kind) {
       case 'latin1': case 'ascii': return length;
@@ -122,15 +123,16 @@ class BufferClass extends Uint8Array {
   static concat(list, length) {
     checks.array(list, 'list');
     if (!list.length) return new BufferClass(0);
-    if (length === undefined) { length = 0; for (const one of list) if (one?.length) length += one.length; } else checks.integer(length, 'length', 0, MOST_BYTES);
+    if (length === undefined) { length = 0; for (const one of list) if (one) length += isBytes(one) ? one.byteLength : one.length || 0; } else checks.integer(length, 'length', 0, MOST_BYTES);
     const out = Buffer.allocUnsafe(length);
     let at = 0;
     for (let i = 0; i < list.length; i++) {
       const one = list[i];
       if (!isBytes(one)) throw checks.invalidType(`list[${i}]`, ['Buffer', 'Uint8Array'], one);
       if (at >= length) continue;
-      out.set(one.length > length - at ? one.subarray(0, length - at) : one, at);
-      at += one.length;
+      const { byteLength } = one;
+      out.set(byteLength > length - at ? one.subarray(0, length - at) : viewOf(one), at);
+      at += byteLength;
     }
     return out;
   }
@@ -170,7 +172,11 @@ class BufferClass extends Uint8Array {
     return compareBytes(this.subarray(sourceStart, sourceEnd), target.subarray(targetStart, targetEnd));
   }
   slice(start, end) { return this.subarray(start, end); }
-  subarray(start, end) { return super.subarray(start, end); }
+  subarray(start, end) {
+    if (this instanceof Buffer) return super.subarray(start, end);
+    const part = super.subarray.call(this, start, end); // of an array that is not a Buffer it makes one
+    return new BufferClass(part.buffer, part.byteOffset, part.byteLength);
+  }
   copy(target, targetStart, sourceStart, sourceEnd) {
     if (!ArrayBuffer.isView(this)) throw checks.invalidType('source', ['Buffer', 'Uint8Array'], this);
     if (!ArrayBuffer.isView(target)) throw checks.invalidType('target', ['Buffer', 'Uint8Array'], target);
@@ -426,7 +432,7 @@ const writeNumber = (bytes, value, at, size, little) => {
     for (const end of ['LE', 'BE']) {
       define(`read${name}${end}`, function (offset = 0) { needRoom(this, offset, size); return viewed(this)[`get${type}`](offset, end === 'LE'); });
       define(`write${name}${end}`, function (value, offset = 0) {
-        if (min === undefined) value = +value; else needFit(value, min, max, size);
+        if (min === undefined) value = +value; else { needFit(value, min, max, size); if (typeof value !== 'bigint') throw new TypeError('Cannot mix BigInt and other types, use explicit conversions'); }
         needRoom(this, offset, size);
         viewed(this)[`set${type}`](offset, value, end === 'LE');
         return offset + size;

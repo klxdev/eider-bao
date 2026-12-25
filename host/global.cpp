@@ -232,9 +232,31 @@ static int loadModule(const std::string& path)
         loaded(path);
         return eider_load_module(path.c_str(), path == state().testFile);
     }
-    state().op.first = std::string("tsx\0\0[eval]\0", 13);
-    state().op.second = state().evalSource;
-    return eider_transpile() ? Load::Invalid : Load::Module;
+    auto transpiled = [](std::string source) {
+        state().op.first = std::string("tsx\0\0[eval]\0", 13);
+        state().op.second = std::move(source);
+        return !eider_transpile();
+    };
+    const std::string& source = state().evalSource;
+    if (transpiled(source))
+        return Load::Module;
+    // `bao -p` with more than an expression (host/main.cpp): the value of its last statement.
+    constexpr std::string_view start = "console.log((", end = "\n))";
+    if (source.starts_with(start) && source.ends_with(end) && transpiled(source.substr(start.size(), source.size() - start.size() - end.size()))) {
+        std::string text;
+        for (char c : state().result) {
+            char escaped[8];
+            if (static_cast<unsigned char>(c) < 32 || c == '"' || c == '\\') {
+                snprintf(escaped, sizeof escaped, "\\u%04x", static_cast<unsigned char>(c));
+                text += escaped;
+            } else
+                text += c;
+        }
+        if (transpiled("Object.assign(globalThis, { require, module, exports: module.exports }); console.log(require('vm').runInThisContext(\"" + text + "\", '[eval]'));"))
+            return Load::Module;
+    }
+    transpiled(source); // for its error
+    return Load::Invalid;
 }
 
 // Finds a module: true and its path or `node:` name in state().result, or false and why not.

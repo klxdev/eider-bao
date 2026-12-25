@@ -139,7 +139,7 @@ Options
   --env-file <file>       Reads this file of variables, not .env, .env.<NODE_ENV> and .env.local
   --no-env-file           Reads none
   -e, --eval <code>       Runs TypeScript from the command line; - reads it from standard input
-  -p, --print <code>      Prints the value of an expression
+  -p, --print <code>      Prints the value of an expression, or of the last statement
   --max-http-header-size <bytes>  How long the head of an HTTP/1 message may be in node:http
   --insecure-http-parser  node:http takes messages that break the rules, too
   -v, --version           Prints bao's version
@@ -274,7 +274,7 @@ int main(int argc, char** argv)
                 misuse(option + " needs code");
             code = arguments[++at];
             if (option.starts_with("-p") || option == "--print")
-                code = "console.log(await (" + code + "\n))";
+                code = "console.log((" + code + "\n))";
             eval = true;
             at++;
             break;

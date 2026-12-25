@@ -85,6 +85,7 @@ class CustomEvent extends Event {
   get [Symbol.toStringTag]() { return 'CustomEvent'; }
 }
 
+const ALWAYS = Symbol('always'); // an option for a listener that stopImmediatePropagation does not concern
 class EventTarget {
   #listeners = new Map();
   // For `getEventListeners` of node:events.
@@ -92,18 +93,19 @@ class EventTarget {
   addEventListener(type, listener, options) {
     type = `${type}`;
     if (listener !== null && listener !== undefined && !isObject(listener)) throw new TypeError('addEventListener: the listener must be a function or an object');
-    let once = false, passive = false, signal, capture = false;
+    let once = false, passive = false, signal, capture = false, always = false;
     if (isObject(options)) {
       capture = !!options.capture;
       once = !!options.once;
       passive = !!options.passive;
+      always = !!options[ALWAYS];
       signal = options.signal;
       if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('addEventListener: signal must be an AbortSignal');
     } else capture = !!options;
     if (signal?.aborted || listener === null || listener === undefined) return;
     const list = this.#listeners.get(type) ?? [];
     if (list.some((l) => l.listener === listener && l.capture === capture)) return;
-    this.#listeners.set(type, [...list, { listener, once, passive, capture, removed: false }]);
+    this.#listeners.set(type, [...list, { listener, once, passive, capture, always, removed: false }]);
     if (signal) onAbort(signal, () => this.removeEventListener(type, listener, { capture }));
   }
   removeEventListener(type, listener, options) {
@@ -123,8 +125,7 @@ class EventTarget {
     const { type } = event, list = this.#listeners.get(type) ?? [];
     // Listeners for the capture phase first, as in the DOM.
     for (const entry of list.some(({ capture }) => capture) ? [...list.filter(({ capture }) => capture), ...list.filter(({ capture }) => !capture)] : list) {
-      if (state.stopped && state.stoppedNow) break;
-      if (entry.removed) continue;
+      if (entry.removed || (state.stopped && state.stoppedNow && !entry.always)) continue;
       if (entry.once) this.removeEventListener(type, entry.listener, entry);
       state.passive = entry.passive;
       try {
@@ -210,8 +211,9 @@ class AbortSignal extends EventTarget {
     return signal;
   }
   static any(signals) {
-    const all = [...signals], signal = makeSignal();
-    if (all.some((one) => !(one instanceof AbortSignal))) throw new TypeError('AbortSignal.any: expected a list of signals');
+    if (typeof signals?.[Symbol.iterator] !== 'function') throw checks.invalidType('signals', 'Iterable', signals);
+    const all = [...signals], signal = makeSignal(), wrong = all.findIndex((one) => !(one instanceof AbortSignal));
+    if (wrong >= 0) throw checks.make(TypeError, 'ERR_INVALID_ARG_TYPE', `signals[${wrong}] is not of type AbortSignal.`);
     const aborted = all.find((one) => one.#aborted);
     if (aborted) { signal.#aborted = true; signal.#reason = aborted.#reason; return signal; }
     signal.#sources = [...new Set(all.flatMap((one) => one.#sources ?? [one]))];
@@ -225,6 +227,19 @@ class AbortSignal extends EventTarget {
 }
 const kept = new Set(); // combined signals that somebody listens to
 const makeSignal = AbortSignal.make, fireSignal = AbortSignal.fire, onAbort = AbortSignal.on;
+// For `addAbortListener` of node:events: a listener that no other can stop. Answers what takes it back.
+internal.tellAborted = (signal, listener) => {
+  let run = listener;
+  if (signal.aborted) {
+    queueMicrotask(() => {
+      const event = trustedEvent(new Event('abort')), state = eventState(event);
+      state.target = state.current = signal;
+      state.phase = 2;
+      try { run?.call(signal, event); } finally { Object.assign(state, { current: null, phase: 0 }); }
+    });
+  } else signal.addEventListener('abort', listener, { __proto__: null, once: true, [ALWAYS]: true });
+  return () => { run = undefined; signal.removeEventListener('abort', listener); };
+};
 for (const name of ['make', 'fire', 'on']) delete AbortSignal[name];
 eventAttribute(AbortSignal, 'abort');
 
