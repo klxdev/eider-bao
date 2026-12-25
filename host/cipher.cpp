@@ -120,6 +120,30 @@ int ECDSA_SIG_set0(ecdsa_sig_st*, bignum_st* r, bignum_st* s);
 void ERR_clear_error();
 int AES_set_encrypt_key(const uint8_t*, unsigned bits, aes_key_st*);
 int AES_set_decrypt_key(const uint8_t*, unsigned bits, aes_key_st*);
+struct evp_aead_st; struct evp_aead_ctx_st;
+const evp_aead_st* EVP_aead_chacha20_poly1305();
+evp_aead_ctx_st* EVP_AEAD_CTX_new(const evp_aead_st*, const uint8_t* key, size_t, size_t tagLength);
+void EVP_AEAD_CTX_free(evp_aead_ctx_st*);
+int EVP_AEAD_CTX_seal(const evp_aead_ctx_st*, uint8_t* out, size_t* outLength, size_t most, const uint8_t* nonce, size_t, const uint8_t* in, size_t, const uint8_t* extra, size_t);
+int EVP_AEAD_CTX_open(const evp_aead_ctx_st*, uint8_t* out, size_t* outLength, size_t most, const uint8_t* nonce, size_t, const uint8_t* in, size_t, const uint8_t* extra, size_t);
+int ml_dsa_44_keypair_internal(uint8_t* open, uint8_t* secret, const uint8_t* seed);
+int ml_dsa_65_keypair_internal(uint8_t* open, uint8_t* secret, const uint8_t* seed);
+int ml_dsa_87_keypair_internal(uint8_t* open, uint8_t* secret, const uint8_t* seed);
+int ml_dsa_44_sign(const uint8_t* secret, uint8_t* signature, size_t*, const uint8_t*, size_t, const uint8_t* context, size_t);
+int ml_dsa_65_sign(const uint8_t* secret, uint8_t* signature, size_t*, const uint8_t*, size_t, const uint8_t* context, size_t);
+int ml_dsa_87_sign(const uint8_t* secret, uint8_t* signature, size_t*, const uint8_t*, size_t, const uint8_t* context, size_t);
+int ml_dsa_44_verify(const uint8_t* open, const uint8_t* signature, size_t, const uint8_t*, size_t, const uint8_t* context, size_t);
+int ml_dsa_65_verify(const uint8_t* open, const uint8_t* signature, size_t, const uint8_t*, size_t, const uint8_t* context, size_t);
+int ml_dsa_87_verify(const uint8_t* open, const uint8_t* signature, size_t, const uint8_t*, size_t, const uint8_t* context, size_t);
+int OBJ_sn2nid(const char*);
+evp_pkey_ctx_st* EVP_PKEY_CTX_new_id(int, engine_st*);
+int EVP_PKEY_CTX_kem_set_params(evp_pkey_ctx_st*, int);
+int EVP_PKEY_keygen_init(evp_pkey_ctx_st*);
+int EVP_PKEY_keygen_deterministic(evp_pkey_ctx_st*, evp_pkey_st**, const uint8_t* seed, size_t*);
+int EVP_PKEY_get_raw_public_key(const evp_pkey_st*, uint8_t*, size_t*);
+evp_pkey_st* EVP_PKEY_kem_new_raw_public_key(int, const uint8_t*, size_t);
+int EVP_PKEY_encapsulate(evp_pkey_ctx_st*, uint8_t* text, size_t*, uint8_t* secret, size_t*);
+int EVP_PKEY_decapsulate(evp_pkey_ctx_st*, uint8_t* secret, size_t*, const uint8_t* text, size_t);
 dsa_st* DSA_new();
 int BN_gcd(bignum_st*, const bignum_st*, const bignum_st*, bignum_ctx*);
 int BN_nnmod(bignum_st*, const bignum_st*, const bignum_st*, bignum_ctx*);
@@ -682,6 +706,167 @@ static void openBundle(const std::string& bundle, const char* password, std::str
 }
 
 // -1: it failed; else `out` has the answer.
+// Keccak with 24 rounds (SHAKE) or 12 (TurboSHAKE), FIPS 202 and RFC 9861. The library has only the former,
+// and not with the padding that cSHAKE needs.
+static void keccak(uint64_t (&s)[25], int rounds)
+{
+    static constexpr uint64_t CONSTANTS[24] = {
+        0x1, 0x8082, 0x800000000000808a, 0x8000000080008000, 0x808b, 0x80000001, 0x8000000080008081, 0x8000000000008009,
+        0x8a, 0x88, 0x80008009, 0x8000000a, 0x8000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+        0x8000000000008002, 0x8000000000000080, 0x800a, 0x800000008000000a, 0x8000000080008081, 0x8000000000008080, 0x80000001, 0x8000000080008008,
+    };
+    static constexpr int TURNS[24] = { 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44 };
+    static constexpr int PLACES[24] = { 10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1 };
+    auto turn = [](uint64_t x, int n) { return x << n | x >> (64 - n); };
+    for (int round = 24 - rounds; round < 24; round++) {
+        uint64_t c[5];
+        for (int i = 0; i < 5; i++)
+            c[i] = s[i] ^ s[i + 5] ^ s[i + 10] ^ s[i + 15] ^ s[i + 20];
+        for (int i = 0; i < 5; i++) {
+            uint64_t d = c[(i + 4) % 5] ^ turn(c[(i + 1) % 5], 1);
+            for (int j = 0; j < 25; j += 5)
+                s[i + j] ^= d;
+        }
+        uint64_t moved = s[1];
+        for (int i = 0; i < 24; i++) {
+            uint64_t next = s[PLACES[i]];
+            s[PLACES[i]] = turn(moved, TURNS[i]);
+            moved = next;
+        }
+        for (int j = 0; j < 25; j += 5) {
+            uint64_t row[5];
+            memcpy(row, s + j, sizeof row);
+            for (int i = 0; i < 5; i++)
+                s[i + j] = row[i] ^ (~row[(i + 1) % 5] & row[(i + 2) % 5]);
+        }
+        s[0] ^= CONSTANTS[round];
+    }
+}
+static std::string sponge(int rounds, size_t rate, uint8_t suffix, std::string_view text, size_t length)
+{
+    uint64_t state[25] = {};
+    auto* bytes = reinterpret_cast<uint8_t*>(state); // little-endian, as all machines of bao are
+    auto take = [&](std::string_view piece) { for (size_t i = 0; i < piece.size(); i++) bytes[i] ^= static_cast<uint8_t>(piece[i]); };
+    for (; text.size() >= rate; text.remove_prefix(rate)) {
+        take(text.substr(0, rate));
+        keccak(state, rounds);
+    }
+    take(text);
+    bytes[text.size()] ^= suffix;
+    bytes[rate - 1] ^= 0x80;
+    std::string out;
+    out.reserve(length);
+    while (out.size() < length) {
+        keccak(state, rounds);
+        out.append(reinterpret_cast<char*>(bytes), std::min(rate, length - out.size()));
+    }
+    return out;
+}
+// KT128 (rate 168) and KT256 (rate 136): a tree of TurboSHAKE over pieces of 8 KiB
+static std::string kangaroo(size_t rate, std::string text, const std::string& customization, size_t length)
+{
+    constexpr size_t PIECE = 8192;
+    auto count = [](size_t n) {
+        std::string out;
+        for (; n; n >>= 8)
+            out.insert(out.begin(), static_cast<char>(n));
+        out.push_back(static_cast<char>(out.size()));
+        return out;
+    };
+    text += customization;
+    text += count(customization.size());
+    if (text.size() <= PIECE)
+        return sponge(12, rate, 0x07, text, length);
+    std::string_view all = text;
+    std::string node(all.substr(0, PIECE));
+    node.append("\x03\0\0\0\0\0\0\0", 8);
+    size_t pieces = 0;
+    for (size_t at = PIECE; at < all.size(); at += PIECE, pieces++)
+        node += sponge(12, rate, 0x0b, all.substr(at, PIECE), rate == 168 ? 32 : 64);
+    node += count(pieces);
+    node += "\xff\xff";
+    return sponge(12, rate, 0x06, node, length);
+}
+
+static bool chacha(bool seal, const std::string& key, const std::string& nonce, const std::string& extra, const std::string& in, std::string& out)
+{
+    if (key.size() != 32 || nonce.size() != 12 || (!seal && in.size() < 16))
+        return false;
+    Owned<evp_aead_ctx_st, EVP_AEAD_CTX_free> context(EVP_AEAD_CTX_new(EVP_aead_chacha20_poly1305(), data(key), key.size(), 16));
+    size_t n = 0;
+    out.resize(in.size() + 16);
+    if (!context || !(seal ? EVP_AEAD_CTX_seal : EVP_AEAD_CTX_open)(context.get(), data(out), &n, out.size(), data(nonce), nonce.size(), data(in), in.size(), data(extra), extra.size()))
+        return false;
+    out.resize(n);
+    return true;
+}
+
+// ML-DSA and ML-KEM. A private key is its seed.
+static bool latticeCall(const std::string& op, const std::string& name, const std::vector<std::string>& a, std::string& out)
+{
+    struct Signs {
+        const char* name;
+        size_t open, secret, signature;
+        decltype(&ml_dsa_44_keypair_internal) make;
+        decltype(&ml_dsa_44_sign) sign;
+        decltype(&ml_dsa_44_verify) verify;
+    };
+    static constexpr Signs SIGNS[] = {
+        { "ML-DSA-44", 1312, 2560, 2420, ml_dsa_44_keypair_internal, ml_dsa_44_sign, ml_dsa_44_verify },
+        { "ML-DSA-65", 1952, 4032, 3309, ml_dsa_65_keypair_internal, ml_dsa_65_sign, ml_dsa_65_verify },
+        { "ML-DSA-87", 2592, 4896, 4627, ml_dsa_87_keypair_internal, ml_dsa_87_sign, ml_dsa_87_verify },
+    };
+    for (const Signs& kind : SIGNS) {
+        if (name != kind.name)
+            continue;
+        if (op == "@pq-verify") { // the public key, the data, the signature and the context
+            bool ok = a[0].size() == kind.open && a[2].size() == kind.signature && kind.verify(data(a[0]), data(a[2]), a[2].size(), data(a[1]), a[1].size(), data(a[3]), a[3].size()) == 1;
+            out.assign(1, static_cast<char>(ok));
+            return true;
+        }
+        std::string open(kind.open, '\0'), secret(kind.secret, '\0');
+        if (a[0].size() != 32 || kind.make(data(open), data(secret), data(a[0])) != 1)
+            return false;
+        if (op == "@pq-public") {
+            out = std::move(open);
+            return true;
+        }
+        size_t n = kind.signature;
+        out.resize(n);
+        return op == "@pq-sign" && kind.sign(data(secret), data(out), &n, data(a[1]), a[1].size(), data(a[2]), a[2].size()) == 1 && n == kind.signature;
+    }
+    struct Hides { const char *name, *known; size_t open, text; };
+    static constexpr Hides HIDES[] = { { "ML-KEM-512", "MLKEM512", 800, 768 }, { "ML-KEM-768", "MLKEM768", 1184, 1088 }, { "ML-KEM-1024", "MLKEM1024", 1568, 1568 } };
+    for (const Hides& kind : HIDES) {
+        if (name != kind.name)
+            continue;
+        int id = OBJ_sn2nid(kind.known);
+        size_t shared = 32;
+        if (op == "@pq-seal") { // to a public key: the text and the secret in it
+            Owned<evp_pkey_st, EVP_PKEY_free> key(a[0].size() == kind.open ? EVP_PKEY_kem_new_raw_public_key(id, data(a[0]), a[0].size()) : nullptr);
+            Owned<evp_pkey_ctx_st, EVP_PKEY_CTX_free> context(key ? EVP_PKEY_CTX_new(key.get(), nullptr) : nullptr);
+            size_t n = kind.text;
+            out.resize(n + shared);
+            return context && EVP_PKEY_encapsulate(context.get(), data(out), &n, data(out) + n, &shared) == 1;
+        }
+        Owned<evp_pkey_ctx_st, EVP_PKEY_CTX_free> maker(EVP_PKEY_CTX_new_id(OBJ_sn2nid("KEM"), nullptr));
+        evp_pkey_st* made = nullptr;
+        size_t seed = a[0].size();
+        if (seed != 64 || !maker || EVP_PKEY_CTX_kem_set_params(maker.get(), id) != 1 || EVP_PKEY_keygen_init(maker.get()) != 1 || EVP_PKEY_keygen_deterministic(maker.get(), &made, data(a[0]), &seed) != 1)
+            return false;
+        Owned<evp_pkey_st, EVP_PKEY_free> key(made);
+        if (op == "@pq-public") {
+            size_t n = kind.open;
+            out.resize(n);
+            return EVP_PKEY_get_raw_public_key(key.get(), data(out), &n) == 1;
+        }
+        Owned<evp_pkey_ctx_st, EVP_PKEY_CTX_free> context(EVP_PKEY_CTX_new(key.get(), nullptr));
+        out.resize(shared);
+        return op == "@pq-open" && context && a[1].size() == kind.text && EVP_PKEY_decapsulate(context.get(), data(out), &shared, data(a[1]), a[1].size()) == 1;
+    }
+    return false;
+}
+
 int64_t cipherCall(const std::string& head, const std::string& body, std::string& out)
 {
     std::vector<std::string> words, a;
@@ -708,6 +893,18 @@ int64_t cipherCall(const std::string& head, const std::string& body, std::string
         return verdict(streamCall(op, name, number(2), number(3), a, out));
     if (op.starts_with("@dsa-"))
         return verdict(dsaCall(op, md, number(2), number(3), a, out));
+    if (op.starts_with("@pq-"))
+        return verdict(latticeCall(op, name, a, out));
+    if (op == "@sponge") { // the rounds, the rate, the suffix and the length
+        out = sponge(atoi(name.c_str()), static_cast<size_t>(number(2)), static_cast<uint8_t>(number(3)), a[0], strtoul(words[4].c_str(), nullptr, 10));
+        return 0;
+    }
+    if (op == "@kangaroo") { // the rate and the length
+        out = kangaroo(static_cast<size_t>(number(2)), a[0], a[1], strtoul(words[3].c_str(), nullptr, 10));
+        return 0;
+    }
+    if ((op == "@seal" || op == "@open") && name == "chacha")
+        return verdict(chacha(op == "@seal", a[0], a[1], a[2], a[3], out));
     if (op == "@pkcs12") { // 1 as the second word: with a password
         openBundle(a[0], number(2) ? a[1].c_str() : nullptr, out);
         return 0;
