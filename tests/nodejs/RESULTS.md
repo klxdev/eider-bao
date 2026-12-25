@@ -7,8 +7,8 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | assert | 1 | 13 | 7 % |
 | async_hooks | 27 | 46 | 58 % |
 | buffer | 48 | 63 | 76 % |
-| child_process | 61 | 107 | 57 % |
-| cluster | 62 | 79 | 78 % |
+| child_process | 105 | 107 | 98 % |
+| cluster | 77 | 79 | 97 % |
 | console | 12 | 21 | 57 % |
 | crypto | 120 | 145 | 82 % |
 | dgram | 68 | 69 | 98 % |
@@ -17,15 +17,15 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | domain | 31 | 48 | 64 % |
 | events | 26 | 33 | 78 % |
 | fs | 336 | 366 | 91 % |
-| http | 389 | 403 | 96 % |
+| http | 390 | 403 | 96 % |
 | http2 | 251 | 263 | 95 % |
 | https | 51 | 67 | 76 % |
 | module | 17 | 49 | 34 % |
-| net | 147 | 170 | 86 % |
+| net | 152 | 170 | 89 % |
 | os | 6 | 6 | 100 % |
 | path | 12 | 16 | 75 % |
 | perf_hooks | 14 | 38 | 36 % |
-| process | 97 | 157 | 61 % |
+| process | 99 | 157 | 63 % |
 | querystring | 2 | 5 | 40 % |
 | readline | 4 | 15 | 26 % |
 | repl | 2 | 83 | 2 % |
@@ -33,7 +33,7 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | string_decoder | 3 | 4 | 75 % |
 | test | 16 | 68 | 23 % |
 | timers | 44 | 47 | 93 % |
-| tls | 115 | 210 | 54 % |
+| tls | 117 | 210 | 55 % |
 | url | 6 | 14 | 42 % |
 | util | 6 | 23 | 26 % |
 | v8 | 2 | 12 | 16 % |
@@ -44,4 +44,4 @@ Node v26.14.0's `test/parallel`, without the tests that need Node's internals or
 | worker_threads | 104 | 129 | 80 % |
 | zlib | 72 | 92 | 78 % |
 | others | 69 | 267 | 25 % |
-| **all** | 2635 | 3633 | 72 % |
+| **all** | 2704 | 3633 | 74 % |
