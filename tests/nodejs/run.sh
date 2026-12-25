@@ -49,6 +49,11 @@ one() {
   echo "$code $1" >> "$out/results"
 }
 export -f one; export here
+# Some tests fill the memory until V8's limit stops them, which bao does not have: two of them at once
+# have brought a machine down. None that passes needs so much.
+while sleep 0.5; do ps -eo pid=,rss=,args= | awk -v bao="$bao" '$2 > 4000000 && $3 == bao { print $1 }' | xargs -r kill -9; done 2>/dev/null &
+guard=$!
+trap 'kill $guard 2>/dev/null; rm -rf "$out"' EXIT
 awk '{ print $0, NR }' "$out/list" | xargs -P "${JOBS:-$(nproc)}" -L 1 bash -c 'one "$0" "$1"' 2>/dev/null
 passed=$(grep -c '^0 ' "$out/results") failed=$(grep -vc '^\(0\|skip\) ' "$out/results")
 if [ -n "$all" ]; then

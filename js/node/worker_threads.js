@@ -2,6 +2,7 @@
 const EventEmitter = require('events');
 const { startWorker, takeMessage, worker: self } = globalThis.__bao_internal;
 const { resolve } = require('path');
+const made = require('diagnostics_channel').channel('worker_threads');
 const { fileURLToPath } = require('url');
 
 const SHARE_ENV = Symbol.for('nodejs.worker_threads.SHARE_ENV');
@@ -33,6 +34,7 @@ class Worker extends EventEmitter {
     for (const type of ['message', 'messageerror']) port.on(type, (data) => this.emit(type, data));
     port.unref();
     this.performance = { eventLoopUtilization: () => ({ idle: 0, active: 0, utilization: 0 }) };
+    if (made.hasSubscribers) made.publish({ worker: this });
   }
   postMessage(...args) { if (this.#exit === undefined) this.#worker.port.postMessage(...args); }
   terminate() { return this.#exit === undefined ? this.#worker.terminate() : Promise.resolve(undefined); }

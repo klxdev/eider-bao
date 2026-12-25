@@ -5,7 +5,8 @@ const { OutgoingMessage, kOutHeaders, kNeedDrain, kErrored, kUniqueHeaders, pars
 const { parsers, freeParser, HTTPParser, isLenient, validationOf, prepareError, _checkIsHttpToken: isToken } = require('_http_common');
 const agents = require('_http_agent');
 const { channel } = require('diagnostics_channel');
-const { check } = globalThis.__bao_internal;
+const { check, context } = globalThis.__bao_internal;
+const kStores = Symbol('stores'); // of node:async_hooks, for the listeners of a request on a connection that others used before
 
 const make = (code, message, Type = Error) => check.make(Type, code, message);
 const hangUp = (message) => Object.assign(new Error(message), { code: 'ECONNRESET' });
@@ -39,6 +40,7 @@ const duration = (ms, name) => {
 function ClientRequest(input, options, callback) {
   if (!(this instanceof ClientRequest)) return new ClientRequest(input, options, callback);
   OutgoingMessage.call(this);
+  Object.defineProperty(this, kStores, { value: context.now });
   if (typeof input === 'string') input = urlToOptions(new URL(input));
   else if (input instanceof URL || (input?.href && input.protocol && input.auth === undefined && input.path === undefined)) input = urlToOptions(input);
   else { callback = options; options = input; input = null; }
@@ -279,6 +281,7 @@ const release = (request) => {
   request._released = true;
   if (request.timeoutCb) { socket.setTimeout(0, request.timeoutCb); request.timeoutCb = null; }
   forget(socket);
+  socket._within?.(undefined);
   // It must not close the connection that is somebody else's by then.
   if (res) res.socket = Object.create(socket, { destroy: { value() { return this; } }, destroyed: { value: true } });
   request.destroyed = true;
@@ -306,6 +309,7 @@ const begin = (request, socket) => {
   request.parser = parser;
   socket.parser = parser;
   socket._httpMessage = request;
+  socket._within?.(request[kStores]);
   for (const [name, listener] of LISTENERS) socket.on(name, listener);
   if (request.timeout !== undefined || request.agent?.options?.timeout) listenForTimeout(request);
   request.emit('socket', socket);

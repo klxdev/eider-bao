@@ -107,7 +107,11 @@ const requireFrom = (file, parent) => {
     if (typeof name !== 'string' || !name) throw Object.assign(new TypeError('The "id" argument must be a string that is not empty.'), { code: 'ERR_INVALID_ARG_TYPE' });
     return __bao_resolve(name, from);
   };
-  const require = (name) => loadCommonJS(find(name), parent);
+  const read = (name) => loadCommonJS(find(name), parent);
+  const require = (name) => {
+    const traced = internal.modulesTraced?.require;
+    return traced?.hasSubscribers ? traced.traceSync(read, { __proto__: null, parentFilename: file, id: name }, undefined, name) : read(name);
+  };
   require.resolve = (name, options) => {
     let path;
     if (!options?.paths) path = find(name);

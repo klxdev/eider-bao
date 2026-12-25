@@ -82,18 +82,20 @@ run on the server and in the browser.
   `terminate` also stops one that is busy. What a worker prints goes straight to the process's
   output: `stdout: true` and `resourceLimits` have no effect.
 - **`node:` modules:** `http`, `https`, `net`, `tls`, `fs`, `child_process`, `stream`, `zlib`, `crypto`,
-  `readline`, `dns`, `dgram`, `http2` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
+  `readline`, `dns`, `dgram`, `http2`, `domain` and most of the smaller ones. Express, Fastify, Koa, `ws`, Socket.IO, axios, got
   and undici give the same results as on Node. How many of Node's own tests pass for each module is in
   [RESULTS.md](tests/nodejs/RESULTS.md). Missing:
   sending sockets to a forked program, and the experimental ZIP archives of `zlib`. TLS is version 1.3 only; it can start
   on a connection that is open (STARTTLS), and `tls` and `https` servers can have several certificates (SNI).
   `node:http` speaks strict HTTP/1.1 over `node:net` on both sides; `--max-http-header-size` and
   `--insecure-http-parser` work as in Node. `crypto` has no DSA, X448, Ed448 or post-quantum keys.
-  `AsyncLocalStorage` follows promises and `await`. `vm` contexts have a global object and classes of
+  `AsyncLocalStorage` follows promises, `await`, sockets and requests; the hooks of `createHook` do not hear of
+  promises and sockets, and `domain` does not follow promises. `vm` contexts have a global object and classes of
   their own, enough for happy-dom to run a page's scripts; `timeout` has no effect, and there are no
   `vm` modules.
-- **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, and
-  the `uncaughtException` and `unhandledRejection` events.
+- **The process.** `process.stdin`, signals (`process.on('SIGTERM', ...)`), `process.kill`, `execve`, the memory
+  and CPU time in use, users and groups, and the `beforeExit`, `uncaughtException` and `unhandledRejection`
+  events. Dates follow a change of `process.env.TZ`.
 - **The end of a program.** It ends when no timer, operation or server is left, and with exit
   code 1 on an uncaught error, a rejection that nothing handles, or a top-level `await` that
   nothing will settle.

@@ -1,0 +1,6 @@
+timer a true true false
+tick b true true false
+file c true true false
+emitter d true false false
+intercept ENOENT: no such file or directory, open '/nothing/here' true false true
+true false 3

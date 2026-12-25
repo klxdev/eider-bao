@@ -5,12 +5,13 @@ const check = (listener) => { checks.function(listener, 'listener'); };
 const checkMost = (n, name) => checks.number(n, name, 0);
 let defaultMost = 10, captureAll = false;
 
-function EventEmitter(options) {
+function EventEmitter(options) { EventEmitter.init.call(this, options); }
+EventEmitter.init = function (options) { // node:domain puts one of its own there
   if (!Object.hasOwn(this, '_events') || !this._events) this._events = Object.create(null);
   this._maxListeners ??= undefined;
   if (options?.captureRejections !== undefined) capturing.set(this, checks.boolean(options.captureRejections, 'options.captureRejections'));
   else if (captureAll) capturing.set(this, true);
-}
+};
 const capturing = new WeakMap();
 // What a listener's promise was rejected with goes to the emitter's own method or to `error`.
 const rejected = (emitter, error, name, args) => {
@@ -215,3 +216,31 @@ Object.defineProperties(EventEmitter, {
   defaultMaxListeners: { enumerable: true, get: () => defaultMost, set(n) { defaultMost = checkMost(n, 'defaultMaxListeners'); } },
   captureRejections: { enumerable: true, get: () => captureAll, set(on) { captureAll = checks.boolean(on, 'EventEmitter.captureRejections'); } },
 });
+// `process instanceof EventEmitter`. It has methods of its own, which do not need this module.
+if (!(process instanceof EventEmitter)) Object.setPrototypeOf(Object.getPrototypeOf(process), EventEmitter.prototype);
+// An emitter whose listeners run as an AsyncResource of its own. Made when it is asked for, as it needs node:async_hooks.
+let WithResource;
+const makeWithResource = () => {
+  const { AsyncResource } = require('async_hooks');
+  class Referencing extends AsyncResource {
+    #emitter;
+    constructor(emitter, type, options) { super(type, options); this.#emitter = emitter; }
+    get eventEmitter() { return this.#emitter; }
+  }
+  return class EventEmitterAsyncResource extends EventEmitter {
+    #resource;
+    constructor(options) {
+      const plain = typeof options === 'string';
+      if (!plain && new.target === WithResource) checks.string(options?.name, 'options.name');
+      const name = plain ? options : options?.name || new.target.name;
+      super(plain ? undefined : options);
+      this.#resource = new Referencing(this, name, plain ? undefined : options);
+    }
+    emit(name, ...args) { return this.#resource.runInAsyncScope(super.emit, this, name, ...args); }
+    emitDestroy() { this.#resource.emitDestroy(); }
+    get asyncId() { return this.#resource.asyncId(); }
+    get triggerAsyncId() { return this.#resource.triggerAsyncId(); }
+    get asyncResource() { return this.#resource; }
+  };
+};
+Object.defineProperty(EventEmitter, 'EventEmitterAsyncResource', { get: () => (WithResource ??= makeWithResource()), enumerable: true, configurable: true });

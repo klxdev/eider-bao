@@ -2,7 +2,7 @@
 // a callback, over the same operations.
 const { join, resolve, dirname, isAbsolute, sep } = require('path');
 const { fileURLToPath } = require('url');
-const { operation, codeOf, FILE, asBuffer, fromText, viewOf, check } = globalThis.__bao_internal;
+const { operation, codeOf, FILE, asBuffer, fromText, viewOf, check, running } = globalThis.__bao_internal;
 // core/files.ei has the same list.
 const READ = 1, WRITE = 2, APPEND = 3, LIST = 6, MKDIR = 7, REMOVE = 8, RENAME = 9, COPY = 10, REALPATH = 11, SYMLINK = 12, CHMOD = 13;
 // And host/files.cpp these.
@@ -343,7 +343,9 @@ const later = (run) => async (...args) => {
     if (!Array.isArray(step.value)) { step = steps.next(await step.value); continue; }
     const [op, syscall, path, data] = step.value;
     let result, failed;
+    running.files++;
     try { result = await operation(FILE, op, path ?? '', data); } catch (error) { failed = translate(error, syscall, path, destOf(op, data)); }
+    running.files--;
     step = failed ? steps.throw(failed) : steps.next(result);
   }
   return step.value;
@@ -358,6 +360,8 @@ const withCallback = (run, name) => (...args) => {
   const steps = run(...args);
   let first;
   first = steps.next();
+  const { hooks } = globalThis.__bao_internal;
+  if (hooks) callback = hooks.wrap('FSREQCALLBACK', {}, callback, true);
   const rest = function* () {
     let step = first;
     while (!step.done) {

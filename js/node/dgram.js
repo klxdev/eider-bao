@@ -2,6 +2,7 @@
 // there is something to read.
 const EventEmitter = require('events');
 const dns = require('dns');
+const made = require('diagnostics_channel').channel('udp.socket');
 const { BlockList, isIP } = require('net');
 const { nextId, check, callable } = globalThis.__bao_internal;
 
@@ -60,6 +61,7 @@ class Socket extends EventEmitter {
         this.once('close', () => signal.removeEventListener('abort', stop));
       }
     }
+    if (made.hasSubscribers) made.publish({ socket: this });
   }
   get #any() { return this.#six ? '::' : '0.0.0.0'; }
   get #local() { return this.#six ? '::1' : '127.0.0.1'; }

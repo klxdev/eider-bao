@@ -63,7 +63,7 @@ class PerformanceObserver {
       this.#waiting = false;
       const entries = this.takeRecords();
       if (entries.length) this.#callback.call(this, new PerformanceObserverEntryList(started, entries), this);
-    }).unref();
+    });
   }
   static tell(token, entry) { if (token === started) for (const observer of observers) if (observer.#types.has(entry.entryType)) observer.#take(entry); }
   get [Symbol.toStringTag]() { return 'PerformanceObserver'; }
@@ -181,11 +181,7 @@ const loadEnv = (files, needed) => {
 }
 const listeners = new Map();
 let exitCode, exiting = false;
-const checkCode = (code) => {
-  if (code === undefined || code === null) return 0;
-  if (!Number.isInteger(Number(code)) || code === '') throw new TypeError(`process: ${String(code)} is not an exit code`);
-  return Number(code);
-};
+const checkCode = (code) => (code === undefined || code === null ? 0 : Number(code));
 // The standard streams are made when they are first used: they need node:stream.
 const once = (make) => { let value; return () => (value ??= make()); };
 const standardMade = []; // for console
@@ -229,14 +225,83 @@ for (const option of nodeOptions) {
   if (option === '--insecure-http-parser') internal.insecureHttp = true;
   else if (Number(option.split('=')[1]) > 0) internal.http1Limit = Math.floor(Number(option.split('=')[1]));
 }
+// An error of the system, as Node writes it.
+const systemError = (number, syscall, path) => {
+  const [code, why] = { 1: ['EPERM', 'operation not permitted'], 2: ['ENOENT', 'no such file or directory'], 3: ['ESRCH', 'no such process'], 7: ['E2BIG', 'argument list too long'], 8: ['ENOEXEC', 'exec format error'], 13: ['EACCES', 'permission denied'], 20: ['ENOTDIR', 'not a directory'], 22: ['EINVAL', 'invalid argument'], 36: ['ENAMETOOLONG', 'name too long'] }[number] ?? [`E${number}`, 'failed'];
+  const text = syscall === 'kill' ? `kill ${code}` : `${code}: ${why}, ${syscall}${path === undefined ? '' : ` '${path}'`}`;
+  return Object.assign(new Error(text), { errno: -number, code, syscall, ...(path !== undefined && { path }) });
+};
+const RESOURCES = ['userCPUTime', 'systemCPUTime', 'maxRSS', 'sharedMemorySize', 'unsharedDataSize', 'unsharedStackSize', 'minorPageFault', 'majorPageFault', 'swappedOut', 'fsRead', 'fsWrite', 'ipcSent', 'ipcReceived', 'signalsCount', 'voluntaryContextSwitches', 'involuntaryContextSwitches'];
+const usageOf = (which) => (before) => {
+  const [user, system] = __bao_system(which).split(' ', 2).map(Number);
+  if (!before) return { user, system };
+  if (typeof before !== 'object' || Array.isArray(before)) checks.object(before, 'prevValue');
+  for (const name of ['user', 'system']) {
+    const value = checks.number(before[name], `prevValue.${name}`);
+    if (!(value >= 0 && value <= Number.MAX_SAFE_INTEGER)) { const { code, message } = checks.invalidValue(`prevValue.${name}`, value); throw checks.make(RangeError, code, message); }
+  }
+  return { user: user - before.user, system: system - before.system };
+};
+const textAt = (path) => { try { return internal.toText(__bao_file(1, path)); } catch { return ''; } };
+// What the control group of the process may use, if there is a limit.
+const memoryLimit = () => {
+  const group = /^0::(.*)$/m.exec(textAt('/proc/self/cgroup'))?.[1] ?? '/', at = (...names) => names.map(textAt).find(Boolean) ?? '';
+  const most = Number.parseInt(at(`/sys/fs/cgroup${group}/memory.max`, '/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes'));
+  if (!(most > 0 && most < 2 ** 60)) return undefined;
+  return { most, used: Number.parseInt(at(`/sys/fs/cgroup${group}/memory.current`, '/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory/memory.usage_in_bytes')) || 0 };
+};
+const running = internal.running = { files: 0 }; // operations of node:fs
+let capture = null; // gets the errors that nothing caught, instead of the listeners
+const moreCaptures = [];
+// The environment, which holds only text.
+const asText = (value) => { if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return `${value}`; };
+const setTimeZone = (name) => { if (!internal.worker) __bao_timezone(name && name.replace(/^:/, '')); };
+const environment = new Proxy(env, {
+  set(target, name, value) {
+    [name, value] = [asText(name), asText(value)];
+    if (name) target[name] = value;
+    if (name === 'TZ') setTimeZone(value);
+    return true;
+  },
+  deleteProperty(target, name) { if (name === 'TZ') setTimeZone(); return delete target[name]; },
+  defineProperty(target, name, given) {
+    const wrong = (why) => checks.make(TypeError, 'ERR_INVALID_OBJECT_DEFINE_PROPERTY', `'process.env' ${why}`);
+    if ('get' in given || 'set' in given) throw wrong('does not accept an accessor(getter/setter) descriptor');
+    if (!given.configurable || !given.writable || !given.enumerable) throw wrong('only accepts a configurable, writable, and enumerable data descriptor');
+    return Reflect.defineProperty(target, asText(name), { ...given, value: asText(given.value) });
+  },
+});
+// process.finalization: functions for the end of the program, for objects that still exist by then.
+const makeFinalization = () => {
+  const kept = { exit: new Set(), beforeExit: new Set() }, run = {};
+  const drop = (event, ref) => { if (kept[event].delete(ref) && !kept[event].size) process.off(event, run[event]); };
+  const gone = new FinalizationRegistry((ref) => { drop('exit', ref); drop('beforeExit', ref); });
+  for (const event of ['exit', 'beforeExit']) run[event] = () => {
+    for (const ref of kept[event]) { const object = ref.deref(); if (object !== undefined) ref.run(object, event); }
+    kept[event].clear();
+  };
+  const register = (event) => (object, callback) => {
+    if (typeof object !== 'function') checks.object(object, 'obj');
+    if (!kept[event].size) process.on(event, run[event]);
+    const ref = Object.assign(new WeakRef(object), { run: callback });
+    gone.register(object, ref, ref);
+    kept[event].add(ref);
+    return () => { gone.unregister(ref); drop(event, ref); };
+  };
+  return { register: register('exit'), registerBeforeExit: register('beforeExit'), unregister(object) { for (const event of ['exit', 'beforeExit']) for (const ref of kept[event]) if ([undefined, object].includes(ref.deref())) drop(event, ref); } };
+};
 const process = {
-  title: 'bao', argv: [execPath, ...programArguments], argv0: 'bao', execPath, execArgv: nodeOptions, env,
-  pid: __bao_system('pid'), platform: 'linux', arch: __bao_system('arch'), version: `v${VERSIONS.node}`, versions: VERSIONS, release: { name: 'node' },
+  title: 'bao', argv: [execPath, ...programArguments], argv0: 'bao', execPath, execArgv: nodeOptions, env: environment,
+  pid: __bao_system('pid'), get ppid() { return __bao_system('ppid'); }, debugPort: 9229, domain: null, platform: 'linux', arch: __bao_system('arch'), version: `v${VERSIONS.node}`, versions: VERSIONS, release: { name: 'node' },
   get stdin() { return standard.stdin(); },
   get stdout() { return standard.stdout(); },
   get stderr() { return standard.stderr(); },
   get exitCode() { return exitCode; },
-  set exitCode(code) { exitCode = code; __bao_exit_code(checkCode(code)); },
+  set exitCode(code) {
+    if (code !== undefined && code !== null) code = checks.integer(typeof code === 'string' && code !== '' && !Number.isNaN(Number(code)) ? Number(code) : code, 'code');
+    exitCode = code ?? undefined;
+    __bao_exit_code(checkCode(code));
+  },
   cwd: () => __bao_system('cwd'),
   chdir(directory) {
     checks.string(directory, 'directory');
@@ -251,7 +316,7 @@ const process = {
     const file = path instanceof URL ? requireBuiltin('url').fileURLToPath(path) : `${path}`;
     let text;
     try { text = internal.toText(__bao_file(1, file)); } catch (error) { const code = internal.codeOf(error.message); throw Object.assign(new Error(`${code}: ${error.message.replace(/ \(os error.*/, '').toLowerCase()}, open '${file}'`), { code, syscall: 'open', path: file }); }
-    for (const { name, value } of parseEnvFile(text)) if (!Object.hasOwn(env, name)) env[name] = value;
+    for (const { name, value } of parseEnvFile(text)) if (!Object.hasOwn(env, name)) process.env[name] = value;
   },
   uptime: () => performance.now() / 1000,
   hrtime,
@@ -260,15 +325,23 @@ const process = {
     // The engine counts buffers with everything else that is outside of its heap.
     return { rss: __bao_system('rss'), heapTotal, heapUsed, external, arrayBuffers: external };
   }, { rss: () => __bao_system('rss') }),
-  nextTick(callback, ...args) { queueMicrotask(args.length === 0 ? () => callback() : args.length === 1 ? () => callback(args[0]) : () => callback(...args)); },
+  nextTick(callback, ...args) {
+    callable('nextTick', callback);
+    if (exiting) return;
+    if (internal.hooks) { callback = internal.hooks.wrap('TickObject', { callback, args }, callback, true); }
+    queueMicrotask(args.length === 0 ? () => callback() : args.length === 1 ? () => callback(args[0]) : () => callback(...args));
+  },
   exit(code) {
-    if (code !== undefined) process.exitCode = code;
+    if (arguments.length !== 0) process.exitCode = code;
     if (!exiting) {
       exiting = true;
       process.emit('exit', checkCode(exitCode));
     }
-    __bao_exit(checkCode(exitCode));
+    process.reallyExit(checkCode(exitCode));
   },
+  reallyExit: (code) => __bao_exit(checkCode(code)),
+  get _exiting() { return exiting; },
+  set _exiting(value) { exiting = !!value; },
   // The process is an event emitter, but does not need node:events for that. It is told of a
   // signal while something listens for it.
   on(name, listener) { return this.addTo(name, listener, false); },
@@ -278,6 +351,7 @@ const process = {
   off(name, listener) {
     const list = listeners.get(name) ?? [], at = list.findLastIndex((l) => l === listener || l.listener === listener);
     if (at >= 0) setListeners(name, list.toSpliced(at, 1));
+    if (at >= 0 && listeners.has('removeListener')) this.emit('removeListener', name, listener);
     return this;
   },
   removeAllListeners(name) { for (const one of name === undefined ? [...listeners.keys()] : [name]) setListeners(one, []); return this; },
@@ -292,30 +366,85 @@ const process = {
   eventNames: () => [...listeners.keys()],
   setMaxListeners() { return this; },
   getMaxListeners: () => 0,
-  kill(pid, signal = 'SIGTERM') {
-    if (!Number.isInteger(pid)) throw Object.assign(new TypeError('The "pid" argument must be of type number.'), { code: 'ERR_INVALID_ARG_TYPE' });
-    const number = typeof signal === 'number' ? signal : SIGNALS[signal];
-    if (number === undefined) throw Object.assign(new TypeError(`Unknown signal: ${signal}`), { code: 'ERR_UNKNOWN_SIGNAL' });
-    // To itself: later, when the event loop knows which signals this program listens for.
-    if (pid === process.pid && number) {
-      if (listeners.has(signal) || listeners.has(Object.keys(SIGNALS).find((key) => SIGNALS[key] === number))) { clearTimeout(ownSignals.get(number)); ownSignals.set(number, setTimeout(() => ownSignals.delete(number), 1000)); }
-      setImmediate(() => __bao_kill(pid, number));
-      return true;
+  kill(pid, signal) {
+    if (pid != (pid | 0)) throw checks.invalidType('pid', 'number', pid);
+    if (signal !== (signal | 0)) {
+      signal ||= 'SIGTERM';
+      if (!SIGNALS[signal]) throw checks.make(TypeError, 'ERR_UNKNOWN_SIGNAL', `Unknown signal: ${signal}`);
+      signal = SIGNALS[signal];
     }
-    const error = __bao_kill(pid, number), code = { 1: 'EPERM', 3: 'ESRCH', 22: 'EINVAL' }[error];
-    if (error) throw Object.assign(new Error(`kill ${code ?? error}`), { errno: -error, code, syscall: 'kill' });
+    const error = process._kill(pid, signal);
+    if (error) throw systemError(error, 'kill');
     return true;
   },
+  _kill(pid, number) {
+    if (Number(pid) !== process.pid || !(number > 0 && number < 65)) return __bao_kill(Number(pid), number);
+    // To itself: later, when the event loop knows which signals this program listens for.
+    if (listeners.has(Object.keys(SIGNALS).find((key) => SIGNALS[key] === number))) { clearTimeout(ownSignals.get(number)); ownSignals.set(number, setTimeout(() => ownSignals.delete(number), 1000)); }
+    setImmediate(() => __bao_kill(process.pid, number));
+    return 0;
+  },
   abort: () => __bao_kill(process.pid, SIGNALS.SIGABRT),
-  umask: () => 0o22, getuid: () => __bao_system('uid'), geteuid: () => __bao_system('uid'), getgid: () => __bao_system('gid'), getegid: () => __bao_system('gid'),
+  umask(mask) {
+    if (mask === undefined) return __bao_umask();
+    if (internal.worker) throw checks.make(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', 'Setting process.umask() is not supported in workers');
+    if (typeof mask === 'string') {
+      if (!/^[0-7]+$/.test(mask)) throw checks.invalidValue('mask', mask, 'must be a 32-bit unsigned integer or an octal string');
+      mask = parseInt(mask, 8);
+    }
+    return __bao_umask(checks.uint32(mask, 'mask') & 0o777);
+  },
+  getuid: () => __bao_system('uid'), geteuid: () => __bao_system('euid'), getgid: () => __bao_system('gid'), getegid: () => __bao_system('egid'),
+  getgroups: () => [...new Set([...__bao_system('groups').split(' ').filter(Boolean).map(Number), __bao_system('egid')])],
+  cpuUsage: usageOf('usage'), threadCpuUsage: usageOf('threadusage'),
+  resourceUsage: () => { const all = __bao_system('usage').split(' ').map(Number); return Object.fromEntries(RESOURCES.map((name, i) => [name, all[i]])); },
+  constrainedMemory: () => memoryLimit()?.most ?? 0,
+  availableMemory() {
+    const free = Number(/^MemAvailable:\s+(\d+)/m.exec(textAt('/proc/meminfo'))?.[1] ?? 0) * 1024, limit = memoryLimit();
+    return limit ? Math.min(free, Math.max(limit.most - limit.used, 0)) : free;
+  },
+  // What keeps the program alive.
+  getActiveResourcesInfo: () => [
+    ...Array(running.files).fill('FSReqCallback'),
+    ...process._getActiveHandles().map((one) => (one instanceof requireBuiltin('net').Server ? 'TCPServerWrap' : 'TCPSocketWrap')),
+    ...Array.from(waiting.values()).filter((one) => one.hasRef()).map((one) => (one instanceof Timeout ? 'Timeout' : 'Immediate')),
+  ],
+  _getActiveHandles: () => Array.from(internal.connections.values(), ({ of }) => of).filter((one) => one && !one.destroyed && (one.listening ?? true)),
+  _getActiveRequests: () => Array.from({ length: running.files }, () => ({})),
+  ref(one) { (one?.[Symbol.for('nodejs.ref')] ?? one?.[Symbol.for('node:ref')] ?? one?.ref)?.call(one); },
+  unref(one) { (one?.[Symbol.for('nodejs.unref')] ?? one?.[Symbol.for('node:unref')] ?? one?.unref)?.call(one); },
+  openStdin() { process.stdin.resume(); return process.stdin; },
+  _rawDebug(...args) { __bao_write(2, `${requireBuiltin('util').format(...args)}\n`); },
+  setUncaughtExceptionCaptureCallback(fn) {
+    if (fn !== null && typeof fn !== 'function') throw checks.invalidType('fn', ['Function', 'null'], fn);
+    if (fn && capture) throw checks.make(Error, 'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET', '`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active');
+    capture = fn;
+  },
+  addUncaughtExceptionCaptureCallback(fn) { checks.function(fn, 'fn'); moreCaptures.push(fn); },
+  hasUncaughtExceptionCaptureCallback: () => capture !== null,
+  sourceMapsEnabled: true, // errors always tell the place in the source
+  setSourceMapsEnabled(value) { checks.boolean(value, 'val'); },
+  execve(file, args = [], environment = process.env) {
+    if (internal.worker) throw checks.make(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', 'Calling process.execve is not supported in workers');
+    checks.string(file, 'execPath');
+    checks.array(args, 'args');
+    args.forEach((one, i) => { if (typeof one !== 'string' || one.includes('\0')) throw checks.invalidValue(`args[${i}]`, one, 'must be a string without null bytes'); });
+    checks.object(environment, 'env');
+    const pairs = Object.entries(environment);
+    for (const [name, value] of pairs) if (typeof value !== 'string' || `${name}${value}`.includes('\0')) throw checks.invalidValue('env', environment, 'must be an object with string keys and values without null bytes');
+    const ended = (all) => all.map((one) => `${one}\0`).join(''), error = __bao_exec(file, ended(args), ended(pairs.map(([name, value]) => `${name}=${value}`)));
+    throw Object.assign(systemError(error, 'execve', file), { errno: error });
+  },
   // Programs ask this whether a module is there, so one that bao lacks is undefined.
   getBuiltinModule(name) {
     let found;
     try { found = requireBuiltin(__bao_resolve(`node:${name.replace(/^node:/, '')}`, '/_')); } catch { return undefined; }
     return missing.has(found) ? undefined : found;
   },
-  config: { variables: {} }, features: { typescript: 'transform' }, allowedNodeEnvironmentFlags: new Set(), report: {},
+  config: Object.freeze({ target_defaults: Object.freeze({}), variables: Object.freeze({}) }),
+  features: { inspector: false, debug: false, uv: false, ipv6: true, tls_alpn: true, tls_sni: true, tls_ocsp: false, tls: true, openssl_is_boringssl: false, cached_builtins: true, require_module: true, dtls: false, quic: false, typescript: 'transform' }, allowedNodeEnvironmentFlags: new Set(), report: {},
   emitWarning(warning, type, code, above) {
+    if (process.noDeprecation && type === 'DeprecationWarning') return;
     let detail;
     if (type !== null && typeof type === 'object' && !Array.isArray(type)) ({ type, code, detail, ctor: above } = type);
     else if (typeof type === 'function') [type, code, above] = [undefined, undefined, type];
@@ -331,17 +460,36 @@ const process = {
       if (process.throwDeprecation) return void process.nextTick(() => { throw warning; });
     }
     process.nextTick(() => {
-      if (process.env.NODE_NO_WARNINGS !== '1') __bao_write(2, `(bao) ${warning.code ? `[${warning.code}] ` : ''}${process.traceProcessWarnings && warning.stack ? warning.stack : warning}${typeof warning.detail === 'string' ? `\n${warning.detail}` : ''}\n`);
+      if (process.env.NODE_NO_WARNINGS !== '1') __bao_write(2, `(bao) ${warning.code ? `[${warning.code}] ` : ''}${(process.traceProcessWarnings || (process.traceDeprecation && warning.name === 'DeprecationWarning')) && warning.stack ? warning.stack : typeof warning.toString === 'function' ? warning : Error.prototype.toString.call(warning)}${typeof warning.detail === 'string' ? `\n${warning.detail}` : ''}\n`);
       process.emit('warning', warning);
     });
   },
 };
+for (const [name, kind] of [['setuid', 'User'], ['seteuid', 'User'], ['setgid', 'Group'], ['setegid', 'Group'], ['setgroups', 'Group'], ['initgroups', 'Group']]) {
+  if (internal.worker) break;
+  const id = (value, what) => { if (typeof value === 'number') return checks.uint32(value, what); if (typeof value !== 'string') throw checks.invalidType(what, ['number', 'string'], value); return value; };
+  const become = (...ids) => {
+    const result = __bao_identity(name, ...ids);
+    if (result < 0) throw checks.make(Error, 'ERR_UNKNOWN_CREDENTIAL', `${name === 'initgroups' && result === -1 ? 'User' : kind} identifier does not exist: ${ids[-result - 1]}`);
+    if (result) throw systemError(result, name);
+  };
+  process[name] = name === 'setgroups' ? (groups) => become(...checks.array(groups, 'groups').map((one, i) => id(one, `groups[${i}]`)))
+    : name === 'initgroups' ? (user, extraGroup) => become(id(user, 'user'), id(extraGroup, 'extraGroup')) : (one) => become(id(one, 'id'));
+}
+{
+  let made;
+  Object.defineProperty(process, 'finalization', { get: () => (made ??= makeFinalization()), set(value) { made = value; }, enumerable: true, configurable: true });
+}
+// An instance of `process`, which node:events makes an event emitter when a program asks for that.
+Object.setPrototypeOf(process, (function process() {}).prototype);
 process.addListener = process.on;
+if (env.TZ && __bao_env().every((entry) => entry !== `TZ=${env.TZ}`)) setTimeZone(env.TZ); // from a file
 process.removeListener = process.off;
 Object.defineProperty(process, 'addTo', {
   value(name, listener, first) {
     if (typeof listener !== 'function') throw Object.assign(new TypeError('The "listener" argument must be of type function.'), { code: 'ERR_INVALID_ARG_TYPE' });
     if (name === 'SIGKILL' || name === 'SIGSTOP') throw Object.assign(new Error('uv_signal_start EINVAL'), { code: 'EINVAL', syscall: 'uv_signal_start' });
+    if (listeners.has('newListener')) this.emit('newListener', name, listener.listener ?? listener);
     const list = listeners.get(name) ?? [];
     setListeners(name, first ? [listener, ...list] : [...list, listener]);
     return this;
@@ -353,11 +501,15 @@ __bao_on_error((error, promise) => {
   if (promise && process.listenerCount('unhandledRejection')) return process.emit('unhandledRejection', error, promise);
   const origin = promise ? 'unhandledRejection' : 'uncaughtException';
   process.emit('uncaughtExceptionMonitor', error, origin);
-  if (process.emit('uncaughtException', error, origin)) return true;
+  const handled = () => { internal.hooks?.settle(); return true; };
+  if (capture) { capture(error); return handled(); }
+  if (moreCaptures.some((one) => one(error, origin) === true)) return handled();
+  if (process.emit('uncaughtException', error, origin)) return handled();
   return internal.worker ? internal.workerFailed(error) ?? true : false;
 });
-__bao_at_exit((code) => {
-  if (exiting) return;
+__bao_at_exit((code, idle) => {
+  if (exiting) return false;
+  if (idle) return process.emit('beforeExit', code);
   exiting = true;
   process.emit('exit', code);
 });

@@ -53,6 +53,8 @@ extern "c" fn bao_engine_fd() -> i32
 extern "c" fn bao_failed() -> bool
 /// Reports an error that ends the program.
 extern "c" fn bao_fail(message: List[u8])
+/// Tells the program that nothing is left to do; false if it does not listen.
+extern "c" fn bao_idle() -> bool
 /// Ends the process, with the exit code the program earned.
 extern "c" fn bao_exit()
 // A worker (host/workers.cpp): starts it on this thread, answers whether its loop has to run
@@ -72,7 +74,7 @@ const TIMER_REF: i32 = 3 // id, number: 1 if the timer keeps the program alive
 const SERVE: i32 = 4 // id, number: what serve.listen answered, text: certificates, NUL, key (PEM), for https
 const RESPOND: i32 = 5 // id, number: status, texts: headers and body
 const FILE: i32 = 6 // id, number: which operation (files.ei), texts: path and data
-const IMMEDIATE: i32 = 7 // id
+const IMMEDIATE: i32 = 7 // id, number: 0 to fire it, 1 if the program does not stay alive for it, 2 if it does again
 const FETCH: i32 = 8 // id, texts: head (fetch.ei) and body
 const ABORT: i32 = 9 // id of a fetch
 const STOP: i32 = 10 // id, number: server, text: "now" to leave its requests unanswered
@@ -116,6 +118,7 @@ type Loop = {
     due: btree.BTreeMap[(i64, i64), bool], // (when, id)
     keeping: i64, // how many timers keep the program alive
     immediates: List[i64], // to fire before the loop waits again
+    lazy: Map[i64, bool], // those of them that do not keep the program alive
     work: Map[i64, Task[()]], // operations in progress
     fetches: Map[i64, fetch.Going], // requests, until the response's body is over
     asked: Map[i64, bool], // operations that a fetch is to answer
@@ -138,6 +141,7 @@ type Loop = {
     loose: Map[i64, bool], // lines and listeners that do not keep the program alive
 }
 
+fn idle() -> bool uses ffi { unsafe { bao_idle() } }
 fn failed() -> bool uses ffi { unsafe { bao_failed() } }
 fn engine_ready() -> bool uses ffi { unsafe { bao_engine_ready() } }
 fn engine_pending() -> bool uses ffi { unsafe { bao_engine_pending() } }
@@ -299,7 +303,11 @@ impl Loop {
                     None => {}
                 }
             } else if kind == IMMEDIATE {
-                self.immediates.push(id)
+                match number {
+                    1 => { self.lazy.insert(id, true) }
+                    2 => { self.lazy.remove(id) }
+                    _ => { self.immediates.push(id) }
+                }
             } else if kind == FILE {
                 let events = self.events
                 let (path, data) = (text(0), text(1))
@@ -457,6 +465,7 @@ impl Loop {
     fn fire_immediates(inout self) uses io, fs, net, clock, threads, ffi {
         let ids = self.immediates.take()
         for id in ids {
+            self.lazy.remove(id)
             unsafe { bao_fire(id) }
             if failed() { return }
             self.collect()
@@ -523,7 +532,7 @@ impl Loop {
     }
 
     fn alive(self) -> bool uses ffi {
-        self.keeping > 0 || self.immediates.len() > 0 || self.work.len() > self.idle.len() || self.asked.len() > 0 || self.servers.len() > 0 || self.lines.len() + self.listeners.len() > self.loose.len() || engine_pending()
+        self.keeping > 0 || self.immediates.len() > self.lazy.len() || self.work.len() > self.idle.len() || self.asked.len() > 0 || self.servers.len() > 0 || self.lines.len() + self.listeners.len() > self.loose.len() || engine_pending()
     }
 
     // Signals do not keep the program alive.
@@ -588,7 +597,7 @@ impl Loop {
 }
 
 fn new() -> Loop {
-    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
+    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
 }
 
 /// The main thread's loop. It ends the process: tasks may still be waiting, and returning would
@@ -635,13 +644,19 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
             if failed() || l.immediates.len() > 0 { break }
         }
         if failed() { break }
-        if l.immediates.len() > 0 {
+        if l.immediates.len() > 0 && l.alive() {
             l.fire_immediates()
             busy = true
         }
         if busy { continue }
         if engine_ready() { continue }
-        if !l.alive() { break }
+        if !l.alive() {
+            // A `beforeExit` listener may find more to do.
+            if !idle() { break }
+            l.collect()
+            if failed() || !l.alive() { break }
+            continue
+        }
         l.watch()
         let mut until = engine_at
         match l.due.first() {

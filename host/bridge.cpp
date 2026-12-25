@@ -415,6 +415,19 @@ void bao_tune(int32_t fd, const uint8_t* p, uint64_t n)
     }
 }
 
+bool bao_idle()
+{
+    bool heard = false;
+    if (!state().failed && state().atExit)
+        bao::turn([&](VM&, JSGlobalObject* globalObject) {
+            MarkedArgumentBuffer arguments;
+            arguments.append(jsNumber(state().exitCode));
+            arguments.append(jsBoolean(true));
+            heard = call(globalObject, state().atExit.get(), arguments, "not a function"_s).isTrue();
+        });
+    return heard;
+}
+
 void bao_exit()
 {
     bao::lastTurn();

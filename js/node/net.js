@@ -1,7 +1,9 @@
 // node:net, over the connections of js/sockets.js.
 const EventEmitter = require('events');
 const { Duplex, addAbortSignal } = require('stream');
-const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, codeOf, nextId, splitAddress, http: host, check, callable } = globalThis.__bao_internal;
+const { channel, tracingChannel } = require('diagnostics_channel');
+const told = { client: channel('net.client.socket'), server: channel('net.server.socket'), listen: tracingChannel('net.server.listen') };
+const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, codeOf, nextId, splitAddress, http: host, check, callable, context } = globalThis.__bao_internal;
 
 let selects = true, attempt = 500; // whether to try all addresses of a name, and how long each has
 const ADOPT = 22; // core/loop.ei
@@ -126,7 +128,7 @@ class Socket extends Duplex {
     this._handle ??= this.#handle();
     this.#head = head && { text: '', send: head };
     if (peer) ({ address: this.remoteAddress, port: this.remotePort, family: this.remoteFamily } = peer);
-    connections.set(id, (kind, bytes) => this.#told(kind, bytes));
+    connections.set(id, Object.assign((kind, bytes) => this.#told(kind, bytes), { of: this }));
   }
   #handle() { return new Handle(this, (how) => { if (this.#open && !this.#closed) tuneConnection(this.#id, how); }); }
   connect(...args) {
@@ -153,7 +155,9 @@ class Socket extends Duplex {
     if (this.write === writeAfterEnd) delete this.write;
     if (this.destroyed || this.#closed) this.#again();
     if (callback) this.once('connect', callback);
+    if (told.client.hasSubscribers) told.client.publish({ socket: this });
     this.connecting = true;
+    this.#stores = context.now;
     this._handle ??= this.#handle();
     this._to = options.path ? { address: options.path } : { address: host, port: Number(options.port) };
     const secure = this._secure(options), local = localAddress || localPort ? `${localAddress ?? ''}\x01${localPort ?? 0}` : '';
@@ -161,7 +165,7 @@ class Socket extends Duplex {
       const id = this.#id = nextId();
       // No connection goes to port 0, and the event loop does not take it.
       if (this._to.port === 0) return void process.nextTick(() => { if (this.#id === id && !this.destroyed) this.#told(TOLD.failed, __bao_encode('Connection refused')); });
-      connections.set(id, (kind, bytes) => { if (this.#id === id) this.#told(kind, bytes); });
+      connections.set(id, Object.assign((kind, bytes) => { if (this.#id === id) this.#told(kind, bytes); }, { of: this }));
       __bao_queue(id, CONNECT, Number(options.port ?? 0), [to, ...secure, local, ''].join('\0'));
       if (!this.#ref) __bao_hold(id, false);
     };
@@ -257,7 +261,16 @@ class Socket extends Duplex {
     if (far?.family) ({ address: this.remoteAddress, port: this.remotePort, family: this.remoteFamily } = far);
   }
   _isAt({ address, port, family }) { Object.assign(this, { localAddress: address, localPort: port, localFamily: family }); }
+  // Its listeners run in the context that asked for the connection, or for what it is used for now.
+  #stores;
+  _within(stores) { this.#stores = stores; }
   #told(kind, bytes) {
+    if (!this.#stores) return this.#take(kind, bytes);
+    const before = context.now;
+    context.now = this.#stores;
+    try { this.#take(kind, bytes); } finally { context.now = before; }
+  }
+  #take(kind, bytes) {
     this.#touch();
     if (kind === TOLD.opened) {
       this.connecting = false;
@@ -503,6 +516,8 @@ class Server extends EventEmitter {
     if (callback) this.once('listening', callback);
     this.#id = nextId();
     this.#closing = false;
+    const { listen } = told;
+    if (listen.hasSubscribers) listen.asyncStart.publish({ server: this, options });
     try {
       const { address } = bind(options, (name, port) => __bao_listen(this.#id, name, port, this._tls(this.#options)));
       this.#address = address;
@@ -511,11 +526,12 @@ class Server extends EventEmitter {
       if (!options.exclusive) globalThis.__bao_internal.sharing?.opened(this, address);
     } catch (error) {
       this.#id = 0;
+      if (listen.hasSubscribers) listen.error.publish({ server: this, error });
       process.nextTick(() => this.emit('error', error));
       return this;
     }
     const id = this.#id;
-    connections.set(id, (kind, bytes) => {
+    connections.set(id, Object.assign((kind, bytes) => {
       if (kind === TOLD.closed) {
         if (this.#leaving === id) this.#leaving = 0;
         return this.#over();
@@ -534,9 +550,10 @@ class Server extends EventEmitter {
       // Node would not have taken this one any more: the program is not to fall over what becomes of it.
       if (this.#leaving) socket.on('error', () => {});
       if (this.pauseOnConnect) socket.pause();
+      if (told.server.hasSubscribers) told.server.publish({ socket });
       this._announce(socket);
       if (!this.pauseOnConnect) socket.read(0);
-    });
+    }, { of: this }));
     if (!this.#ref) __bao_hold(this.#id, false);
     const { signal } = options;
     if (signal) {
@@ -544,6 +561,7 @@ class Server extends EventEmitter {
       if (signal.aborted) process.nextTick(stop);
       else { signal.addEventListener('abort', stop, { once: true }); this.once('close', () => signal.removeEventListener('abort', stop)); }
     }
+    if (listen.hasSubscribers) listen.asyncEnd.publish({ server: this });
     process.nextTick(() => { if (this.#id === id) this.emit('listening'); });
     return this;
   }

@@ -106,9 +106,9 @@ class MockTimers {
     faking = this;
     const timers = require('timers'), promises = require('timers/promises');
     const replace = (object, name, value) => {
-      const before = Object.getOwnPropertyDescriptor(object, name);
-      Object.defineProperty(object, name, { ...before, ...('value' in before ? { value } : { get: () => value }), configurable: true });
-      this.#undo.push(() => Object.defineProperty(object, name, before));
+      const before = Object.getOwnPropertyDescriptor(object, name); // none for a method of its class
+      Object.defineProperty(object, name, { ...before, ...(before?.get ? { get: () => value } : { value, writable: true }), configurable: true });
+      this.#undo.push(() => { if (before) Object.defineProperty(object, name, before); else delete object[name]; });
     };
     const both = (name, value) => { replace(globalThis, name, value); replace(timers, name, value); };
     const drop = (timer) => { this.#timers.delete(typeof timer === 'object' ? timer?.id : Number(timer)); };

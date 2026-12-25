@@ -36,7 +36,11 @@
 #include <csignal>
 #include <ctime>
 #include <algorithm>
+#include <fcntl.h>
 #include <filesystem>
+#include <grp.h>
+#include <pwd.h>
+#include <sys/stat.h>
 #include <fstream>
 #include <iterator>
 #include <sys/ioctl.h>
@@ -778,10 +782,12 @@ JSC_DEFINE_HOST_FUNCTION(timerRef, (JSGlobalObject*, CallFrame* callFrame))
     return JSValue::encode(jsUndefined());
 }
 
-// __bao_immediate(id): runs `fire(id)` once the events that are ready now have had a chance
+// __bao_immediate(id): runs `fire(id)` once the events that are ready now have had a chance.
+// __bao_immediate(id, 1): the program does not stay alive for it; 2: it does again
 JSC_DEFINE_HOST_FUNCTION(immediate, (JSGlobalObject*, CallFrame* callFrame))
 {
-    queue({ .kind = Op::Immediate, .id = callFrame->argument(0).asAnyInt() });
+    JSValue how = callFrame->argument(1);
+    queue({ .kind = Op::Immediate, .id = callFrame->argument(0).asAnyInt(), .number = how.isInt32() ? how.asInt32() : 0 });
     return JSValue::encode(jsUndefined());
 }
 
@@ -1307,6 +1313,30 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
         return JSValue::encode(jsNumber(getuid()));
     if (name == "gid"_s)
         return JSValue::encode(jsNumber(getgid()));
+    if (name == "euid"_s)
+        return JSValue::encode(jsNumber(geteuid()));
+    if (name == "egid"_s)
+        return JSValue::encode(jsNumber(getegid()));
+    if (name == "ppid"_s)
+        return JSValue::encode(jsNumber(getppid()));
+    if (name == "groups"_s) {
+        std::vector<gid_t> all(std::max(getgroups(0, nullptr), 0));
+        all.resize(std::max(getgroups(all.size(), all.data()), 0));
+        std::string text;
+        for (gid_t one : all)
+            text += (text.empty() ? "" : " ") + std::to_string(one);
+        return JSValue::encode(jsString(vm, fromUTF8(text)));
+    }
+    if (name == "usage"_s || name == "threadusage"_s) { // in the order of process.resourceUsage
+        rusage u;
+        getrusage(name == "usage"_s ? RUSAGE_SELF : RUSAGE_THREAD, &u);
+        auto microseconds = [](timeval t) { return t.tv_sec * 1000000L + t.tv_usec; };
+        std::string text;
+        for (long one : { microseconds(u.ru_utime), microseconds(u.ru_stime), u.ru_maxrss, u.ru_ixrss, u.ru_idrss, u.ru_isrss, u.ru_minflt, u.ru_majflt, u.ru_nswap,
+                 u.ru_inblock, u.ru_oublock, u.ru_msgsnd, u.ru_msgrcv, u.ru_nsignals, u.ru_nvcsw, u.ru_nivcsw })
+            text += (text.empty() ? "" : " ") + std::to_string(one);
+        return JSValue::encode(jsString(vm, fromUTF8(text)));
+    }
     if (name == "columns"_s) {
         winsize size;
         return JSValue::encode(!ioctl(1, TIOCGWINSZ, &size) && size.ws_col ? jsNumber(size.ws_col) : jsUndefined());
@@ -1331,6 +1361,110 @@ JSC_DEFINE_HOST_FUNCTION(systemFact, (JSGlobalObject* globalObject, CallFrame* c
     return JSValue::encode(jsUndefined());
 }
 
+// __bao_identity(what, ...ids): who the process is from now on. An id is a number or a name. Answers 0,
+// the system's error number, or -1 for a first name that does not exist, -2 for a second one and so on
+JSC_DEFINE_HOST_FUNCTION(setIdentity, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    String what = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    bool user = what.endsWith("uid"_s);
+    std::vector<id_t> ids;
+    std::string first;
+    for (size_t i = 1; i < callFrame->argumentCount(); ++i) {
+        JSValue value = callFrame->argument(i);
+        if (value.isNumber()) {
+            id_t id = static_cast<id_t>(value.asNumber());
+            ids.push_back(id);
+            if (i == 1 && what == "initgroups"_s) {
+                passwd* found = getpwuid(id);
+                if (!found)
+                    return JSValue::encode(jsNumber(-1));
+                first = found->pw_name;
+            }
+            continue;
+        }
+        std::string name = utf8(value.toWTFString(globalObject));
+        RETURN_IF_EXCEPTION(scope, { });
+        if (i == 1 && what == "initgroups"_s) {
+            first = name;
+            ids.push_back(0);
+        } else if (user) {
+            passwd* found = getpwnam(name.c_str());
+            if (!found)
+                return JSValue::encode(jsNumber(-static_cast<int>(i)));
+            ids.push_back(found->pw_uid);
+        } else {
+            group* found = getgrnam(name.c_str());
+            if (!found)
+                return JSValue::encode(jsNumber(-static_cast<int>(i)));
+            ids.push_back(found->gr_gid);
+        }
+    }
+    int failed = what == "setuid"_s ? setuid(ids[0]) : what == "seteuid"_s ? seteuid(ids[0]) : what == "setgid"_s ? setgid(ids[0]) : what == "setegid"_s ? setegid(ids[0])
+        : what == "setgroups"_s                    ? setgroups(ids.size(), ids.data())
+                                                   : initgroups(first.c_str(), ids[1]);
+    return JSValue::encode(jsNumber(failed ? errno : 0));
+}
+
+// __bao_umask(mask): the mask before; without a mask it stays
+JSC_DEFINE_HOST_FUNCTION(fileMask, (JSGlobalObject*, CallFrame* callFrame))
+{
+    mode_t before;
+    if (callFrame->argument(0).isInt32())
+        before = umask(callFrame->argument(0).asInt32());
+    else
+        umask(before = umask(0));
+    return JSValue::encode(jsNumber(before));
+}
+
+// __bao_timezone(name): dates are told in this zone from now on; undefined for that of the system
+JSC_DEFINE_HOST_FUNCTION(setTimeZone, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String name = callFrame->argument(0).isUndefined() ? emptyString() : callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    WTF::setTimeZoneOverride(name);
+    vm.dateCache.clearForTimeZoneChange();
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_exec(file, arguments, environment): becomes another program, or answers the system's error number.
+// The last two are texts in which each part ends with a zero
+JSC_DEFINE_HOST_FUNCTION(becomeProgram, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    std::string given[3];
+    for (int i = 0; i < 3; ++i) {
+        given[i] = utf8(callFrame->argument(i).toWTFString(globalObject));
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    std::vector<char*> lists[2];
+    for (int i = 0; i < 2; ++i) {
+        std::string& text = given[i + 1];
+        for (size_t at = 0; at < text.size(); at = text.find('\0', at) + 1)
+            lists[i].push_back(text.data() + at);
+        lists[i].push_back(nullptr);
+    }
+    int flags[3];
+    for (int fd = 0; fd < 3; ++fd) {
+        flags[fd] = fcntl(fd, F_GETFD);
+        if (flags[fd] >= 0)
+            fcntl(fd, F_SETFD, flags[fd] & ~FD_CLOEXEC);
+    }
+    sigset_t none, before;
+    sigemptyset(&none);
+    pthread_sigmask(SIG_SETMASK, &none, &before);
+    execve(given[0].c_str(), lists[0].data(), lists[1].data());
+    int error = errno;
+    pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    for (int fd = 0; fd < 3; ++fd)
+        if (flags[fd] >= 0)
+            fcntl(fd, F_SETFD, flags[fd]);
+    return JSValue::encode(jsNumber(error));
+}
+
 // __bao_exit(code): ends the process, or the worker
 JSC_DEFINE_HOST_FUNCTION(exitNow, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -1353,7 +1487,8 @@ JSC_DEFINE_HOST_FUNCTION(setExitCode, (JSGlobalObject*, CallFrame* callFrame))
     return JSValue::encode(jsUndefined());
 }
 
-// __bao_at_exit(run): `run()` runs when nothing is left to do
+// __bao_at_exit(run): `run(code, true)` runs when nothing is left to do, and answers whether there may be
+// more now; `run(code)` when the program ends
 JSC_DEFINE_HOST_FUNCTION(atExit, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     state().atExit.set(globalObject->vm(), asObject(callFrame->argument(0)));
@@ -1406,6 +1541,10 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_arguments"_s, arguments, 0);
     add("__bao_env"_s, environment, 0);
     add("__bao_system"_s, systemFact, 1);
+    add("__bao_identity"_s, setIdentity, 2);
+    add("__bao_umask"_s, fileMask, 1);
+    add("__bao_exec"_s, becomeProgram, 3);
+    add("__bao_timezone"_s, setTimeZone, 1);
     add("__bao_exit"_s, exitNow, 1);
     add("__bao_exit_code"_s, setExitCode, 1);
     add("__bao_at_exit"_s, atExit, 1);

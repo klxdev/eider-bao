@@ -1,6 +1,8 @@
 // node:child_process over core/jobs.ei.
 const EventEmitter = require('events');
 const net = require('net');
+const { channel: told, tracingChannel } = require('diagnostics_channel');
+const made = told('child_process'), started = tracingChannel('child_process.spawn');
 const { operation, FILE, nextId, codeOf, SIGNALS } = globalThis.__bao_internal;
 const SPAWN = 46, WAIT = 103, RUN = 104, ADOPT = 22;
 const { open, coded } = require('bao:channel');
@@ -53,27 +55,31 @@ class ChildProcess extends EventEmitter {
     this.killed = this.connected = false;
     this.stdin = this.stdout = this.stderr = null;
     this.stdio = [null, null, null];
+    if (made.hasSubscribers) made.publish({ process: this });
   }
   _start(file, args, options) {
+    const watched = started.hasSubscribers && { process: this, options: { ...options, file, args: [options.argv0 ?? file, ...args] } };
+    if (watched) started.start.publish(watched);
     this.spawnfile = file;
     this.spawnargs = [options.argv0 ?? file, ...args];
     const stdio = stdioOf(options.stdio), ipc = stdio.indexOf('ipc'), advanced = options.serialization === 'advanced';
     if (ipc >= 0) options.env = { ...(options.env ?? process.env), NODE_CHANNEL_FD: String(ipc), NODE_CHANNEL_SERIALIZATION_MODE: advanced ? 'advanced' : 'json' };
     const what = `${stdio.length}\0${describe(file, args, options, stdio.map((kind) => (kind === 'ipc' ? 'duplex' : kind)))}`;
-    let started, channel;
-    try { started = decode(__bao_file(SPAWN, what)).split(' ').map(Number); } catch (error) {
+    let ids, channel;
+    try { ids = decode(__bao_file(SPAWN, what)).split(' ').map(Number); } catch (error) {
       // As in Node, the streams are there, and empty.
       this.stdio = stdio.map((kind) => { if (kind !== 'pipe' && kind !== 'duplex') return null; const s = new net.Socket(); process.nextTick(() => s.destroy()); return s; });
       [this.stdin, this.stdout, this.stderr] = this.stdio;
       const failed = spawnError(error, options.cwd && !require('fs').existsSync(options.cwd) ? file : file, args);
+      if (watched) { watched.error = failed; started.error.publish(watched); }
       process.nextTick(() => { this.emit('error', failed); this.emit('close', failed.errno, null); });
       return this;
     }
-    this.pid = started[0];
+    this.pid = ids[0];
     this.#running = true;
     let left = 1;
     const closed = () => { if (--left === 0) this.emit('close', this.exitCode, this.signalCode); };
-    this.stdio = started.slice(1).map((fd, i) => {
+    this.stdio = ids.slice(1).map((fd, i) => {
       if (fd < 0) return null;
       if (i === ipc) { channel = open(this, fd, advanced); this.on('newListener', (name) => { if (name === 'message') channel.listening(); }); return null; }
       const id = nextId(), socket = new net.Socket({ id, allowHalfOpen: i === 0 });
@@ -82,6 +88,7 @@ class ChildProcess extends EventEmitter {
       return socket;
     });
     [this.stdin, this.stdout, this.stderr] = this.stdio;
+    if (watched) started.end.publish(watched);
     process.nextTick(() => this.emit('spawn'));
     const wait = operation(FILE, WAIT, String(this.pid));
     this.#watch = operation.last();

@@ -174,7 +174,11 @@ function httpServerPreClose(server) {
   for (const state of [...server[kConnections] ?? []]) if (state.used) closeIdle(state);
   clearInterval(server[kConnectionsCheckingInterval]);
 }
-const closeIdle = ({ socket, parser }) => { if ((!socket._httpMessage || socket._httpMessage.finished) && !parser.busy && !socket.writableLength) socket.destroy(); };
+// What is still being sent of an answer that is complete goes out first.
+const closeIdle = ({ socket, parser }) => {
+  if ((socket._httpMessage && !socket._httpMessage.finished) || parser.busy) return;
+  if (socket.writableLength) socket.destroySoon(); else socket.destroy();
+};
 const serverMembers = {
   setTimeout(ms, callback) {
     this.timeout = ms;

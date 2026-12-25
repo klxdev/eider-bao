@@ -49,7 +49,9 @@ const bindContext = (callback) => {
     try { return callback.apply(this, args); } finally { context.now = before; }
   };
 };
-const internal = { operation, codeOf, FILE, context };
+// A callback that runs later; the hooks of node:async_hooks hear of it, if there are any.
+const watched = (type, resource, callback, once) => (internal.hooks ? internal.hooks.wrap(type, resource, bindContext(callback), once) : bindContext(callback));
+const internal = { operation, codeOf, FILE, context, hooks: null, modulesTraced: null };
 expose({ __bao_internal: internal });
 
 // Explicit resource management, which the engine does not have yet: core/typescript.ei turns
@@ -105,7 +107,7 @@ class Resources {
 Object.defineProperty(globalThis, '__bao_using', { value: () => new Resources() });
 
 // Timers and immediates. The event loop keeps the time and calls back with the id.
-const waiting = new Map();
+const waiting = new Map(), { apply } = Reflect;
 let lastId = 0;
 const callable = (name, callback) => {
   if (typeof callback !== 'function') throw checks.invalidType('callback', 'function', callback);
@@ -113,10 +115,10 @@ const callable = (name, callback) => {
 
 class Timeout {
   #id = ++lastId; #callback; #delay; #repeat; #args;
-  #ref = true; #cleared = false;
+  #ref = true; #cleared = false; #started = false;
 
   constructor(callback, delay, repeat, args) {
-    this.#callback = bindContext(callback);
+    this.#callback = watched('Timeout', this, callback, !repeat);
     this.#delay = delay;
     this.#repeat = repeat;
     this.#args = args;
@@ -126,22 +128,27 @@ class Timeout {
   refresh() {
     if (this.#cleared) return this;
     waiting.set(this.#id, this);
+    this.#started = true;
     startTimer(this.#id, this.#delay);
     if (!this.#ref) refTimer(this.#id, false);
     return this;
   }
+  // It goes on after an error that the program deals with.
   fire() {
-    if (!this.#repeat) waiting.delete(this.#id);
-    this.#callback.apply(this, this.#args);
-    if (this.#repeat) this.refresh();
+    this.#started = false;
+    try { apply(this.#callback, this, this.#args); } finally {
+      if (this.#repeat) this.refresh();
+      else if (!this.#started) waiting.delete(this.#id);
+    }
   }
   close() {
     this.#cleared = true;
-    if (waiting.delete(this.#id)) stopTimer(this.#id);
+    if (waiting.delete(this.#id)) { stopTimer(this.#id); internal.hooks?.drop(this); }
     return this;
   }
-  ref() { this.#ref = true; refTimer(this.#id, true); return this; }
-  unref() { this.#ref = false; refTimer(this.#id, false); return this; }
+  // Without a complaint on any other object: Node only sets a property there.
+  ref() { if (#ref in this) { this.#ref = true; refTimer(this.#id, true); } return this; }
+  unref() { if (#ref in this) { this.#ref = false; refTimer(this.#id, false); } return this; }
   hasRef() { return this.#ref; }
   get _destroyed() { return !waiting.has(this.#id); }
   [Symbol.dispose]() { this.close(); }
@@ -151,28 +158,39 @@ class Timeout {
 class Immediate {
   #id = ++lastId; #callback; #args; #ref = true;
   constructor(callback, args) {
-    this.#callback = bindContext(callback);
+    this.#callback = watched('Immediate', this, callback, true);
     this.#args = args;
     waiting.set(this.#id, this);
     queueImmediate(this.#id);
   }
   fire() {
     waiting.delete(this.#id);
-    this.#callback.apply(this, this.#args);
+    apply(this.#callback, this, this.#args);
   }
-  close() { waiting.delete(this.#id); }
-  // It runs in the next round in any case, so there is nothing to wait for.
-  ref() { this.#ref = true; return this; }
-  unref() { this.#ref = false; return this; }
+  close() { if (waiting.delete(this.#id)) internal.hooks?.drop(this); }
+  #keep(ref) { if (this.#ref !== ref) { this.#ref = ref; if (waiting.has(this.#id)) queueImmediate(this.#id, ref ? 2 : 1); } return this; }
+  ref() { return this.#keep(true); }
+  unref() { return this.#keep(false); }
+  get _destroyed() { return !waiting.has(this.#id); }
   hasRef() { return this.#ref; }
   [Symbol.dispose]() { this.close(); }
 }
 
-const addTimer = (name, repeat) => (callback, delay, ...args) => {
+// Said once per kind, but each time for a delay that is too long.
+const warned = new Set();
+const warnDelay = (delay) => {
+  if (delay === undefined || (delay >= 0 && delay < 1)) return;
+  delay *= 1;
+  const [kind, why] = delay > 2147483647 ? ['Overflow', 'does not fit into a 32-bit signed integer'] : delay < 0 ? ['Negative', 'is a negative number'] : Number.isNaN(delay) ? ['NaN', 'is not a number'] : [];
+  if (!kind || warned.has(kind)) return;
+  if (kind !== 'Overflow') warned.add(kind);
+  globalThis.process.emitWarning(`${delay} ${why}.\nTimeout duration was set to 1.`, `Timeout${kind}Warning`);
+};
+const addTimer = (name, repeat) => (callback, given, ...args) => {
   callable(name, callback);
-  delay = Math.trunc(Number(delay));
+  let delay = Math.trunc(Number(given));
   // As in Node: at least 1 ms, and a delay that does not fit in 32 bits is 1 ms too.
-  if (!(delay >= 1 && delay <= 2147483647)) delay = 1;
+  if (!(delay >= 1 && delay <= 2147483647)) { delay = 1; warnDelay(given); }
   return new Timeout(callback, delay, repeat, args);
 };
 const clearTimer = (timer) => {
