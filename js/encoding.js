@@ -60,6 +60,7 @@ class TextDecoder {
   get fatal() { return this.#fatal; }
   get ignoreBOM() { return this.#ignoreBOM; }
   decode(data, options) {
+    if (data !== undefined && !ArrayBuffer.isView(data) && !/^(Shared)?ArrayBuffer$/.test(__bao_kind(data) ?? '')) throw checks.invalidType('list', ['SharedArrayBuffer', 'ArrayBuffer', 'ArrayBufferView'], data);
     const stream = !!options?.stream, table = SINGLE_BYTE[this.#encoding];
     let bytes = data === undefined ? new Uint8Array(0) : (data?.buffer ?? data)?.detached ? new Uint8Array(0) : viewOf(data), text;
     if (!this.#more) { this.#started = false; this.#left = new Uint8Array(0); }

@@ -2,7 +2,7 @@
 const PART = { href: 0, origin: 1, protocol: 2, username: 3, password: 4, host: 5, hostname: 6, port: 7, pathname: 8, search: 9, hash: 10 };
 const isObject = (value) => (typeof value === 'object' && value !== null) || typeof value === 'function';
 
-const usv = (value) => `${value}`.toWellFormed();
+const usv = (value) => { if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return `${value}`.toWellFormed(); };
 const decodeForm = (text) => {
   text = text.replaceAll('+', ' ');
   if (!text.includes('%')) return text;
@@ -20,15 +20,44 @@ const decodeForm = (text) => {
 const encodeForm = (text) => encodeURIComponent(text.toWellFormed())
   .replace(/%20|[!'()~]/g, (c) => (c === '%20' ? '+' : `%${c.charCodeAt(0).toString(16).toUpperCase()}`));
 
+const wrongThis = (name) => checks.make(TypeError, 'ERR_INVALID_THIS', `Value of "this" must be of type ${name}`);
+// The iterators of Headers, FormData and URLSearchParams see what changes while they run.
+const listIterator = (name) => {
+  const lists = new WeakMap(), rest = (it) => it.read().slice(it.at).map(it.pick), prototype = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), {
+    next: { value: function next() {
+      const it = lists.get(this);
+      if (!it) throw wrongThis(`${name}Iterator`);
+      const list = it.read();
+      return it.at < list.length ? { value: it.pick(list[it.at++]), done: false } : { value: undefined, done: true };
+    }, writable: true, enumerable: true, configurable: true },
+    [Symbol.toStringTag]: { value: `${name} Iterator`, configurable: true },
+    [Symbol.for('nodejs.util.inspect.custom')]: { value: function (depth, options, inspect) {
+      const it = lists.get(this);
+      return !it ? this : depth < 0 ? '[Object]' : listed(`${name} Iterator {`, rest(it).map((one) => inspect(one, options)), options, '  }');
+    }, writable: true, configurable: true },
+  });
+  return (read, pick) => { const iterator = Object.create(prototype); lists.set(iterator, { read, pick, at: 0 }); return iterator; };
+};
+const listed = (start, items, { breakLength = 80 }, none) => {
+  if (!items.length) return start + none;
+  const long = items.reduce((sum, item) => sum + item.length + 2, -2) > breakLength || items.some((item) => item.includes('\n'));
+  return long ? `${start}\n  ${items.join(',\n  ')} }` : `${start} ${items.join(', ')} }`;
+};
+const pairOf = ([name, value]) => [name, value], nameOf = ([name]) => name, valueOf = ([, value]) => value;
+const queryIterator = listIterator('URLSearchParams');
+
+let attachParams, isURL;
 class URLSearchParams {
   #list = []; #url = null;
 
   constructor(init = '') {
     if (isObject(init)) {
-      if (init[Symbol.iterator] != null) {
-        for (const pair of init) {
-          const entry = [...pair];
-          if (entry.length !== 2) throw new TypeError('URLSearchParams: each entry must have a name and a value');
+      const iterate = init[Symbol.iterator];
+      if (iterate != null) {
+        if (typeof iterate !== 'function') throw checks.make(TypeError, 'ERR_ARG_NOT_ITERABLE', 'Query pairs must be iterable');
+        for (const pair of { [Symbol.iterator]: () => iterate.call(init) }) {
+          const entry = isObject(pair) && typeof pair[Symbol.iterator] === 'function' ? [...pair] : [];
+          if (entry.length !== 2) throw checks.make(TypeError, 'ERR_INVALID_TUPLE', 'Each query pair must be an iterable [name, value] tuple');
           this.#list.push(entry.map(usv));
         }
       } else {
@@ -51,60 +80,84 @@ class URLSearchParams {
     });
   }
   // The URL whose query this is, told of each change.
-  static attach(params, text, changed) {
-    params.#url = null;
-    params.#parse(text);
-    params.#url = changed;
+  static { attachParams = (params, text, changed) => { params.#url = null; params.#parse(text); params.#url = changed; }; }
+  static #of(it, args, ...names) {
+    if (!isObject(it) || !(#list in it)) throw wrongThis('URLSearchParams');
+    if (args < names.length) throw checks.missing(...names);
+    return it;
   }
   #changed() { this.#url?.(this.toString()); }
 
-  get size() { return this.#list.length; }
-  append(name, value) { this.#list.push([usv(name), usv(value)]); this.#changed(); }
-  delete(name, value) {
-    this.#list = this.#list.filter(([n, v]) => n !== usv(name) || (value !== undefined && v !== usv(value)));
+  get size() { return URLSearchParams.#of(this).#list.length; }
+  append(name, value) { URLSearchParams.#of(this, arguments.length, 'name', 'value').#list.push([usv(name), usv(value)]); this.#changed(); }
+  delete(name, value = undefined) {
+    URLSearchParams.#of(this, arguments.length, 'name');
+    name = usv(name);
+    if (value !== undefined) value = usv(value);
+    this.#list = this.#list.filter(([n, v]) => n !== name || (value !== undefined && v !== value));
     this.#changed();
   }
-  get(name) { return this.#list.find(([n]) => n === usv(name))?.[1] ?? null; }
-  getAll(name) { return this.#list.filter(([n]) => n === usv(name)).map(([, v]) => v); }
-  has(name, value) { return this.#list.some(([n, v]) => n === usv(name) && (value === undefined || v === usv(value))); }
+  get(name) { URLSearchParams.#of(this, arguments.length, 'name'); name = usv(name); return this.#list.find(([n]) => n === name)?.[1] ?? null; }
+  getAll(name) { URLSearchParams.#of(this, arguments.length, 'name'); name = usv(name); return this.#list.filter(([n]) => n === name).map(([, v]) => v); }
+  has(name, value = undefined) {
+    URLSearchParams.#of(this, arguments.length, 'name');
+    name = usv(name);
+    if (value !== undefined) value = usv(value);
+    return this.#list.some(([n, v]) => n === name && (value === undefined || v === value));
+  }
   set(name, value) {
-    const first = this.#list.find(([n]) => n === usv(name));
+    URLSearchParams.#of(this, arguments.length, 'name', 'value');
+    name = usv(name);
+    value = usv(value);
+    const first = this.#list.find(([n]) => n === name);
     if (first) {
-      first[1] = usv(value);
-      this.#list = this.#list.filter((entry) => entry === first || entry[0] !== usv(name));
+      first[1] = value;
+      this.#list = this.#list.filter((entry) => entry === first || entry[0] !== name);
     } else {
-      this.#list.push([usv(name), usv(value)]);
+      this.#list.push([name, value]);
     }
     this.#changed();
   }
-  sort() { this.#list.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)); this.#changed(); }
-  forEach(callback, self) { for (const [name, value] of this.#list) callback.call(self, value, name, this); }
-  *entries() { for (let i = 0; i < this.#list.length; i++) yield [...this.#list[i]]; }
-  *keys() { for (let i = 0; i < this.#list.length; i++) yield this.#list[i][0]; }
-  *values() { for (let i = 0; i < this.#list.length; i++) yield this.#list[i][1]; }
-  toString() { return this.#list.map(([name, value]) => `${encodeForm(name)}=${encodeForm(value)}`).join('&'); }
+  sort() { URLSearchParams.#of(this).#list.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)); this.#changed(); }
+  forEach(callback, self = undefined) {
+    URLSearchParams.#of(this);
+    checks.function(callback, 'callback');
+    for (let i = 0; i < this.#list.length; i++) callback.call(self, this.#list[i][1], this.#list[i][0], this);
+  }
+  entries() { URLSearchParams.#of(this); return queryIterator(() => this.#list, pairOf); }
+  keys() { URLSearchParams.#of(this); return queryIterator(() => this.#list, nameOf); }
+  values() { URLSearchParams.#of(this); return queryIterator(() => this.#list, valueOf); }
+  toString() { return URLSearchParams.#of(this).#list.map(([name, value]) => `${encodeForm(name)}=${encodeForm(value)}`).join('&'); }
+  [Symbol.for('nodejs.util.inspect.custom')](depth, options, inspect) {
+    URLSearchParams.#of(this);
+    if (depth < 0) return '[Object]';
+    return listed('URLSearchParams {', this.#list.map(([name, value]) => `${inspect(name, options)} => ${inspect(value, options)}`), options, '}');
+  }
   get [Symbol.toStringTag]() { return 'URLSearchParams'; }
 }
 Object.defineProperty(URLSearchParams.prototype, Symbol.iterator, { value: URLSearchParams.prototype.entries, writable: true, configurable: true });
-const attachParams = URLSearchParams.attach;
-delete URLSearchParams.attach;
+// What programs can list, as Web IDL has it.
+const listable = (target, names) => { for (const name of names) Object.defineProperty(target, name, { enumerable: true }); };
+listable(URLSearchParams.prototype, ['size', 'append', 'delete', 'get', 'getAll', 'has', 'set', 'sort', 'forEach', 'entries', 'keys', 'values', 'toString']);
 
 class URL {
   #parts; #params;
 
-  constructor(url, base) {
+  constructor(url, base = undefined) {
+    if (!arguments.length) throw checks.missing('url');
     this.#parts = __bao_url(String(url), base === undefined ? undefined : String(base));
-    if (!this.#parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: String(url) });
+    if (!this.#parts) throw Object.assign(checks.make(TypeError, 'ERR_INVALID_URL', 'Invalid URL'), { input: String(url) }, base !== undefined && { base: String(base) });
   }
-  static canParse(url, base) { return __bao_url(String(url), base === undefined ? undefined : String(base)) !== null; }
-  static parse(url, base) { return URL.canParse(url, base) ? new URL(url, base) : null; }
+  static canParse(url, base = undefined) { if (!arguments.length) throw checks.missing('url'); return __bao_url(String(url), base === undefined ? undefined : String(base)) !== null; }
+  static parse(url, base = undefined) { if (!arguments.length) throw checks.missing('url'); return URL.canParse(url, base) ? new URL(url, base) : null; }
 
   static {
     for (const [name, i] of Object.entries(PART)) {
       Object.defineProperty(this.prototype, name, {
         enumerable: true, configurable: true,
-        get() { return this.#parts[i]; },
-        set: name === 'origin' ? undefined : function (value) {
+        get: Object.getOwnPropertyDescriptor({ get [name]() { return URL.#of(this, name === 'href' || name === 'search').#parts[i]; } }, name).get,
+        set: name === 'origin' ? undefined : Object.getOwnPropertyDescriptor({ set [name](value) {
+          URL.#of(this);
           if (name === 'href') this.#parts = new URL(value).#parts;
           else {
             value = `${value}`;
@@ -115,9 +168,13 @@ class URL {
             this.#parts = __bao_url_set(this.#parts[0], i, value);
           }
           if (this.#params && (name === 'href' || name === 'search')) this.#attach();
-        },
+        } }, name).set,
       });
     }
+  }
+  static #of(it, method) {
+    if (!isObject(it) || !(#parts in it)) throw new TypeError(method ? 'Receiver must be an instance of class URL' : 'Cannot read private member #context from an object whose class did not declare it');
+    return it;
   }
   #attach() {
     attachParams(this.#params, this.#parts[PART.search], (query) => {
@@ -125,14 +182,24 @@ class URL {
     });
   }
   get searchParams() {
+    URL.#of(this);
     if (!this.#params) {
       this.#params = new URLSearchParams();
       this.#attach();
     }
     return this.#params;
   }
-  toString() { return this.#parts[0]; }
-  toJSON() { return this.#parts[0]; }
+  static { isURL = (value) => #parts in value; }
+  [Symbol.for('nodejs.util.inspect.custom')](depth, options, inspect) {
+    if (!isObject(this) || !(#parts in this)) throw wrongThis('URL');
+    if (typeof depth === 'number' && depth < 0) return this;
+    const { href, origin, protocol, username, password, host, hostname, port, pathname, search, searchParams, hash } = this, name = this.constructor?.name || 'URL';
+    return `${name} ${inspect({ href, origin, protocol, username, password, host, hostname, port, pathname, search, searchParams, hash }, options)}`;
+  }
+  toString() { return URL.#of(this, true).#parts[0]; }
+  toJSON() { return URL.#of(this, true).#parts[0]; }
   get [Symbol.toStringTag]() { return 'URL'; }
 }
+listable(URL.prototype, ['searchParams', 'toString', 'toJSON']);
+listable(URL, ['canParse', 'parse']);
 expose({ URL, URLSearchParams });

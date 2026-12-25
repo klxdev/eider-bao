@@ -171,3 +171,5 @@ module.exports = {
   channel, hasSubscribers: (name) => channels.get(name)?.deref()?.hasSubscribers ?? false, subscribe: (name, listener) => channel(name).subscribe(listener), tracingChannel,
   unsubscribe: (name, listener) => channel(name).unsubscribe(listener), boundedChannel: (from) => new BoundedChannel(from), Channel, BoundedChannel,
 };
+// console has nothing to tell before somebody can listen.
+globalThis.__bao_internal.consoleChannels = Object.fromEntries(['log', 'warn', 'error', 'info', 'debug'].map((name) => [name, module.exports.channel(`console.${name}`)]));

@@ -1529,10 +1529,10 @@ const connect = (authority, options, listener) => {
   return session;
 };
 Object.defineProperty(connect, Symbol.for('nodejs.util.promisify.custom'), {
-  value: (authority, options) => new Promise((resolve, reject) => {
+  value: { connect: (authority, options) => new Promise((resolve, reject) => {
     const session = connect(authority, options, () => { session.removeListener('error', reject); resolve(session); });
     session.once('error', reject);
-  }),
+  }) }.connect,
 });
 
 // ---- Servers

@@ -77,7 +77,7 @@ class Interface extends EventEmitter {
     };
   }
 }
-Object.defineProperty(Interface.prototype.question, require('util').promisify.custom, { value(query, options) { return new Promise((resolve) => this.question(query, options ?? {}, resolve)); } });
+Object.defineProperty(Interface.prototype.question, require('util').promisify.custom, { value: { question(query, options) { return new Promise((resolve) => this.question(query, options ?? {}, resolve)); } }.question });
 const write = (stream, text, callback) => { const more = stream?.write(text); if (callback) process.nextTick(callback); return more ?? true; };
 module.exports = {
   Interface, createInterface: (...args) => new Interface(...args),

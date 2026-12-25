@@ -1,8 +1,6 @@
 // node:path, for POSIX.
-const check = (path, name = 'path') => {
-  if (typeof path !== 'string') throw Object.assign(new TypeError(`The "${name}" argument must be of type string. Received ${path === null ? 'null' : typeof path}`), { code: 'ERR_INVALID_ARG_TYPE' });
-  return path;
-};
+const { check: checks } = globalThis.__bao_internal;
+const check = (path, name = 'path') => (typeof path === 'string' ? path : checks.string(path, name));
 const squash = (path, absolute) => {
   const out = [];
   for (const part of path.split('/')) {
@@ -30,8 +28,8 @@ const resolve = (...parts) => {
   for (let i = parts.length - 1; i >= 0 && !path.startsWith('/'); i--) {
     if (check(parts[i], `paths[${i}]`) !== '') path = path ? `${parts[i]}/${path}` : parts[i];
   }
-  if (!path.startsWith('/')) path = `${process.cwd()}/${path}`;
-  return `/${squash(path, true)}`;
+  if (!path.startsWith('/')) { const at = process.cwd(); if (at) path = `${at}/${path}`; }
+  return path.startsWith('/') ? `/${squash(path, true)}` : squash(path, false) || '.';
 };
 const dirname = (path) => {
   const trimmed = check(path).replace(/(?!^)\/+$/, ''), at = trimmed.lastIndexOf('/');
@@ -39,7 +37,7 @@ const dirname = (path) => {
   return at < 0 ? '.' : trimmed.slice(0, at) || '/';
 };
 const basename = (path, suffix) => {
-  if (suffix !== undefined && check(path) === suffix) return '';
+  if (suffix !== undefined && check(suffix, 'suffix') === check(path)) return '';
   const name = check(path).replace(/\/+$/, '').split('/').at(-1);
   return suffix && name !== suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
 };
@@ -55,7 +53,8 @@ const parse = (path) => {
   const dir = path.replace(/\/+$/, '').includes('/') ? dirname(path) : root;
   return { root, dir, base, ext, name: ext ? base.slice(0, -ext.length) : base };
 };
-const format = ({ dir, root = '', base, name = '', ext = '' }) => {
+const format = (path) => {
+  const { dir, root = '', base, name = '', ext = '' } = checks.object(path, 'pathObject');
   const file = base || `${name}${ext && !ext.startsWith('.') ? '.' : ''}${ext}`;
   return !dir ? root + file : dir === root ? dir + file : `${dir}/${file}`;
 };

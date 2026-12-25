@@ -1014,4 +1014,4 @@ for (const [name, first] of [['ReadStream', ReadStream], ['WriteStream', WriteSt
 for (const name of Object.keys(SPREAD)) {
   Object.defineProperty(callbacks[name], Symbol.for('nodejs.util.promisify.custom'), { value: (...args) => later(formOf(name, 'callback'))(...args) });
 }
-Object.defineProperty(callbacks.exists, Symbol.for('nodejs.util.promisify.custom'), { value: (path) => new Promise((done) => { callbacks.exists(path, done); }) });
+Object.defineProperty(callbacks.exists, Symbol.for('nodejs.util.promisify.custom'), { value: { exists: (path) => new Promise((done) => { callbacks.exists(path, done); }) }.exists });

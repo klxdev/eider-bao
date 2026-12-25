@@ -5,6 +5,7 @@
 #include <JavaScriptCore/ControlFlowProfiler.h>
 #include <JavaScriptCore/FunctionHasExecutedCache.h>
 #include <JavaScriptCore/AbstractModuleRecord.h>
+#include <JavaScriptCore/BigIntObject.h>
 #include <JavaScriptCore/BuiltinNames.h>
 #include <JavaScriptCore/CallData.h>
 #include <JavaScriptCore/CallFrame.h>
@@ -17,14 +18,19 @@
 #include <JavaScriptCore/JSArrayBufferView.h>
 #include <JavaScriptCore/JSCInlines.h>
 #include <JavaScriptCore/JSGenericTypedArrayViewInlines.h>
+#include <JavaScriptCore/JSMapIterator.h>
 #include <JavaScriptCore/JSONObject.h>
 #include <JavaScriptCore/JSPromise.h>
 #include <JavaScriptCore/JSSourceCode.h>
+#include <JavaScriptCore/JSSetIterator.h>
+#include <JavaScriptCore/JSSetIteratorInlines.h>
 #include <JavaScriptCore/JSString.h>
 #include <JavaScriptCore/JSTypedArrays.h>
 #include <JavaScriptCore/ObjectConstructor.h>
 #include <JavaScriptCore/ParserError.h>
+#include <JavaScriptCore/ProxyObject.h>
 #include <JavaScriptCore/SourceCode.h>
+#include <JavaScriptCore/SymbolObject.h>
 #include <JavaScriptCore/TopExceptionScope.h>
 #include <wtf/FileSystem.h>
 #include <wtf/CryptographicallyRandomNumber.h>
@@ -701,6 +707,96 @@ JSC_DEFINE_HOST_FUNCTION(names, (JSGlobalObject* globalObject, CallFrame* callFr
     MarkedArgumentBuffer all;
     for (auto& name : found)
         all.append(name.isSymbol() ? JSValue(Symbol::create(vm, static_cast<SymbolImpl&>(*name.impl()))) : JSValue(jsString(vm, name.string())));
+    RELEASE_AND_RETURN(scope, JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), all)));
+}
+
+// __bao_kind(value): what an object is, whatever its prototype and its tag say; undefined for a plain one
+JSC_DEFINE_HOST_FUNCTION(kind, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto* object = callFrame->argument(0).getObject();
+    auto name = [&](ASCIILiteral text) { return JSValue::encode(jsNontrivialString(vm, text)); };
+    if (!object)
+        return JSValue::encode(jsUndefined());
+    switch (object->type()) {
+    case JSFunctionType: case InternalFunctionType: return name("Function"_s);
+    case BooleanObjectType: return name("Boolean"_s);
+    case NumberObjectType: return name("Number"_s);
+    case StringObjectType: case DerivedStringObjectType: return name("String"_s);
+    case ErrorInstanceType: return name("Error"_s);
+    case DirectArgumentsType: case ScopedArgumentsType: case ClonedArgumentsType: return name("Arguments"_s);
+    case ArrayType: case DerivedArrayType: return name("Array"_s);
+    case ArrayBufferType: return uncheckedDowncast<JSArrayBuffer>(object)->isShared() ? name("SharedArrayBuffer"_s) : name("ArrayBuffer"_s);
+    case DataViewType: return name("DataView"_s);
+    case ModuleNamespaceObjectType: return name("Module"_s);
+    case RegExpObjectType: return name("RegExp"_s);
+    case JSDateType: return name("Date"_s);
+    case ProxyObjectType: return name("Proxy"_s);
+    case JSGeneratorType: case JSAsyncGeneratorType: return name("Generator"_s);
+    case JSMapIteratorType: return name("Map Iterator"_s);
+    case JSSetIteratorType: return name("Set Iterator"_s);
+    case JSPromiseType: return name("Promise"_s);
+    case JSMapType: return name("Map"_s);
+    case JSSetType: return name("Set"_s);
+    case JSWeakMapType: return name("WeakMap"_s);
+    case JSWeakSetType: return name("WeakSet"_s);
+    default: break;
+    }
+    if (isTypedArrayType(object->type()))
+        return name("TypedArray"_s);
+    if (dynamicDowncast<SymbolObject>(object))
+        return name("Symbol"_s);
+    if (dynamicDowncast<BigIntObject>(object))
+        return name("BigInt"_s);
+    return JSValue::encode(jsUndefined());
+}
+
+// __bao_inside(value): what a program cannot see: [kind, …]. 1: a proxy, its target and handler,
+// or null for both; 2: a promise, its state and its result; 3: an iterator of a map and 4: of a
+// set, whether it gives entries, and what is left.
+JSC_DEFINE_HOST_FUNCTION(inside, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSValue value = callFrame->argument(0);
+    MarkedArgumentBuffer all;
+    auto rest = [&](int kind, auto* old) {
+        using Iterator = std::remove_pointer_t<decltype(old)>;
+        // A copy, as reading moves it.
+        auto* copy = Iterator::create(vm, old->structure(), old->iteratedObject(), old->kind());
+        for (auto field : { Iterator::Field::Entry, Iterator::Field::Storage }) {
+            if (JSValue value = old->internalField(field).get())
+                copy->internalField(field).set(vm, copy, value);
+        }
+        all.append(jsNumber(kind));
+        all.append(jsBoolean(old->kind() == IterationKind::Entries));
+        return copy;
+    };
+    if (auto* proxy = dynamicDowncast<ProxyObject>(value)) {
+        all.append(jsNumber(1));
+        all.append(proxy->isRevoked() ? jsNull() : JSValue(proxy->target()));
+        all.append(proxy->isRevoked() ? jsNull() : proxy->handler());
+    } else if (auto* promise = dynamicDowncast<JSPromise>(value)) {
+        all.append(jsNumber(2));
+        all.append(jsNumber(static_cast<int>(promise->status())));
+        all.append(promise->status() == JSPromise::Status::Pending ? jsUndefined() : promise->result());
+    } else if (auto* iterator = dynamicDowncast<JSMapIterator>(value)) {
+        auto* copy = rest(3, iterator);
+        for (auto next = copy->nextWithAdvance(vm); next.key; next = copy->nextWithAdvance(vm)) {
+            if (copy->kind() != IterationKind::Values)
+                all.append(next.key);
+            if (copy->kind() != IterationKind::Keys)
+                all.append(next.value);
+        }
+    } else if (auto* iterator = dynamicDowncast<JSSetIterator>(value)) {
+        auto* copy = rest(4, iterator);
+        for (JSValue next = copy->nextWithAdvance(vm); next; next = copy->nextWithAdvance(vm)) {
+            all.append(next);
+            if (copy->kind() == IterationKind::Entries)
+                all.append(next);
+        }
+    } else
+        return JSValue::encode(jsUndefined());
     RELEASE_AND_RETURN(scope, JSValue::encode(constructArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), all)));
 }
 
@@ -1578,6 +1674,8 @@ void GlobalObject::finishCreation(VM& vm)
     add("__bao_mock"_s, mockModule, 1);
     add("__bao_coverage"_s, coverage, 0);
     add("__bao_names"_s, names, 1);
+    add("__bao_inside"_s, inside, 1);
+    add("__bao_kind"_s, kind, 1);
     add("__bao_context"_s, asyncContext, 0);
     add("__bao_set_context"_s, setAsyncContext, 1);
     add("__bao_require_module"_s, requireModule, 1);

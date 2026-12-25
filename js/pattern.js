@@ -200,14 +200,28 @@ const splitPattern = (text) => {
   return out;
 };
 
+// The members that are given, read in the order of their names.
+const readParts = (input) => {
+  const out = {};
+  for (const name of ['baseURL', 'hash', 'hostname', 'password', 'pathname', 'port', 'protocol', 'search', 'username']) { const value = input[name]; if (value !== undefined) out[name] = String(value); }
+  return out;
+};
 class URLPattern {
   #parts = {};
-  constructor(input = {}, base, options) {
-    if (isObject(base) && options === undefined) [base, options] = [undefined, base];
+  static #of(it) { if (!isObject(it) || !(#parts in it)) throw new TypeError('Illegal invocation'); return it; }
+  static #input(input, base) {
+    if (input !== undefined && input !== null && typeof input !== 'string' && !isObject(input)) throw checks.invalidType('input', ['string', 'object'], input);
+    if (base !== undefined) checks.string(base, 'baseURL');
+  }
+  constructor(input = {}, base = undefined, options = undefined) {
+    if ((isObject(base) || base === null) && options === undefined) [base, options] = [undefined, base];
+    URLPattern.#input(input, base);
+    if (options != null) checks.object(options, 'options', { functions: true });
+    input ??= {};
     let init;
     if (isObject(input)) {
       if (base !== undefined) patternFail('a base goes with a string only');
-      init = { ...input };
+      init = readParts(input);
       base = init.baseURL;
     } else {
       init = splitPattern(String(input));
@@ -238,6 +252,7 @@ class URLPattern {
     let values;
     if (isObject(input)) {
       if (base !== undefined) patternFail('a base goes with a string only');
+      input = readParts(input);
       let from = {};
       if (input.baseURL !== undefined) { try { from = URLPattern.values(new URL(input.baseURL)); } catch { return null; } }
       const order = ['protocol', 'hostname', 'port', 'pathname', 'search', 'hash'], given = order.findIndex((part) => input[part] !== undefined);
@@ -256,25 +271,32 @@ class URLPattern {
   static values(url) {
     return { protocol: url.protocol.slice(0, -1), username: url.username, password: url.password, hostname: url.hostname, port: url.port, pathname: url.pathname, search: url.search.slice(1), hash: url.hash.slice(1) };
   }
-  test(input = {}, base) {
+  test(input = {}, base = undefined) {
+    URLPattern.#of(this);
+    URLPattern.#input(input, base);
+    input ??= {};
     const found = this.#match(input, base);
     return !!found && PARTS.every((part) => this.#parts[part].regexp.test(found.values[part]));
   }
-  exec(input = {}, base) {
+  exec(input = {}, base = undefined) {
+    URLPattern.#of(this);
+    URLPattern.#input(input, base);
+    input ??= {};
     const found = this.#match(input, base);
     if (!found) return null;
-    const out = { inputs: found.inputs };
-    for (const part of PARTS) {
+    const out = {};
+    for (const part of ['hash', 'hostname', 'inputs', 'password', 'pathname', 'port', 'protocol', 'search', 'username']) {
+      if (part === 'inputs') { out.inputs = found.inputs; continue; }
       const { regexp, names } = this.#parts[part], match = regexp.exec(found.values[part]);
       if (!match) return null;
-      out[part] = { input: found.values[part], groups: Object.fromEntries(names.map((name, i) => [name, match[i + 1]])) };
+      out[part] = { groups: Object.fromEntries(names.map((name, i) => [name, match[i + 1]])), input: found.values[part] };
     }
     return out;
   }
-  get hasRegExpGroups() { return PARTS.some((part) => this.#parts[part].hasRegExp); }
-  get [Symbol.toStringTag]() { return 'URLPattern'; }
+  get hasRegExpGroups() { return PARTS.some((part) => URLPattern.#of(this).#parts[part].hasRegExp); }
   static {
-    for (const part of PARTS) Object.defineProperty(this.prototype, part, { get() { return this.#parts[part].text; }, enumerable: true, configurable: true });
+    for (const part of PARTS) Object.defineProperty(this.prototype, part, { get() { return URLPattern.#of(this).#parts[part].text; }, enumerable: true, configurable: true });
+    Object.defineProperty(this.prototype, Symbol.toStringTag, { value: 'URLPattern', configurable: true });
   }
 }
 

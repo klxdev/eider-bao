@@ -5,6 +5,31 @@ const READ = 12; // host/host.h
 const isatty = (fd) => Number.isInteger(fd) && fd >= 0 && __bao_system(`tty${fd}`) === true;
 
 // Reads when somebody wants to know, and keeps the program alive only while somebody listens.
+// How many bits a terminal has for colours, by what it says of itself.
+const NAMED = { eterm: 4, cons25: 4, console: 4, cygwin: 4, dtterm: 4, gnome: 4, hurd: 4, jfbterm: 4, konsole: 4, kterm: 4, mlterm: 4, mosh: 24, putty: 4, st: 4, 'rxvt-unicode-24bit': 24, terminator: 24, 'xterm-kitty': 24 };
+let warned = false;
+const colorDepth = (env = process.env) => {
+  if (env.FORCE_COLOR !== undefined) {
+    const depth = { '': 4, 1: 4, true: 4, 2: 8, 3: 24 }[env.FORCE_COLOR];
+    if (depth && !warned && (env.NODE_DISABLE_COLORS || env.NO_COLOR)) { warned = true; process.emitWarning(`The '${env.NO_COLOR ? 'NO_COLOR' : 'NODE_DISABLE_COLORS'}' env is ignored due to the 'FORCE_COLOR' env being set.`); }
+    return depth ?? 1;
+  }
+  if (env.NODE_DISABLE_COLORS || env.NO_COLOR || env.TERM === 'dumb') return 1;
+  if (env.TMUX) return 24;
+  if ('TF_BUILD' in env && 'AGENT_NAME' in env) return 4;
+  if ('CI' in env) return ['CIRCLECI', 'GITEA_ACTIONS', 'GITHUB_ACTIONS'].some((name) => name in env) ? 24 : ['APPVEYOR', 'BUILDKITE', 'DRONE', 'GITLAB_CI', 'TRAVIS'].some((name) => name in env) || env.CI_NAME === 'codeship' ? 8 : 1;
+  if ('TEAMCITY_VERSION' in env) return /^(9\.(0*[1-9]\d*)\.|\d{2,}\.)/.test(env.TEAMCITY_VERSION) ? 4 : 1;
+  switch (env.TERM_PROGRAM) {
+    case 'iTerm.app': return !env.TERM_PROGRAM_VERSION || /^[0-2]\./.test(env.TERM_PROGRAM_VERSION) ? 8 : 24;
+    case 'HyperTerm': case 'MacTerm': return 24;
+    case 'Apple_Terminal': return 8;
+  }
+  if (env.COLORTERM === 'truecolor' || env.COLORTERM === '24bit') return 24;
+  const term = env.TERM?.toLowerCase() ?? '';
+  if (/truecolor/.test(term)) return 24;
+  if (/^xterm-256/.test(term) || /256/.test(term)) return 8;
+  return NAMED[term] ?? (/ansi|color|linux|direct|^con\d*x\d|^rxvt|^screen|^xterm|^vt100|^vt220/.test(term) || env.COLORTERM ? 4 : 1);
+};
 class ReadStream extends Readable {
   #id = 0; #held = true;
   constructor(fd) {
@@ -50,8 +75,7 @@ class WriteStream extends Writable {
   get rows() { return this.isTTY ? 24 : undefined; }
   getWindowSize() { return [this.columns, this.rows]; }
   getColorDepth(env = process.env) {
-    if (env.NO_COLOR || env.TERM === 'dumb') return 1;
-    return /^(truecolor|24bit)$/.test(env.COLORTERM) ? 24 : /256/.test(env.TERM) ? 8 : 4;
+    return colorDepth(env);
   }
   hasColors(count = 16, env) { return count <= 2 ** this.getColorDepth(isNaN(count) ? count : env); }
   #control(text, callback) { return this.write(text, callback); }
@@ -68,3 +92,4 @@ class WriteStream extends Writable {
   }
 }
 module.exports = { isatty, ReadStream, WriteStream };
+Object.defineProperty(module.exports, 'colorDepth', { value: colorDepth });

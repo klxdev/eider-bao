@@ -2272,43 +2272,6 @@
  "url/historical.any.js": [
   "searchParams on location object"
  ],
- "url/idlharness.any.js": [
-  "URL interface object length",
-  "URL interface: attribute hash",
-  "URL interface: attribute host",
-  "URL interface: attribute hostname",
-  "URL interface: attribute href",
-  "URL interface: attribute origin",
-  "URL interface: attribute password",
-  "URL interface: attribute pathname",
-  "URL interface: attribute port",
-  "URL interface: attribute protocol",
-  "URL interface: attribute search",
-  "URL interface: attribute searchParams",
-  "URL interface: attribute username",
-  "URL interface: calling canParse(USVString, optional USVString) on new URL(\"http://foo\") with too few arguments must throw TypeError",
-  "URL interface: calling parse(USVString, optional USVString) on new URL(\"http://foo\") with too few arguments must throw TypeError",
-  "URL interface: operation canParse(USVString, optional USVString)",
-  "URL interface: operation parse(USVString, optional USVString)",
-  "URL interface: operation toJSON()",
-  "URL interface: stringifier",
-  "URLSearchParams interface: attribute size",
-  "URLSearchParams interface: calling append(USVString, USVString) on new URLSearchParams(\"hi=there&thank=you\") with too few arguments must throw TypeError",
-  "URLSearchParams interface: calling delete(USVString, optional USVString) on new URLSearchParams(\"hi=there&thank=you\") with too few arguments must throw TypeError",
-  "URLSearchParams interface: calling get(USVString) on new URLSearchParams(\"hi=there&thank=you\") with too few arguments must throw TypeError",
-  "URLSearchParams interface: calling getAll(USVString) on new URLSearchParams(\"hi=there&thank=you\") with too few arguments must throw TypeError",
-  "URLSearchParams interface: calling has(USVString, optional USVString) on new URLSearchParams(\"hi=there&thank=you\") with too few arguments must throw TypeError",
-  "URLSearchParams interface: calling set(USVString, USVString) on new URLSearchParams(\"hi=there&thank=you\") with too few arguments must throw TypeError",
-  "URLSearchParams interface: iterable<USVString, USVString>",
-  "URLSearchParams interface: operation append(USVString, USVString)",
-  "URLSearchParams interface: operation delete(USVString, optional USVString)",
-  "URLSearchParams interface: operation get(USVString)",
-  "URLSearchParams interface: operation getAll(USVString)",
-  "URLSearchParams interface: operation has(USVString, optional USVString)",
-  "URLSearchParams interface: operation set(USVString, USVString)",
-  "URLSearchParams interface: operation sort()",
-  "URLSearchParams interface: stringifier"
- ],
  "url/url-setters.any.js?exclude=(file|javascript|mailto)": [
   "URL: Setting <a:/>.search = '\u0000\u0001\t\n\r\u001f !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~Éé' UTF-8 percent encoding with the query encode set. Tabs and newlines are removed.",
   "URL: Setting <foo:///some/path>.pathname = '' Non-special URLs with an empty host can have their paths erased",
@@ -2318,9 +2281,6 @@
  ],
  "url/urlsearchparams-constructor.any.js": [
   "URLSearchParams constructor, DOMException as argument"
- ],
- "urlpattern/urlpattern-constructor.any.js": [
-  "Test unclosed token"
  ],
  "urlpattern/urlpattern.any.js": [
   "Pattern: [\"(café)://foo\"] Inputs: undefined",

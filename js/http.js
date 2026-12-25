@@ -13,6 +13,8 @@ const blobParts = (parts, options, what) => {
     return (part.buffer ?? part).detached ? new Uint8Array(0) : viewOf(part);
   });
 };
+const showParts = (name, value, parts, options, inspect) => `${name} ${inspect(Object.fromEntries(parts.map((part) => [part, value[part]])), options)}`;
+const CUSTOM = Symbol.for('nodejs.util.inspect.custom');
 class Blob {
   #bytes; #type; #read = null;
   constructor(parts = undefined, options = undefined) {
@@ -38,6 +40,7 @@ class Blob {
   async arrayBuffer() { return this.#bytes.slice().buffer; }
   stream() { return streamOf(this.#bytes); }
   textStream() { return this.stream().pipeThrough(new TextDecoderStream()); }
+  [CUSTOM](depth, options, inspect) { return depth < 0 ? '[Blob]' : showParts('Blob', this, ['size', 'type'], options, inspect); }
   get [Symbol.toStringTag]() { return 'Blob'; }
 }
 const { bytes: blobBytes, give: giveBlob, defer: deferBlob } = Blob;
@@ -52,29 +55,17 @@ class File extends Blob {
     if (parts === undefined) throw new TypeError('File: the parts must be a list');
     super(parts, options);
     this.#name = `${name}`.toWellFormed();
-    this.#modified = options?.lastModified === undefined ? Date.now() : Math.trunc(Number(options.lastModified)) || 0;
+    const modified = options?.lastModified;
+    this.#modified = modified === undefined ? Date.now() : Math.trunc(+modified) || 0;
   }
   get name() { return this.#name; }
   get lastModified() { return this.#modified; }
   get webkitRelativePath() { return ''; }
+  [CUSTOM](depth, options, inspect) { return depth < 0 ? '[File]' : showParts('File', this, ['size', 'type', 'name', 'lastModified'], options, inspect); }
   get [Symbol.toStringTag]() { return 'File'; }
 }
 for (const name of ['name', 'lastModified']) Object.defineProperty(File.prototype, name, { enumerable: true });
 
-// The iterators of Headers, FormData and URLSearchParams see what changes while they run.
-const listIterator = (name) => {
-  const lists = new WeakMap(), prototype = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), {
-    next: { value: function next() {
-      const it = lists.get(this);
-      if (!it) throw new TypeError(`this is not a ${name} Iterator`);
-      const list = it.read();
-      return it.at < list.length ? { value: it.pick(list[it.at++]), done: false } : { value: undefined, done: true };
-    }, writable: true, enumerable: true, configurable: true },
-    [Symbol.toStringTag]: { value: `${name} Iterator`, configurable: true },
-  });
-  return (read, pick) => { const iterator = Object.create(prototype); lists.set(iterator, { read, pick, at: 0 }); return iterator; };
-};
-const pairOf = ([name, value]) => [name, value], nameOf = ([name]) => name, valueOf = ([, value]) => value;
 const formIterator = listIterator('FormData'), headersIterator = listIterator('Headers');
 
 class FormData {
@@ -99,6 +90,11 @@ class FormData {
   entries() { return formIterator(() => this.#list, pairOf); }
   keys() { return formIterator(() => this.#list, nameOf); }
   values() { return formIterator(() => this.#list, valueOf); }
+  [CUSTOM](depth, options, inspect) {
+    const shown = {};
+    for (const [name, value] of this.#list) shown[name] = !Object.hasOwn(shown, name) ? value : [shown[name], value].flat();
+    return `FormData ${inspect(shown, { ...options, depth: options.depth ?? depth })}`;
+  }
   get [Symbol.toStringTag]() { return 'FormData'; }
 }
 Object.defineProperty(FormData.prototype, Symbol.iterator, { value: FormData.prototype.entries, writable: true, configurable: true });
@@ -144,7 +140,7 @@ const checkValue = (value) => {
   return value;
 };
 class Headers {
-  #map = new Map(); #cookies = []; #fixed = false;
+  #map = new Map(); #cookies = []; #fixed = false; #names = {};
   constructor(init) {
     if (init === undefined) return;
     if (!isObject(init)) throw new TypeError('Headers: expected an object or a list of pairs');
@@ -152,6 +148,7 @@ class Headers {
     if (#map in init && iterate === Headers.prototype.entries) {
       this.#map = new Map(init.#map);
       this.#cookies = [...init.#cookies];
+      this.#names = { ...init.#names };
     } else if (iterate != null) {
       for (const pair of { [Symbol.iterator]: () => iterate.call(init) }) {
         const entry = [...pair];
@@ -161,9 +158,9 @@ class Headers {
     } else {
       const list = [];
       for (const key of Reflect.ownKeys(init)) {
-        if (Object.getOwnPropertyDescriptor(init, key)?.enumerable) list.push([checkName(key), checkValue(init[key])]);
+        if (Object.getOwnPropertyDescriptor(init, key)?.enumerable) list.push([checkName(key), checkValue(init[key]), key]);
       }
-      for (const [name, value] of list) this.#add(name, value);
+      for (const [name, value, given] of list) { this.#names[name] ??= given; this.#add(name, value); }
     }
   }
   // Those of a response that came from elsewhere cannot be changed.
@@ -186,8 +183,9 @@ class Headers {
     const old = this.#map.get(name);
     this.#map.set(name, old === undefined ? value : `${old}${name === 'cookie' ? '; ' : ', '}${value}`);
   }
-  append(name, value) { name = checkName(name); value = checkValue(value); this.#change(); this.#add(name, value); }
-  delete(name) { name = checkName(name); this.#change(); this.#map.delete(name); if (name === 'set-cookie') this.#cookies = []; }
+  // How the program wrote it, which is for those who look at it.
+  append(name, value) { const given = `${name}`; name = checkName(name); value = checkValue(value); this.#change(); this.#names[name] ??= given; this.#add(name, value); }
+  delete(name) { name = checkName(name); this.#change(); this.#map.delete(name); delete this.#names[name]; if (name === 'set-cookie') this.#cookies = []; }
   get(name) {
     name = checkName(name);
     if (name === 'set-cookie') return this.#cookies.length ? this.#cookies.join(', ') : null;
@@ -196,9 +194,11 @@ class Headers {
   getSetCookie() { return [...this.#cookies]; }
   has(name) { name = checkName(name); return name === 'set-cookie' ? this.#cookies.length > 0 : this.#map.has(name); }
   set(name, value) {
+    const given = `${name}`;
     name = checkName(name);
     value = checkValue(value);
     this.#change();
+    this.#names[name] = given;
     if (name === 'set-cookie') this.#cookies = [value];
     else this.#map.set(name, value);
   }
@@ -208,6 +208,11 @@ class Headers {
   entries() { return headersIterator(() => this.#sorted(), pairOf); }
   keys() { return headersIterator(() => this.#sorted(), nameOf); }
   values() { return headersIterator(() => this.#sorted(), valueOf); }
+  [CUSTOM](depth, options, inspect) {
+    const shown = Object.fromEntries(Array.from(this.#map, ([name, value]) => [this.#names[name] ?? name, value]));
+    if (this.#cookies.length) shown[this.#names['set-cookie'] ?? 'set-cookie'] = this.#cookies.length > 1 ? [...this.#cookies] : this.#cookies[0];
+    return `Headers ${inspect(shown, { ...options, depth: options.depth ?? depth })}`;
+  }
   get [Symbol.toStringTag]() { return 'Headers'; }
 }
 Object.defineProperty(Headers.prototype, Symbol.iterator, { value: Headers.prototype.entries, writable: true, configurable: true });
@@ -458,6 +463,7 @@ class Request extends Body {
     copyBody(this, copy);
     return copy;
   }
+  [CUSTOM](depth, options, inspect) { return depth < 0 ? '[Request]' : showParts('Request', this, ['method', 'url', 'headers', 'destination', 'referrer', 'referrerPolicy', 'mode', 'credentials', 'cache', 'redirect', 'integrity', 'keepalive', 'signal'], options, inspect); }
   get [Symbol.toStringTag]() { return 'Request'; }
 }
 const parsePeer = (text) => {
@@ -603,6 +609,7 @@ class Response extends Body {
     copyBody(this, copy);
     return copy;
   }
+  [CUSTOM](depth, options, inspect) { return depth < 0 ? '[Response]' : showParts('Response', this, ['status', 'statusText', 'headers', 'body', 'bodyUsed', 'ok', 'redirected', 'type', 'url'], options, inspect); }
   get [Symbol.toStringTag]() { return 'Response'; }
 }
 const makeResponse = Response.make, headOf = Response.head;
@@ -639,7 +646,7 @@ Object.defineProperties(URL, {
     objectURLs.set(url, blob);
     return url;
   }, writable: true, enumerable: true, configurable: true },
-  revokeObjectURL: { value(url) { objectURLs.delete(`${url}`); }, writable: true, enumerable: true, configurable: true },
+  revokeObjectURL: { value(url) { if (!arguments.length) throw internal.check.missing('url'); objectURLs.delete(`${url}`); }, writable: true, enumerable: true, configurable: true },
 });
 internal.resolveObjectURL = (url) => { const blob = objectURLs.get(`${url}`); return blob && giveBlob(blobBytes(blob), blob.type); };
 const localResponse = ({ method }, url) => {

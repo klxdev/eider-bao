@@ -762,8 +762,8 @@ class ReadableStreamBYOBReader {
       if (!view.byteLength) throw new TypeError('ReadableStreamBYOBReader: the view is empty');
       if (!view.buffer.byteLength) throw new TypeError('ReadableStreamBYOBReader: the buffer is empty');
       if (view.buffer.detached) throw new TypeError('ReadableStreamBYOBReader: the buffer is detached');
-      if (!min) throw new TypeError('ReadableStreamBYOBReader: min must not be 0');
-      if (min > (view instanceof DataView ? view.byteLength : view.length)) throw new RangeError('ReadableStreamBYOBReader: min is more than the view holds');
+      if (!min) throw checks.invalidValue('options.min', min, 'must be a positive integer');
+      if (min > (view instanceof DataView ? view.byteLength : view.length)) throw checks.outOfRange('options.min', `<= ${view instanceof DataView ? view.byteLength : view.length}`, min);
       if (!this.#r.s) throw released();
     } catch (error) { return rejectedWith(error); }
     const { s } = this.#r;

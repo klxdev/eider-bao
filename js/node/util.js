@@ -1,158 +1,125 @@
 // node:util
-const { inspect: show, format, check, isA } = globalThis.__bao_internal;
-const custom = Symbol.for('nodejs.util.inspect.custom');
-const inspect = (value, options, ...old) => {
-  if (typeof options === 'boolean') options = { depth: old[0] }; // showHidden, depth, colors
-  const depth = options?.depth === null ? Infinity : options?.depth ?? 2;
-  return show(value, { ...options, depth, breakLength: options?.breakLength ?? 80 });
-};
-inspect.custom = custom;
-inspect.defaultOptions = { depth: 2, colors: false };
-inspect.colors = Object.fromEntries(Object.entries({
-  reset: [0, 0], bold: [1, 22], dim: [2, 22], italic: [3, 23], underline: [4, 24], blink: [5, 25], inverse: [7, 27], hidden: [8, 28], strikethrough: [9, 29],
-  black: [30, 39], red: [31, 39], green: [32, 39], yellow: [33, 39], blue: [34, 39], magenta: [35, 39], cyan: [36, 39], white: [37, 39], gray: [90, 39], grey: [90, 39],
-  redBright: [91, 39], greenBright: [92, 39], yellowBright: [93, 39], blueBright: [94, 39], magentaBright: [95, 39], cyanBright: [96, 39], whiteBright: [97, 39],
-  bgBlack: [40, 49], bgRed: [41, 49], bgGreen: [42, 49], bgYellow: [43, 49], bgBlue: [44, 49], bgMagenta: [45, 49], bgCyan: [46, 49], bgWhite: [47, 49],
-}));
-inspect.styles = { special: 'cyan', number: 'yellow', string: 'green', name: undefined };
-const colorful = (stream) => {
-  const { FORCE_COLOR, NO_COLOR, NODE_DISABLE_COLORS } = process.env;
-  if (FORCE_COLOR !== undefined) return FORCE_COLOR !== '0' && FORCE_COLOR !== 'false';
-  return !!stream?.isTTY && !NO_COLOR && !NODE_DISABLE_COLORS;
-};
-const styleText = (names, text, { validateStream = true, stream = process.stdout } = {}) => {
+const internal = globalThis.__bao_internal;
+const { inspect, format, formatWith, check, kindOf, withoutColors, colorful } = internal;
+const isDeepEqual = require('bao:equal');
+
+const HEX = /^#(?:([\da-f])([\da-f])([\da-f])|([\da-f]{2})([\da-f]{2})([\da-f]{2}))$/i;
+const styleText = (names, text, options) => {
+  check.string(text, 'text');
+  if (options !== undefined) check.object(options, 'options');
+  const { validateStream = true, stream = process.stdout } = options ?? {};
+  check.boolean(validateStream, 'options.validateStream');
+  if (validateStream && !(stream instanceof ReadableStream || stream instanceof WritableStream || (stream !== null && typeof stream === 'object' && (stream._readableState || stream._writableState || (typeof stream.write === 'function' && typeof stream.on === 'function') || (typeof stream.pipe === 'function' && typeof stream.on === 'function'))))) throw check.invalidType('stream', ['ReadableStream', 'WritableStream', 'Stream'], stream);
   const plain = validateStream && !colorful(stream);
-  for (const name of [names].flat().toReversed()) {
+  let before = '', after = '', inner = text;
+  for (const name of [names].flat()) {
     if (name === 'none') continue;
-    const hex = /^#(?:([\da-f])([\da-f])([\da-f])|([\da-f]{2})([\da-f]{2})([\da-f]{2}))$/i.exec(name)?.slice(1).filter(Boolean);
-    if (hex) { if (!plain) text = `\x1b[38;2;${hex.map((part) => parseInt(part.length === 1 ? part + part : part, 16)).join(';')}m${text}\x1b[39m`; continue; }
-    const style = Object.hasOwn(inspect.colors, name) ? inspect.colors[name] : undefined;
-    if (!style) throw Object.assign(new TypeError(`The argument 'format' must be one of the known styles. Received '${name}'`), { code: 'ERR_INVALID_ARG_VALUE' });
-    if (!plain) text = `\x1b[${style[0]}m${text}\x1b[${style[1]}m`;
+    const hex = typeof name === 'string' && HEX.exec(name)?.slice(1).filter(Boolean);
+    if (!hex && typeof name === 'string' && name.startsWith('#')) throw check.invalidValue('format', name, 'must be a valid hex color (#RGB or #RRGGBB)');
+    const [on, off] = hex ? [`38;2;${hex.map((part) => parseInt(part.length === 1 ? part + part : part, 16)).join(';')}`, 39] : inspect.colors[name] ?? check.oneOf(name, 'format', Object.getOwnPropertyNames(inspect.colors));
+    const start = `\x1b[${on}m`, end = `\x1b[${off}m`, parts = inner.split(end), last = parts.length > 1 && parts.at(-1) === '' ? end + parts.pop() : '';
+    // What ends inside the text begins again after it. Bold and dim have one end for both.
+    inner = parts.join(on === 1 || on === 2 ? end + start : start) + last;
+    before += start;
+    after = end + after;
   }
-  return text;
+  return plain ? text : before + inner + after;
 };
 
-const promisify = (run) => {
-  if (typeof run !== 'function') throw Object.assign(new TypeError('The "original" argument must be of type function.'), { code: 'ERR_INVALID_ARG_TYPE' });
-  if (run[promisify.custom]) return run[promisify.custom];
+const promisify = (original) => {
+  check.function(original, 'original');
+  const own = original[promisify.custom];
+  if (own) { check.function(own, 'util.promisify.custom'); return Object.defineProperty(own, promisify.custom, { value: own, enumerable: false, writable: false, configurable: true }); }
+  const names = original[internal.resultNames];
   const promised = function (...args) {
-    return new Promise((resolve, reject) => run.call(this, ...args, (error, ...values) => (error ? reject(error) : resolve(values[0]))));
+    return new Promise((resolve, reject) => {
+      const result = Reflect.apply(original, this, [...args, (error, ...values) => (error ? reject(error) : resolve(names && values.length > 1 ? Object.fromEntries(names.map((name, i) => [name, values[i]])) : values[0]))]);
+      if (kindOf(result) === 'Promise') process.emitWarning('Calling promisify on a function that returns a Promise is likely a mistake.', 'DeprecationWarning', 'DEP0174');
+    });
   };
-  return Object.defineProperties(Object.setPrototypeOf(promised, Object.getPrototypeOf(run)), Object.getOwnPropertyDescriptors(run));
+  Object.setPrototypeOf(promised, Object.getPrototypeOf(original));
+  Object.defineProperty(promised, promisify.custom, { value: promised, enumerable: false, writable: false, configurable: true });
+  return Object.defineProperties(promised, Object.getOwnPropertyDescriptors(original));
 };
 promisify.custom = Symbol.for('nodejs.util.promisify.custom');
 const sleep = require('timers/promises');
-Object.defineProperty(setTimeout, promisify.custom, { value: sleep.setTimeout, configurable: true });
-Object.defineProperty(setImmediate, promisify.custom, { value: sleep.setImmediate, configurable: true });
-const callbackify = (run) => function (...args) {
-  const callback = args.pop();
-  run.apply(this, args).then((value) => process.nextTick(callback, null, value), (error) => process.nextTick(callback, error ?? new Error('Promise was rejected with a falsy value')));
+Object.defineProperty(setTimeout, promisify.custom, { get: () => sleep.setTimeout, enumerable: true, configurable: true });
+Object.defineProperty(setImmediate, promisify.custom, { get: () => sleep.setImmediate, enumerable: true, configurable: true });
+const callbackify = (original) => {
+  check.function(original, 'original');
+  const run = function (...args) {
+    const last = args.pop();
+    check.function(last, 'last argument');
+    const callback = last.bind(this);
+    Reflect.apply(original, this, args).then((value) => process.nextTick(callback, null, value), (error) => {
+      if (!error) error = Object.assign(check.make(Error, 'ERR_FALSY_VALUE_REJECTION', 'Promise was rejected with falsy value'), { reason: error });
+      process.nextTick(callback, error);
+    });
+  };
+  const properties = Object.getOwnPropertyDescriptors(original);
+  if (typeof properties.length?.value === 'number') properties.length.value++;
+  if (typeof properties.name?.value === 'string') properties.name.value += 'Callbackified';
+  return Object.defineProperties(run, properties);
 };
 const inherits = (Type, Parent) => {
-  check.function(Type, 'ctor');
-  check.function(Parent, 'superCtor');
+  if (Type === undefined || Type === null) throw check.invalidType('ctor', 'Function', Type);
+  if (Parent === undefined || Parent === null) throw check.invalidType('superCtor', 'Function', Parent);
   if (Parent.prototype === undefined) throw check.invalidType('superCtor.prototype', 'Object', Parent.prototype);
   Object.defineProperty(Type, 'super_', { value: Parent, writable: true, configurable: true });
   Object.setPrototypeOf(Type.prototype, Parent.prototype);
 };
 const warned = new Set();
-const deprecate = (run, message, code) => {
+const deprecate = (run, message, code, { modifyPrototype = true } = {}) => {
+  if (code !== undefined) check.string(code, 'code');
   let done = false;
   const wrapper = function (...args) {
-    if (!done && !(code && warned.has(code)) && !process.noDeprecation) process.emitWarning(message, 'DeprecationWarning', code);
-    done = true;
-    warned.add(code);
-    return new.target ? Reflect.construct(run, args, new.target) : run.apply(this, args);
+    if (!done && !process.noDeprecation) {
+      done = true;
+      if (code === undefined || !warned.has(code)) process.emitWarning(message, 'DeprecationWarning', code, wrapper);
+      if (code !== undefined) warned.add(code);
+    }
+    return new.target ? Reflect.construct(run, args, new.target) : Reflect.apply(run, this, args);
   };
-  Object.setPrototypeOf(wrapper, run);
-  if (run.prototype) wrapper.prototype = run.prototype;
+  if (modifyPrototype) {
+    Object.setPrototypeOf(wrapper, run);
+    if (run.prototype) wrapper.prototype = run.prototype;
+    Object.defineProperty(wrapper, 'length', Object.getOwnPropertyDescriptor(run, 'length'));
+  }
   return wrapper;
 };
-const debuglog = (section) => {
-  const enabled = new RegExp(`(^|,)(${section}|\\*)(,|$)`, 'i').test(process.env.NODE_DEBUG ?? '');
-  return Object.assign((...args) => { if (enabled) process.stderr.write(`${section.toUpperCase()} ${process.pid}: ${format(...args)}\n`); }, { enabled });
+const debuglog = (section, made) => {
+  let enabled, told = false;
+  section = section.toUpperCase();
+  const isOn = () => (enabled ??= (process.env.NODE_DEBUG ?? '').split(',').some((one) => new RegExp(`^${one.trim().replace(/[|\\{}()[\]^$+?.]/g, '\\$&').replaceAll('*', '.*')}$`, 'i').test(section)));
+  const log = (...args) => {
+    if (!isOn()) return;
+    if (!told && typeof made === 'function') { told = true; made(log); }
+    process.stderr.write(formatWith({ colors: colorful(process.stderr) }, ['%s %s: %s\n', section, String(process.pid), formatWith({ colors: colorful(process.stderr) }, args)]));
+  };
+  return Object.defineProperty(log, 'enabled', { get: isOn, configurable: true, enumerable: true });
 };
 
 const tag = (value) => Object.prototype.toString.call(value).slice(8, -1);
-const typed = (name) => (value) => ArrayBuffer.isView(value) && !(value instanceof DataView) && value[Symbol.toStringTag] === name;
+const typedName = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+const ofKind = (...kinds) => (value) => kinds.includes(kindOf(value));
 const types = {
-  isKeyObject: (value) => !!globalThis.__bao_internal.keyObjects?.isKey(value),
-  isCryptoKey: (value) => globalThis.__bao_internal.keys.isWebKey(value),
-  isDate: (v) => isA(v, Date), isRegExp: (v) => isA(v, RegExp), isMap: (v) => isA(v, Map), isSet: (v) => isA(v, Set), isPromise: (v) => isA(v, Promise),
-  isWeakMap: (v) => isA(v, WeakMap), isWeakSet: (v) => isA(v, WeakSet), isNativeError: (v) => Error.isError?.(v) ?? v instanceof Error, isDataView: (v) => v instanceof DataView,
-  isArrayBuffer: (v) => isA(v, ArrayBuffer), isAnyArrayBuffer: (v) => isA(v, ArrayBuffer) || tag(v) === 'SharedArrayBuffer', isSharedArrayBuffer: (v) => tag(v) === 'SharedArrayBuffer',
-  isTypedArray: (v) => ArrayBuffer.isView(v) && !(v instanceof DataView), isArrayBufferView: ArrayBuffer.isView,
-  isAsyncFunction: (v) => typeof v === 'function' && /^Async/.test(tag(v)), isGeneratorFunction: (v) => typeof v === 'function' && /GeneratorFunction$/.test(tag(v)),
-  isGeneratorObject: (v) => tag(v) === 'Generator', isMapIterator: (v) => tag(v) === 'Map Iterator', isSetIterator: (v) => tag(v) === 'Set Iterator', isModuleNamespaceObject: (v) => tag(v) === 'Module',
-  isNumberObject: (v) => isA(v, Number), isStringObject: (v) => isA(v, String), isBooleanObject: (v) => isA(v, Boolean), isSymbolObject: (v) => isA(v, Symbol), isBigIntObject: (v) => isA(v, BigInt),
-  isBoxedPrimitive: (v) => [Number, String, Boolean, Symbol, BigInt].some((Type) => isA(v, Type)), isArgumentsObject: (v) => tag(v) === 'Arguments', isProxy: () => false, isExternal: () => false,
+  isKeyObject: (value) => !!internal.keyObjects?.isKey(value), isCryptoKey: (value) => internal.keys.isWebKey(value),
+  isDate: ofKind('Date'), isRegExp: ofKind('RegExp'), isMap: ofKind('Map'), isSet: ofKind('Set'), isPromise: ofKind('Promise'), isWeakMap: ofKind('WeakMap'), isWeakSet: ofKind('WeakSet'), isNativeError: ofKind('Error'), isDataView: ofKind('DataView'),
+  isArrayBuffer: ofKind('ArrayBuffer'), isAnyArrayBuffer: ofKind('ArrayBuffer', 'SharedArrayBuffer'), isSharedArrayBuffer: ofKind('SharedArrayBuffer'), isTypedArray: ofKind('TypedArray'), isArrayBufferView: ArrayBuffer.isView,
+  isAsyncFunction: (v) => typeof v === 'function' && kindOf(v) !== 'Proxy' && /^Async/.test(tag(v)), isGeneratorFunction: (v) => typeof v === 'function' && kindOf(v) !== 'Proxy' && /GeneratorFunction$/.test(tag(v)),
+  isGeneratorObject: ofKind('Generator'), isMapIterator: ofKind('Map Iterator'), isSetIterator: ofKind('Set Iterator'), isModuleNamespaceObject: ofKind('Module'),
+  isNumberObject: ofKind('Number'), isStringObject: ofKind('String'), isBooleanObject: ofKind('Boolean'), isSymbolObject: ofKind('Symbol'), isBigIntObject: ofKind('BigInt'),
+  isBoxedPrimitive: ofKind('Number', 'String', 'Boolean', 'Symbol', 'BigInt'), isArgumentsObject: ofKind('Arguments'), isProxy: ofKind('Proxy'), isExternal: () => false, isEventTarget: (value) => value instanceof EventTarget,
 };
-for (const name of ['Uint8', 'Uint8Clamped', 'Uint16', 'Uint32', 'Int8', 'Int16', 'Int32', 'Float16', 'Float32', 'Float64', 'BigInt64', 'BigUint64']) types[`is${name}Array`] = typed(`${name}Array`);
-
-// Whether two values are the same all the way down; `loose` compares primitives with ==.
-const isDeepEqual = (a, b, loose = false, seen = new Map()) => {
-  if (Object.is(a, b) || (loose && (a == b || (a !== a && b !== b)))) return true;
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
-  if (!loose && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-  if (tag(a) !== tag(b) || Array.isArray(a) !== Array.isArray(b)) return false;
-  if (types.isKeyObject(a) && !(types.isKeyObject(b) && globalThis.__bao_internal.keyObjects.same(a, b))) return false;
-  if (seen.get(a) === b) return true;
-  seen.set(a, b);
-  const same = (x, y) => isDeepEqual(x, y, loose, seen);
-  if (isA(a, Date) && b instanceof Date) { if (!Object.is(+a, +b)) return false; }
-  else if (isA(a, RegExp)) { if (String(a) !== String(b) || a.lastIndex !== b.lastIndex) return false; }
-  else if (a instanceof Error) { if (a.message !== b.message || a.name !== b.name || !same(a.cause, b.cause) || !same(a.errors, b.errors)) return false; }
-  else if (types.isBoxedPrimitive(a)) { try { if (!Object.is(a.valueOf(), b.valueOf())) return false; } catch { return false; } } // one that only has the prototype
-  else if (isA(a, ArrayBuffer)) return same(new Uint8Array(a), new Uint8Array(b));
-  else if (isA(a, Set) || isA(a, Map)) {
-    if (a.size !== b.size) return false;
-    const rest = [...b];
-    for (const item of a) {
-      if (isA(a, Set) ? b.has(item) : b.has(item[0]) && same(item[1], b.get(item[0]))) continue;
-      const at = rest.findIndex((other) => !(isA(a, Set) ? a.has(other) : a.has(other[0])) && same(item, other));
-      if (at < 0) return false;
-      rest.splice(at, 1);
-    }
-  } else if (a instanceof WeakMap || a instanceof WeakSet || a instanceof Promise) return false;
-  if ((Array.isArray(a) || types.isTypedArray(a)) && a.length !== b.length) return false;
-  if (types.isTypedArray(a) && a.length > 64) { // listing the names of all is slow; only a small one is looked at for more properties
-    for (let i = 0; i < a.length; i++) if (!(Object.is(a[i], b[i]) || (loose && a[i] === b[i]))) return false;
-    if (a.length > 65536) return true;
-  }
-  const keys = (v) => [...Object.keys(v), ...(loose ? [] : Object.getOwnPropertySymbols(v).filter((key) => Object.prototype.propertyIsEnumerable.call(v, key)))];
-  const mine = keys(a);
-  return mine.length === keys(b).length && mine.every((key) => Object.prototype.propertyIsEnumerable.call(b, key) && same(a[key], b[key]));
-};
-
-// Whether `a` has all that `b` has; arrays and sets may have more in between.
-const isPartialDeepEqual = (a, b, seen = new Map()) => {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || tag(a) !== tag(b) || Array.isArray(a) !== Array.isArray(b)) return false;
-  if (seen.get(a) === b) return true;
-  seen.set(a, b);
-  const same = (x, y) => isPartialDeepEqual(x, y, seen);
-  if (isA(a, Map)) { for (const [key, value] of b) if (!(a.has(key) ? same(a.get(key), value) : [...a].some(([k, v]) => isDeepEqual(k, key) && same(v, value)))) return false; } else if (isA(a, Set)) {
-    const left = [...a];
-    for (const item of b) { const at = left.findIndex((one) => same(one, item)); if (at < 0) return false; left.splice(at, 1); }
-  } else if (Array.isArray(a) || types.isTypedArray(a) || types.isAnyArrayBuffer(a) || a instanceof DataView) { // the same order
-    if (types.isAnyArrayBuffer(a)) return same(new Uint8Array(a), new Uint8Array(b));
-    if (a instanceof DataView) return same(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), new Uint8Array(b.buffer, b.byteOffset, b.byteLength));
-    let at = 0;
-    for (let i = 0; i < b.length; i++) { while (at < a.length && !same(a[at], b[i])) at++; if (at++ >= a.length) return false; }
-    return Object.keys(b).slice(b.length).every((key) => Object.hasOwn(a, key) && same(a[key], b[key]));
-  } else if (isA(a, Date) || isA(a, RegExp) || types.isBoxedPrimitive(a) || a instanceof WeakMap || a instanceof WeakSet || a instanceof Promise) { if (!isDeepEqual(a, b)) return false; } else if (a instanceof Error && (a.message !== b.message || a.name !== b.name)) return false;
-  for (const key of [...Object.keys(b), ...Object.getOwnPropertySymbols(b).filter((one) => Object.prototype.propertyIsEnumerable.call(b, one))]) if (!(key in a) || !same(a[key], b[key])) return false;
-  return true;
-};
+for (const name of ['Uint8', 'Uint8Clamped', 'Uint16', 'Uint32', 'Int8', 'Int16', 'Int32', 'Float16', 'Float32', 'Float64', 'BigInt64', 'BigUint64']) types[`is${name}Array`] = (value) => kindOf(value) === 'TypedArray' && typedName.call(value) === `${name}Array`;
 const parseEnv = (text) => {
   check.string(text, 'content');
   const out = { __proto__: null };
-  for (const { name, value } of globalThis.__bao_internal.parseEnvFile(text)) out[name] = value;
+  for (const { name, value } of internal.parseEnvFile(text)) out[name] = value;
   return out;
 };
 const convertProcessSignalToExitCode = (name) => {
-  const { SIGNALS } = globalThis.__bao_internal;
+  const { SIGNALS } = internal;
   if (typeof name !== 'string' || !(name in SIGNALS)) throw check.invalidValue('signalCode', name, `must be one of: ${Object.keys(SIGNALS).map((one) => `'${one}'`).join(', ')}`);
   return 128 + SIGNALS[name];
 };
@@ -172,12 +139,38 @@ const getCallSites = (count = 8, options) => {
 };
 
 const { getSystemErrorName, getSystemErrorMessage, getSystemErrorMap } = require('bao:errno');
-module.exports = {
-  getSystemErrorName, getSystemErrorMessage, getSystemErrorMap,
-  isPartialDeepStrictEqual: (a, b) => isPartialDeepEqual(a, b), parseEnv, convertProcessSignalToExitCode, getCallSites, inspect, format, formatWithOptions: (options, ...args) => format(...args), promisify, callbackify, inherits, _extend: (target, source) => (source !== null && typeof source === 'object' ? Object.assign(target, source) : target), deprecate, debuglog, debug: debuglog, types, styleText,
-  isDeepStrictEqual: (a, b) => isDeepEqual(a, b), stripVTControlCharacters: (text) => String(text).replace(/[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g, ''),
-  toUSVString: (text) => String(text).toWellFormed(), aborted: (signal) => new Promise((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true }))),
-  TextEncoder, TextDecoder, isArray: Array.isArray,
+const _errnoException = (errno, syscall, original) => {
+  const code = getSystemErrorName(errno), message = original ? `${syscall} ${code} ${original}` : `${syscall} ${code}`;
+  const error = new Error(message);
+  Error.captureStackTrace(error, _errnoException);
+  return Object.assign(error, { errno, code, syscall });
 };
-globalThis.__bao_internal.isPartialDeepEqual = isPartialDeepEqual;
-Object.defineProperty(globalThis.__bao_internal, 'isDeepEqual', { value: isDeepEqual, configurable: true });
+const _exceptionWithHostPort = (errno, syscall, address, port, additional) => {
+  const code = getSystemErrorName(errno), place = port && port > 0 ? ` ${address}:${port}` : address ? ` ${address}` : '';
+  const error = Object.assign(new Error(`${syscall} ${code}${place}${additional ? ` - Local (${additional})` : ''}`), { errno, code, syscall, address });
+  if (port) error.port = port;
+  Error.captureStackTrace(error, _exceptionWithHostPort);
+  return error;
+};
+const aborted = async (signal, resource) => {
+  if (signal === undefined) throw check.invalidType('signal', 'AbortSignal', signal);
+  check.signal(signal, 'signal');
+  if (resource === null || (typeof resource !== 'object' && typeof resource !== 'function')) throw check.invalidType('resource', 'Object', resource);
+  if (signal.aborted) return;
+  await new Promise((resolve) => {
+    // Nobody waits for it any more once `resource` is gone.
+    const held = new WeakRef(resource);
+    signal.addEventListener('abort', () => { if (held.deref()) resolve(); }, { once: true });
+  });
+};
+module.exports = {
+  _errnoException, _exceptionWithHostPort, getSystemErrorName, getSystemErrorMessage, getSystemErrorMap, parseEnv, convertProcessSignalToExitCode, getCallSites, inspect, format,
+  formatWithOptions(options, ...args) { check.object(options, 'inspectOptions', { array: true }); return formatWith(options, args); },
+  promisify, callbackify, inherits, deprecate, debuglog, debug: debuglog, types, styleText, aborted,
+  _extend: deprecate((target, source) => (source !== null && typeof source === 'object' ? Object.assign(target, source) : target), 'The `util._extend` API is deprecated. Please use Object.assign() instead.', 'DEP0060'),
+  isArray: deprecate(Array.isArray, 'The `util.isArray` API is deprecated. Please use `Array.isArray()` instead.', 'DEP0044'),
+  isDeepStrictEqual: (a, b, skipPrototype) => isDeepEqual(a, b, skipPrototype ? 'bare' : 'strict'),
+  isPartialDeepStrictEqual: (a, b) => isDeepEqual(a, b, 'partial'),
+  stripVTControlCharacters(text) { check.string(text, 'str'); return withoutColors(text); },
+  toUSVString: (text) => String(text).toWellFormed(), TextEncoder, TextDecoder,
+};

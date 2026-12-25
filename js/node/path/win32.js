@@ -1,16 +1,20 @@
 // node:path/win32: paths with drives and backslashes, for programs that handle those of Windows.
 const posix = require('path');
-const check = (path, name = 'path') => {
-  if (typeof path !== 'string') throw Object.assign(new TypeError(`The "${name}" argument must be of type string. Received ${path === null ? 'null' : typeof path}`), { code: 'ERR_INVALID_ARG_TYPE' });
-  return path;
-};
+const { check: checks } = globalThis.__bao_internal;
+const check = (path, name = 'path') => (typeof path === 'string' ? path : checks.string(path, name));
 const slash = (c) => c === '/' || c === '\\';
+// Names that stand for a device in every directory.
+const reserved = (path, colon) => colon > 0 && /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\xb9\xb2\xb3])$/i.test(path.slice(0, colon));
 // { device: 'C:' or '\\\\server\\share', absolute, end: where the rest starts, unc }
+const NAMES = 2;
 const rootOf = (path, devices = false) => {
   if (slash(path[0])) {
     const unc = /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)/.exec(path);
     if (unc) {
-      if (devices && (unc[1] === '.' || unc[1] === '?')) return { device: `\\\\${unc[1]}`, absolute: true, end: 4, unc: true, length: 4 };
+      if (devices && (unc[1] === '.' || unc[1] === '?')) {
+        const name = path.slice(4, path.indexOf(':') + 1), own = devices === NAMES && reserved(name, name.length - 1), end = own ? 4 + name.length : 4;
+        return { device: own ? `\\\\?\\${name}` : `\\\\${unc[1]}`, absolute: true, end, unc: true, length: 4 };
+      }
       const end = unc[0].length;
       return { device: `\\\\${unc[1]}\\${unc[2]}`, absolute: true, end, unc: true, length: end + (slash(path[end]) ? 1 : 0) };
     }
@@ -20,6 +24,8 @@ const rootOf = (path, devices = false) => {
     const absolute = slash(path[2]);
     return { device: path.slice(0, 2), absolute, end: absolute ? 3 : 2, length: absolute ? 3 : 2 };
   }
+  const colon = path.indexOf(':');
+  if (devices === NAMES && reserved(path, colon)) return { device: path.slice(0, colon + 1), absolute: false, end: colon + 1, length: 0 };
   return { device: '', absolute: false, end: 0, length: 0 };
 };
 const squash = (path, absolute) => {
@@ -36,7 +42,7 @@ const isAbsolute = (path) => { check(path); return slash(path[0]) || (/^[a-z]:/i
 const normalize = (path) => {
   if (check(path) === '') return '.';
   if (path.length === 1) return slash(path) ? '\\' : path;
-  const { device, absolute, end, unc } = rootOf(path, true);
+  const { device, absolute, end, unc } = rootOf(path, NAMES);
   if (unc && end >= path.length) return `${device}\\`;
   let tail = squash(path.slice(end), absolute);
   if (!tail && !absolute) tail = '.';
@@ -46,6 +52,7 @@ const normalize = (path) => {
     if (/^[a-z]:/i.test(tail)) return `.\\${tail}`;
     if (/:([\\/]|$)/.test(path)) return `.\\${tail}`;
   }
+  if (reserved(path, path.indexOf(':'))) return `.\\${device}${tail}`;
   return absolute ? `${device}\\${tail}` : `${device}${tail}`;
 };
 const join = (...parts) => {
@@ -55,6 +62,7 @@ const join = (...parts) => {
   // Only a first part that starts with exactly two may name a server.
   const [first] = all, lead = /^[\\/]*/.exec(first)[0].length;
   if (!(lead === 2 && first.length > 2) && slash(joined[0])) joined = `\\${joined.replace(/^[\\/]+/, '')}`;
+  if (joined.split('\\').some((part) => reserved(part, part.indexOf(':')))) return joined.replaceAll('/', '\\');
   return normalize(joined);
 };
 const resolve = (...parts) => {
@@ -84,7 +92,7 @@ const dirname = (path) => {
   return path.slice(0, length + at) || '.';
 };
 const basename = (path, suffix) => {
-  if (suffix !== undefined && check(path) === suffix) return '';
+  if (suffix !== undefined && check(suffix, 'suffix') === check(path)) return '';
   const name = check(path).replace(/^[a-z]:/i, '').replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
   return suffix && name !== suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
 };
@@ -105,7 +113,8 @@ const parse = (path) => {
   const ext = /(?!^)\.[^.]*$/.exec(base === '..' ? '' : base)?.[0] ?? '';
   return { root, dir: at > 0 ? path.slice(0, length + at) : root, base, ext, name: ext ? base.slice(0, -ext.length) : base };
 };
-const format = ({ dir, root = '', base, name = '', ext = '' }) => {
+const format = (path) => {
+  const { dir, root = '', base, name = '', ext = '' } = checks.object(path, 'pathObject');
   const file = base || `${name}${ext && !ext.startsWith('.') ? '.' : ''}${ext}`;
   return !dir ? root + file : dir === root ? dir + file : `${dir}\\${file}`;
 };
