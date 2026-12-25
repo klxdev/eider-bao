@@ -64,7 +64,9 @@ fs.appendFileSync(at('stream'), '!');
 console.log(await blob.text().catch(({ name }) => name));
 
 fs.cpSync(at('src'), at('copy'), { recursive: true, preserveTimestamps: true });
-console.log(fs.statSync(at('copy', 'deep')).mtimeMs === fs.statSync(at('src', 'deep')).mtimeMs);
+// Whole milliseconds: a time in seconds, as a double, does not hold every nanosecond.
+const copied = [at('copy', 'deep'), at('src', 'deep')].map((name) => Math.round(fs.statSync(name).mtimeMs));
+console.log(Math.abs(copied[0] - copied[1]) <= 1);
 say(() => fs.cpSync(at('src'), at('copy'), { recursive: true, force: false, errorOnExist: true }));
 using directory = fs.opendirSync(at('src'));
 const names = [];

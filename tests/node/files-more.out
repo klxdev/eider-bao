@@ -49,6 +49,6 @@ TypeError ERR_INVALID_ARG_TYPE The "options.fd" property must be of type number 
 TypeError ERR_INVALID_ARG_TYPE The "options.fs.open" property must be of type function. Received type number (1)
 9 text/plain some text text
 NotReadableError
-false
+true
 SystemError ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (ROOT/copy already exists) ROOT/copy
 [ 'a.js', 'b.ts', 'deep' ]
