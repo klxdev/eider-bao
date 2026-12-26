@@ -84,6 +84,16 @@ the servers taking turns.
 
 With one CPU the event loop now reads plain requests, runs the handler and sends the answers itself
 (`host/direct.cpp`), so nothing is handed from thread to thread. What is not plain goes on in the connection's
-task as before: bodies that come in parts, streams, files, WebSockets, TLS and HTTP/2. This holds only if the
-process may use exactly one CPU (`taskset`, a cpuset); a container's CPU quota does not count. With all CPUs
+task as before: bodies that come in parts, streams, files, WebSockets, TLS and HTTP/2. This holds if the
+process may use only one CPU (`taskset`, `docker run --cpuset-cpus=0`), or the time of one at most (`docker run
+--cpus=1`, a CPU limit of 1 in Kubernetes). With all CPUs
 nothing changed: 279,521 against 273,194 requests a second.
+
+With a quota of one CPU (`cpu.max` of 100000 100000, as `docker run --cpus=1` sets it), all 8 CPUs to be seen and
+h2load on them too. Median of 3 runs of 2 seconds:
+
+| Server | 64 connections | CPU per request | 256 connections | CPU per request |
+|---|---:|---:|---:|---:|
+| bao 0.0.2 | 49,749 req/s | 20.5 us | 48,143 req/s | 21.9 us |
+| bao, now | 157,253 req/s | 6.4 us | 152,480 req/s | 6.7 us |
+| node 26.14 | 74,072 req/s | 13.6 us | 63,794 req/s | 15.8 us |

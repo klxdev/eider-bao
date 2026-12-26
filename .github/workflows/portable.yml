@@ -91,6 +91,13 @@ jobs:
           chmod +x bao hello
           docker run --rm -v "$PWD/hello:/hello:ro" "${{ matrix.image }}" /hello world | tee /dev/stderr | grep -qx 'compiled world ca978112'
           docker run --rm -v "$PWD/bao:/bao:ro" "${{ matrix.image }}" /bao -e 'console.log(process.version, new Intl.DateTimeFormat("ja-JP", { dateStyle: "full", timeZone: "Asia/Tokyo" }).format(0))'
+          # With the time of one CPU the event loop serves HTTP itself (host/direct.cpp), and only that says that a stopping server closes.
+          echo 'const s = Bao.serve({ port: 0, async fetch() { setTimeout(() => s.stop()); await new Promise(r => setTimeout(r, 200)); return new Response("x"); } }); const r = await fetch(`http://127.0.0.1:${s.port}`); console.log(await r.text(), r.headers.get("connection"));' > stop.mjs
+          serve() { docker run --rm "$@" -v "$PWD:/here:ro" "${{ matrix.image }}" /here/bao /here/stop.mjs | tee /dev/stderr; }
+          [ "$(serve --cpus=1)" = 'x close' ]
+          [ "$(serve --cpus=0.5)" = 'x close' ]
+          [ "$(serve --cpuset-cpus=0)" = 'x close' ]
+          [ "$(serve)" = 'x null' ]
   publish:
     needs: start
     runs-on: ubuntu-24.04

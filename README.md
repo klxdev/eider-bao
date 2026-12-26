@@ -16,7 +16,7 @@ $ curl -fsSL https://raw.githubusercontent.com/klxdev/eider-bao/main/install.sh 
 ```
 
 This puts `bao` into `~/.bao/bin` and says how to add that to your `PATH`. Run it again for a newer
-version; `| sh -s -- --version 0.0.2` installs a certain one, and `--dir` another place. To remove bao,
+version; `| sh -s -- --version 0.0.3` installs a certain one, and `--dir` another place. To remove bao,
 delete `~/.bao`, where it also keeps its cache of packages.
 
 Or without a script: the [releases](https://github.com/klxdev/eider-bao/releases/latest) have

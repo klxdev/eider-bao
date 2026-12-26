@@ -1,6 +1,6 @@
 [package]
 name = "bao_core"
-version = "0.0.2"
+version = "0.0.3"
 eider = "0.10"
 description = "The Eider half of bao: module resolution and loading, the event loop, and the HTTP server"
 

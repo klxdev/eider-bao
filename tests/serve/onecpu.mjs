@@ -25,7 +25,7 @@ function talk(parts, { quiet = 0, end = false, slow = false, gap = 15 } = {}) {
     });
   });
 }
-const plain = text => text.replace(/Date: (?!Thu, 01 Jan 1970)[^\r]*/g, 'Date: now');
+const plain = text => text.replace(/Date: (?!Thu, 01 Jan 1970)[^\r]*/g, 'Date: now').replace(/last-modified: [^\r]*/g, 'last-modified: then');
 const show = (name, { how, text }) => {
   text = plain(text);
   if (text.length > 1500) text = `${text.slice(0, text.indexOf('\r\n\r\n'))} + ${text.length} ${[...text].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7)}`;
