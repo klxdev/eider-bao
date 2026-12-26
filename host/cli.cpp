@@ -138,7 +138,7 @@ bool runScript(const std::string& name, const std::vector<std::string>& argument
     setenv("npm_package_name", found.package.c_str(), 1);
     setenv("npm_package_version", found.version.c_str(), 1);
     setenv("npm_package_json", (found.directory + "/package.json").c_str(), 1);
-    setenv("npm_config_user_agent", "bao/0.0.1", 0);
+    setenv("npm_config_user_agent", "bao/0.0.2", 0);
 
     for (size_t i = 0; i < found.steps.size(); i++) {
         auto [event, command] = found.steps[i];

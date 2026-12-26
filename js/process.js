@@ -335,7 +335,7 @@ const performance = new Performance(ENTRY);
 
 // `node`: the version whose behaviour is followed. `openssl`: the version whose
 // interface AWS-LC, the library in use, says it is compatible with.
-const VERSIONS = { bao: '0.0.1', node: '24.0.0', openssl: '3.0.0', awslc: '5.12.0', modules: '137' };
+const VERSIONS = { bao: '0.0.2', node: '24.0.0', openssl: '3.0.0', awslc: '5.12.0', modules: '137' };
 const env = Object.fromEntries(__bao_env().map((entry) => {
   const at = entry.indexOf('=', 1);
   return [entry.slice(0, at), entry.slice(at + 1)];

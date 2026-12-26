@@ -16,7 +16,7 @@ $ curl -fsSL https://raw.githubusercontent.com/klxdev/eider-bao/main/install.sh 
 ```
 
 This puts `bao` into `~/.bao/bin` and says how to add that to your `PATH`. Run it again for a newer
-version; `| sh -s -- --version 0.0.1` installs a certain one, and `--dir` another place. To remove bao,
+version; `| sh -s -- --version 0.0.2` installs a certain one, and `--dir` another place. To remove bao,
 delete `~/.bao`, where it also keeps its cache of packages.
 
 Or without a script: the [releases](https://github.com/klxdev/eider-bao/releases/latest) have
@@ -90,7 +90,7 @@ run on the server and in the browser.
   `AbortController`, events, `structuredClone`, `performance`, timers, `console`, `MessageChannel`,
   `BroadcastChannel`, `WebSocket`, `navigator`, `reportError` and `crypto` with `crypto.subtle`. The body of a
   `fetch` response is read as it comes; that of a request is sent whole. `tests/wpt/run.sh` runs
-  the web platform tests: 95% pass, and `tests/wpt/expected.json` lists the rest, such as
+  the web platform tests: 95% pass, which is the level agreed on, and `tests/wpt/expected.json` lists the rest, such as
   the curves X448 and Ed448.
 - **`Bao.serve({ port, hostname, unix, tls, routes, fetch, error, websocket })`**, on 127.0.0.1 unless
   told otherwise. Routes have `:name` parts, `*`, and a handler for each method, or are a fixed
