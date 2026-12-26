@@ -455,7 +455,7 @@ class TLSSocket extends net.Socket {
     process.nextTick(listen);
   }
   #listens = false;
-  #telling = false; #later = []; #endsLater = false;
+  #early; #telling = false; #later = []; #endsLater = false;
   connect(...args) {
     if (this.#parent) return this;
     if (this.destroyed) {
@@ -507,7 +507,11 @@ class TLSSocket extends net.Socket {
     this.#release();
     // Only a socket says when it has passed on what it got.
     if (send && failure && this.#parent && !(this.#parent instanceof net.Socket)) setImmediate(() => this.#fail(failure));
-    if (send) this.#held = [send, failure ? () => { this.#fail(failure); callback?.(null); } : callback];
+    // The error is told at once, as in Node: the other side may be in this program, and is not to hear of
+    // it first. What closes the connection waits until a stream below has sent the alert; our own socket
+    // sends what it was given before it closes.
+    const waits = failure && this.#parent && !this._secureEstablished;
+    if (send) this.#held = [send, waits ? () => { this.#fail(failure); callback?.(null); } : callback];
     // A listener may write, which is a step of its own: what that says comes after what this one says.
     const inner = this.#telling;
     if (events?.length) {
@@ -526,7 +530,8 @@ class TLSSocket extends net.Socket {
       for (const bytes of said ? [said, ...later] : later) if (!this.destroyed) more = this._deliver(bytes);
       if (ended || this.#endsLater) this.#endOfTLS();
     }
-    if (failure && !send) this.#fail(failure);
+    if (failure && !(send && waits)) this.#fail(failure);
+    else if (failure && this._tlsOptions.isServer && !this.#failed && this.#early !== failure) { this._tlsError(failure); this.#early = failure; }
     if (!send) callback?.(null);
     return more;
   }
@@ -677,7 +682,7 @@ class TLSSocket extends net.Socket {
   _handleTimeout() { this._emitTLSError(check.make(Error, 'ERR_TLS_HANDSHAKE_TIMEOUT', 'TLS handshake timeout')); }
   // Until it is safe its errors are the server's business, which hears of them by an event.
   _tlsError(error) {
-    this.emit('_tlsError', error);
+    if (!error || error !== this.#early) this.emit('_tlsError', error);
     return this.#released ? error : null;
   }
   _emitTLSError(error) { if (this._tlsError(error)) this.emit('error', error); }
