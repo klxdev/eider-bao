@@ -14,6 +14,8 @@ symbols = [
     "bao_posix", "bao_posix_size", "bao_posix_take",
     "bao_worker_begin", "bao_worker_end", "bao_worker_gone",
     "bao_failed", "bao_fail", "bao_idle", "bao_exit", "bao_arm", "bao_tune",
+    "bao_direct_open", "bao_direct_close", "bao_direct_wake", "bao_direct_server", "bao_direct_add", "bao_direct_stop", "bao_direct_step",
+    "bao_direct_due", "bao_direct_wait", "bao_direct_pass", "bao_direct_over", "bao_direct_kind", "bao_direct_tag", "bao_direct_len", "bao_direct_text",
 ]
 
 [deps.http]

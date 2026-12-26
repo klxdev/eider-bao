@@ -10,6 +10,7 @@
 #include <atomic>
 #include <deque>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -113,6 +114,11 @@ struct State {
 };
 
 State& state(); // this thread's
+
+// host/direct.cpp: whether the program has only one CPU, and the answer to a request that is served without
+// a task; false if this is not one, or its task has to give it.
+extern bool oneCPU;
+bool respondDirectly(int64_t id, int32_t how, std::string_view headers, std::string_view body);
 double monotonic(); // milliseconds
 
 // The program that `bao build --compile` put at the end of this executable, for every thread. Its path is

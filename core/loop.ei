@@ -6,6 +6,7 @@
 // host takes the engine lock for a turn only, so it is free whenever the loop waits.
 import core.sys
 import std.btree
+import std.atomic
 import std.bytes
 import std.chan
 import std.fd
@@ -66,6 +67,23 @@ extern "c" fn bao_worker_end() -> i64
 // when no task of the loop is left
 extern "c" fn bao_worker_gone()
 
+// HTTP on one CPU (host/direct.cpp).
+extern "c" fn bao_direct_open() -> i32
+extern "c" fn bao_direct_close()
+extern "c" fn bao_direct_wake(wake: i32)
+extern "c" fn bao_direct_server(id: i64, idle: i64, most_body: i64)
+extern "c" fn bao_direct_add(slot: i64, server: i64, socket: i32, peer: List[u8])
+extern "c" fn bao_direct_stop(server: i64)
+extern "c" fn bao_direct_step() -> bool
+extern "c" fn bao_direct_due(now: i64) -> i64
+extern "c" fn bao_direct_wait(until: i64)
+extern "c" fn bao_direct_pass(id: i64) -> bool
+extern "c" fn bao_direct_over() -> i64
+extern "c" fn bao_direct_kind() -> i32
+extern "c" fn bao_direct_tag() -> i64
+extern "c" fn bao_direct_len(which: i32) -> i64
+extern "c" fn bao_direct_text(which: i32, inout out: List[u8])
+
 // How many events a round of the loop takes.
 const EVENTS: i32 = 16
 
@@ -98,7 +116,22 @@ const RESECURE: i32 = 24 // id of a LISTEN, text: as for LISTEN, for the connect
 
 const NEVER: i64 = 9223372036854775807
 
-type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Told(id: i64, kind: i32, data: List[u8]) | Accepted(id: i64, socket: i32, peer: List[u8]) | Engine | Ended(id: i64)
+type Event = | Request(c: serve.Call) | Done(id: i64, r: Result[List[u8], String]) | Fetched(id: i64) | Signal(n: i64) | Told(id: i64, kind: i32, data: List[u8]) | Accepted(id: i64, socket: i32, peer: List[u8]) | Engine | Ended(id: i64) | Joined(server: i64, socket: i32, peer: List[u8], back: chan.Channel[serve.Over])
+
+// The events that wait for the loop. While that sleeps for the connections it serves itself, whoever sends
+// one wakes it: `asleep` is 1 then, and `wake` a descriptor, or -1 if it never does.
+type Events = { box: chan.Channel[Event], asleep: atomic.Atomic, wake: i32 }
+
+impl Events {
+    fn send(self, e: Event, dl: time.Deadline) -> chan.Send[Event] uses io, clock, ffi {
+        let sent = self.box.send(e, dl)
+        if self.wake >= 0 && self.asleep.load(atomic.SeqCst) == 1 { unsafe { bao_direct_wake(self.wake) } }
+        sent
+    }
+    fn try_recv(self) -> chan.Recv[Event] uses io { self.box.try_recv() }
+    fn recv(self, dl: time.Deadline) -> chan.Recv[Event] uses io, clock { self.box.recv(dl) }
+    fn close(self) uses io { self.box.close() }
+}
 
 type Timer = { at: i64, keeps: bool }
 
@@ -115,7 +148,7 @@ const LOOK: i64 = 100000000
 type Line = { line: sockets.Line, task: List[Task[()]] }
 
 type Loop = {
-    events: chan.Channel[Event],
+    events: Events,
     timers: Map[i64, Timer],
     due: btree.BTreeMap[(i64, i64), bool], // (when, id)
     keeping: i64, // how many timers keep the program alive
@@ -142,6 +175,9 @@ type Loop = {
     raw: Map[i64, bool], // listeners whose connections JavaScript passes on
     workers: Map[i64, Task[()]], // their threads, until they have ended
     loose: Map[i64, bool], // lines and listeners that do not keep the program alive
+    slots: Map[i64, chan.Channel[serve.Over]], // the connections that the loop serves itself: where their tasks wait
+    slot: i64, // the last of them
+    direct: Map[i64, bool], // the servers that it does so for
 }
 
 fn idle() -> bool uses ffi { unsafe { bao_idle() } }
@@ -157,23 +193,31 @@ pub fn text(which: i32) -> List[u8] uses ffi {
     out
 }
 
+// The same of what a connection is given back with: what to send, and what was read.
+fn direct_text(which: i32) -> List[u8] uses ffi {
+    let n = unsafe { bao_direct_len(which) }
+    let mut out = serve.zeros(n as usize)
+    unsafe { bao_direct_text(which, inout out) }
+    out
+}
+
 pub fn work(op: i32, path: List[u8], data: List[u8]) -> Result[List[u8], String] uses io, fs, net, clock, threads, ffi {
     if op >= 100 { jobs.run(op, path, data) } else { files.run(op, path, data) }
 }
 
 impl Loop {
-    fn tell(self) -> sockets.Tell uses io, clock {
+    fn tell(self) -> sockets.Tell uses io, clock, ffi {
         let events = self.events
         |id: i64, kind: i32, data: List[u8]| -> () { let sent = events.send(Told(id, kind, data), time.never()) }
     }
 
-    fn settler(self) -> sockets.Settle uses io, clock {
+    fn settler(self) -> sockets.Settle uses io, clock, ffi {
         let events = self.events
         |id: i64, r: Result[List[u8], String]| -> () { if id != 0 { let sent = events.send(Done(id, r), time.never()) } }
     }
 
     /// Sends a piece, or settles its operation at once if the connection is gone.
-    fn write(inout self, op: i64, number: i64, p: sockets.Piece) uses io, net, clock, threads {
+    fn write(inout self, op: i64, number: i64, p: sockets.Piece) uses io, net, clock, threads, ffi {
         match self.lines.get(number) {
             Some(l) => {
                 match l.line.pieces.try_send(p) {
@@ -228,7 +272,20 @@ impl Loop {
                 }
             } else if kind == SERVE {
                 let events = self.events
-                match serve.start(id, number, text(0), |c: serve.Call| {
+                let how = text(0)
+                let mut join: Option[serve.Join] = None
+                if events.wake >= 0 && serve.plain(how) {
+                    let terms = serve.terms(how)
+                    unsafe { bao_direct_server(id, terms.idle, terms.most_body) }
+                    self.direct.insert(id, true)
+                    join = Some(|s: i32, peer: List[u8], back: chan.Channel[serve.Over]| -> () {
+                        match events.send(Joined(id, s, peer, back), time.never()) {
+                            chan.Sent => {}
+                            _ => { back.close() }
+                        }
+                    })
+                }
+                match serve.start(id, number, how, join, |c: serve.Call| {
                     let sent = events.send(Request(c), time.never())
                 }, self.tell(), self.settler()) {
                     Ok(server) => { self.servers.insert(id, server) }
@@ -250,7 +307,7 @@ impl Loop {
                         let sent = p.reply.try_send(serve.Answer((number % 1000) as i32, text(0), text(1), way, -id, line, None))
                         p.woken()
                     }
-                    None => {}
+                    None => { self.answer_later(id, number) }
                 }
             } else if kind == WRITE {
                 self.write(id, number, sockets.Piece(id, (text(0)[0] - 48) as i32, text(1)))
@@ -392,13 +449,46 @@ impl Loop {
         }
     }
 
+    /// The answer to a request that the loop has read itself, which its task has to give.
+    fn answer_later(inout self, id: i64, number: i64) uses io, clock, ffi {
+        if self.slots.len() == 0 { return }
+        let way = (number / 1000) as i32
+        let mut line: Option[sockets.Line] = None
+        if way != serve.WHOLE && way != serve.FILE { line = Some(sockets.line()) }
+        let a = serve.Answer((number % 1000) as i32, text(0), text(1), way, -id, line, None)
+        self.give_back(None) // so that the next is this one
+        let passed = unsafe { bao_direct_pass(id) }
+        if !passed { return }
+        if let Some(l) = line { self.lines.insert(-id, Line(l, List.new())) }
+        self.give_back(Some(a))
+    }
+
+    /// Gives the connections back to their tasks that these have to go on with; `answer` is for the first.
+    fn give_back(inout self, answer: Option[serve.Answer]) uses io, ffi {
+        let mut first: Option[serve.Answer] = None
+        if let Some(a) = answer { first = Some(a) }
+        while true {
+            let slot = unsafe { bao_direct_over() }
+            if slot == 0 { return }
+            match self.slots.get(slot) {
+                Some(back) => {
+                    self.slots.remove(slot)
+                    let sent = back.try_send(serve.Over(unsafe { bao_direct_kind() }, direct_text(0), direct_text(1), unsafe { bao_direct_tag() }, first))
+                }
+                None => {}
+            }
+            first = None
+        }
+    }
+
     /// Stops the server `number`, and settles `id` when its last request is answered.
-    fn stop(inout self, id: i64, number: i64, now: bool) uses io, clock, threads {
+    fn stop(inout self, id: i64, number: i64, now: bool) uses io, clock, threads, ffi {
         let events = self.events
         match self.servers.get(number) {
             Some(server) => {
                 self.servers.remove(number)
                 server.stop.cancel()
+                if self.direct.get(number).is_some() { unsafe { bao_direct_stop(number) } }
                 if now {
                     self.abandoned.insert(-id, server.task) // for good: `id` is this operation's own
                 } else {
@@ -416,7 +506,7 @@ impl Loop {
     }
 
     // From a task, as this one must not wait for room in the channel.
-    fn finish(inout self, id: i64) uses io, clock, threads {
+    fn finish(inout self, id: i64) uses io, clock, threads, ffi {
         let events = self.events
         self.work.insert(id, spawn(|| -> () {
             let sent = events.send(Done(id, Ok(List.new())), time.never())
@@ -536,6 +626,11 @@ impl Loop {
             }
             Engine => {}
             Ended(id) => { self.workers.remove(id) } // joins it, which gives its stack back
+            Joined(server, s, peer, back) => {
+                self.slot += 1
+                self.slots.insert(self.slot, back)
+                unsafe { bao_direct_add(self.slot, server, s, peer) }
+            }
         }
     }
 
@@ -544,7 +639,7 @@ impl Loop {
     }
 
     // Signals do not keep the program alive.
-    fn pass_signals(inout self) uses io, clock, threads {
+    fn pass_signals(inout self) uses io, clock, threads, ffi {
         if self.signals.len() > 0 { return }
         let events = self.events
         let f = match signal.events_fd() {
@@ -576,6 +671,7 @@ impl Loop {
             p.reply.close()
             p.woken()
         }
+        for (slot, back) in self.slots { back.close() }
     }
 
     /// Lets the engine's other threads wake the loop. Started before the first wait, so a
@@ -604,8 +700,8 @@ impl Loop {
     }
 }
 
-fn new() -> Loop {
-    Loop(chan.bounded(1024), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new())
+fn new() -> Loop uses ffi {
+    Loop(Events(chan.bounded(1024), atomic.new(0), unsafe { bao_direct_open() }), Map.new(), btree.new(), 0, List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), List.new(), Map.new(), Map.new(), Map.new(), 0, 0, 0, 0, Map.new(), List.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), Map.new(), 0, Map.new())
 }
 
 /// The main thread's loop. It ends the process: tasks may still be waiting, and returning would
@@ -624,6 +720,7 @@ fn live(id: i64, done: fn(i64) -> ()) uses io, fs, net, clock, threads, ffi {
     if ready { go(inout l) }
     l.events.close() // first, as the next line wakes the task that watches the engine, to see this
     let code = unsafe { bao_worker_end() }
+    unsafe { bao_direct_close() }
     done(code)
     l.leave()
 }
@@ -637,6 +734,9 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
         l.fire(now)
         if failed() { break }
         l.look(now)
+        // Only once there are connections, so that other programs pay nothing for it.
+        let serves = l.slots.len() > 0
+        let direct_at = if serves { unsafe { bao_direct_due(now) } } else { NEVER }
         // Some events per round, but none after one that set an immediate, so that neither holds up
         // the other, nor the timers.
         let mut busy = false
@@ -652,6 +752,19 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
             if failed() || l.immediates.len() > 0 { break }
         }
         if failed() { break }
+        if serves {
+            l.give_back(None)
+            for i in 0..EVENTS {
+                if l.immediates.len() > 0 { break }
+                let stepped = unsafe { bao_direct_step() }
+                if !stepped { break }
+                busy = true
+                l.collect()
+                l.give_back(None)
+                if failed() { break }
+            }
+            if failed() { break }
+        }
         if l.immediates.len() > 0 && l.alive() {
             l.fire_immediates()
             busy = true
@@ -675,6 +788,25 @@ fn go(inout l: Loop) uses io, fs, net, clock, threads, ffi {
             None => {}
         }
         if l.look_at > 0 && l.look_at < until { until = l.look_at }
+        if direct_at < until { until = direct_at }
+        if serves {
+            let from = time.mono_ns()
+            l.events.asleep.store(1, atomic.SeqCst)
+            // One that was sent before that did not wake anyone.
+            let waiting = l.events.try_recv()
+            match waiting {
+                chan.Value(e) => {
+                    l.events.asleep.store(0, atomic.SeqCst)
+                    l.handle(e)
+                }
+                _ => {
+                    unsafe { bao_direct_wait(until) }
+                    l.events.asleep.store(0, atomic.SeqCst)
+                    unsafe { bao_waited(time.mono_ns() - from) }
+                }
+            }
+            continue
+        }
         let dl = if until == NEVER { time.never() } else { time.at_mono_ns(until) }
         let from = time.mono_ns()
         let next = l.events.recv(dl)

@@ -93,6 +93,25 @@ check "requests, answers and the transpiler" "$(cat "$root/tests/serve/request.o
 check "WebSockets, streams, TLS and Unix sockets" "$(cat "$root/tests/serve/sockets.out")" "$(timeout 30 "$bao" "$root/tests/serve/sockets.mjs" 2>/dev/null)"
 check "Bao.file, Bao.write, Bao.spawn, routes and SIGTERM" "$(cat "$root/tests/serve/bao.out")" "$(timeout 30 "$bao" "$root/tests/serve/bao.mjs" 2>&1)"
 check "clients that leave before the answer" "$(cat "$root/tests/serve/departed.out")" "$(timeout 30 "$bao" "$root/tests/serve/departed.ts" 2>&1)"
+# With one CPU the event loop serves plain requests itself (host/direct.cpp), which has to look the same.
+cpu=$(taskset -cp $$ 2>/dev/null | sed 's/.*: //; s/[-,].*//')
+if [ -n "$cpu" ]; then
+  answers() { # name command...: what onecpu.mjs gets from a server that is started with the command
+    local name=$1; shift
+    "$@" "$bao" "$root/tests/serve/plain.mjs" "$tmp/$name.file" > "$tmp/$name.port" 2>&1 & local server=$!
+    for _ in $(seq 200); do [ -s "$tmp/$name.port" ] && break; sleep 0.05; done
+    timeout 60 "$bao" "$root/tests/serve/onecpu.mjs" "$(cat "$tmp/$name.port")" > "$tmp/$name.out" 2>&1
+    kill "$server" 2>/dev/null; wait "$server" 2>/dev/null
+  }
+  answers all env & all=$!
+  answers one taskset -c "$cpu" & wait $! "$all"
+  check "requests on one CPU are all answered" "many at once, wrong: 0" "$(grep "many at once" "$tmp/one.out")"
+  check "one CPU answers as several do" "" "$(diff "$tmp/all.out" "$tmp/one.out" 2>&1 | head -40)"
+  for t in life.mjs request.mjs bao.mjs departed.ts; do
+    check "on one CPU: $t" "$(cat "$root/tests/serve/${t%.*}.out")" "$(timeout 30 taskset -c "$cpu" "$bao" "$root/tests/serve/$t" 2>&1)"
+  done
+  check "on one CPU: sockets.mjs" "$(cat "$root/tests/serve/sockets.out")" "$(timeout 30 taskset -c "$cpu" "$bao" "$root/tests/serve/sockets.mjs" 2>/dev/null)"
+fi
 check "Worker, and servers in threads" "$(cat "$root/tests/serve/worker.out")" "$(timeout 60 "$bao" "$root/tests/serve/worker.mjs" 2>&1)"
 
 out=$(timeout 10 "$bao" "$root/tests/serve/server.mjs" 2>&1); code=$?

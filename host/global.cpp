@@ -1235,6 +1235,8 @@ JSC_DEFINE_HOST_FUNCTION(respond, (JSGlobalObject* globalObject, CallFrame* call
     RETURN_IF_EXCEPTION(scope, { });
     std::string body = bytesOf(globalObject, callFrame->argument(3));
     RETURN_IF_EXCEPTION(scope, { });
+    if (respondDirectly(callFrame->argument(0).asAnyInt(), callFrame->argument(1).asInt32(), headers, body))
+        return JSValue::encode(jsUndefined());
     queue({ .kind = Op::Respond, .id = callFrame->argument(0).asAnyInt(), .number = callFrame->argument(1).asInt32(),
         .first = std::move(headers), .second = std::move(body) });
     return JSValue::encode(jsUndefined());

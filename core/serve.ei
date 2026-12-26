@@ -12,6 +12,7 @@ import http
 import http.h2
 import http.secure
 import http.server
+import http.sock
 import http.transport
 import bao_core.fetch
 import bao_core.sockets
@@ -73,6 +74,79 @@ pub const WHOLE: i32 = 0
 pub const STREAMED: i32 = 1
 pub const WEBSOCKET: i32 = 2 // the body is the subprotocol
 pub const FILE: i32 = 4 // the body is a path, where to start and how much to send, each ended by a NUL
+
+/// With one CPU the event loop serves the connections itself (host/direct.cpp), and their tasks wait. This is
+/// what one goes on with when it has to: whether at all, what to send first, what has been read already,
+/// and the answer to the request at its beginning if there is one, with the number of that.
+pub type Over = { kind: i32, send: List[u8], input: List[u8], tag: i64, answer: Option[Answer] }
+pub const GO_ON: i32 = 0
+pub const CLOSE: i32 = 1
+pub const LINGER: i32 = 2 // close, but let the client read first
+
+/// Gives a connection to the event loop: its socket, who is at the other end, and where its task waits.
+pub type Join = fn(i32, List[u8], chan.Channel[Over])
+
+/// How long an idle connection is kept, and the most bytes of a body.
+pub type Terms = { idle: i64, most_body: i64 }
+
+pub fn terms(how: List[u8]) -> Terms {
+    let parts = bytes.split(how, 0)
+    if parts.len() <= 6 { return Terms(5, MAX_BODY as i64) }
+    Terms(bytes.parse_u64(parts[5]).unwrap_or(5) as i64, bytes.parse_u64(parts[4]).unwrap_or(MAX_BODY as u64) as i64)
+}
+
+/// Whether the event loop can serve this: not TLS or HTTP/2.
+pub fn plain(how: List[u8]) -> bool {
+    let parts = bytes.split(how, 0)
+    parts[0].len() == 0 && (parts.len() <= 6 || parts[6].len() == 0)
+}
+
+// Stands where TLS would: waits until the event loop gives the connection back, and lets eider-http read
+// first what that has read. A request that has its answer is known by the number of it, which goes where
+// the client's certificate would be, so that no client can say it.
+fn through(join: Join, ready: sync.Lock[Map[i64, Answer]]) -> transport.Acceptor uses io, net, clock {
+    transport.Acceptor(|s: i32| -> Result[transport.Transport, String] {
+        let back: chan.Channel[Over] = chan.bounded(1)
+        join(s, net.text(net.peer_addr(s)?), back)
+        match back.recv(time.never()) {
+            chan.Value(o) => {
+                if o.send.len() > 0 && !sock.send_by(s, o.send, time.after(time.seconds(10))) { return Err(String.from("the client does not read")) }
+                if o.kind == LINGER { linger(s) }
+                if o.kind != GO_ON { return Err(String.from("the connection is over")) }
+                if let Some(a) = o.answer { ready.modify(|inout m: Map[i64, Answer]| -> () { m.insert(o.tag, a) }) }
+                let rest = sync.lock(o.input)
+                Ok(transport.Transport(s, Some(transport.Secure(
+                    || -> bool { rest.get().len() > 0 },
+                    |most: usize| -> Result[Option[List[u8]], String] {
+                        let first = rest.modify(|inout r: List[u8]| -> List[u8] {
+                            let n = if r.len() < most { r.len() } else { most }
+                            let out = r.slice(0, n)
+                            r = r.slice(n, r.len())
+                            out
+                        })
+                        if first.len() > 0 { Ok(Some(first)) } else { net.try_recv(s, most as i64) }
+                    },
+                    |data: List[u8], dl: time.Deadline| -> bool { sock.send_by(s, data, dl) },
+                    |ms: i64| -> () {},
+                    List.new(), String.from(""), if o.tag != 0 { List[bytes.from_i64(o.tag)] } else { List.new() }
+                ))))
+            }
+            _ => Err(String.from("the event loop has ended"))
+        }
+    }, |chain: List[u8], key: List[u8]| -> Result[(), String] { Ok(()) })
+}
+
+// Ends our side and reads what still comes, for a second at most; who called closes the socket.
+fn linger(s: i32) uses net, io, clock {
+    let done = net.shutdown(s, net.SHUT_WRITE)
+    let dl = time.after_ms(1000)
+    while !dl.expired() {
+        match fd.read_by(s, 16384, dl) {
+            Ok(Some(b)) => { if b.len() == 0 { return } }
+            _ => { return }
+        }
+    }
+}
 
 /// `stop` makes the task end: no new connections, and the requests in progress are answered.
 pub type Server = { task: Task[()], stop: task.Token }
@@ -195,7 +269,8 @@ fn secured(parts: List[List[u8]]) -> Result[secure.ServerTls, String] {
 /// most bytes of a body, how many seconds an idle connection is kept, and 1 for HTTP/2.
 ///
 /// Serves what `listen` answered, in a task; `pass` hands a request to the event loop.
-pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: sockets.Tell, settle: sockets.Settle) -> Result[Server, String] uses io, fs, net, clock, threads {
+/// With `join` the event loop serves the connections.
+pub fn start(id: i64, listening: i64, how: List[u8], join: Option[Join], pass: fn(Call), tell: sockets.Tell, settle: sockets.Settle) -> Result[Server, String] uses io, fs, net, clock, threads {
     let mut cfg = server.config()
     cfg.max_requests = NO_LIMIT
     // eider-http would also log the traps that cut an answer short on purpose (sockets.ei), so
@@ -215,6 +290,9 @@ pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: socke
         let s = secured(parts)?
         cfg.secure = Some(if both { s.with_h2().acceptor() } else { s.acceptor() })
     }
+    let ready: sync.Lock[Map[i64, Answer]] = sync.lock(Map.new())
+    let direct = join.is_some()
+    if let Some(j) = join { cfg.secure = Some(through(j, ready)) }
     // eider-http cannot take a socket that is already open, so it opens one of its own, which
     // is replaced.
     let mut srv = server.listen(net.ipv4(127, 0, 0, 1, 0), cfg)?
@@ -222,8 +300,19 @@ pub fn start(id: i64, listening: i64, how: List[u8], pass: fn(Call), tell: socke
     srv.ls = (listening / 65536) as i32
     srv.addr = net.local_addr(srv.ls)?
     let inner = |q: http.Request| -> http.Response {
+        if direct {
+            if let Some(tag) = q.get_ctx("tls_client_cert") {
+                let n = bytes.parse_u64(tag).unwrap_or(0) as i64
+                let known = ready.modify(|inout m: Map[i64, Answer]| -> Option[Answer] {
+                    let a = m.get(n)
+                    m.remove(n)
+                    a
+                })
+                if let Some(a) = known { return response(q, a, tell, settle) }
+            }
+        }
         let reply: chan.Channel[Answer] = chan.bounded(2) // an answer, and before it perhaps that it takes long
-        pass(Call(id, q.method, q.target, host_first(q.headers, who(q)), q.body, reply))
+        pass(Call(id, q.method, q.target, host_first(q.headers, if direct { q.peer } else { who(q) }), q.body, reply))
         match answered(q, reply, tell) {
             chan.Value(a) => response(q, a, tell, settle)
             _ => http.text(500, "no response")

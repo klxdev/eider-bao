@@ -70,3 +70,20 @@ The row "before" is from a separate session, when Node did 59,673 and 48,887. Wh
 With 256 connections it is still behind Node. The kernel's part does not grow, and the main thread
 with JavaScript takes 4 us. The server's threads go from 7 to 14 us, as their data is no longer in the
 CPU's cache: all waiting requests are read before the first is answered.
+
+## One CPU without other threads (2026-12-26)
+
+The same handler and machine: the server on CPU 0, h2load on CPUs 2 to 7. Median of 7 runs of a second,
+the servers taking turns.
+
+| Server | 64 connections | CPU per request | 256 connections | CPU per request |
+|---|---:|---:|---:|---:|
+| bao 0.0.2 | 90,833 req/s | 11.3 us | 79,312 req/s | 12.7 us |
+| bao, now | 164,439 req/s | 6.1 us | 167,337 req/s | 6.1 us |
+| node 26.14 | 107,319 req/s | 9.5 us | 102,937 req/s | 10.0 us |
+
+With one CPU the event loop now reads plain requests, runs the handler and sends the answers itself
+(`host/direct.cpp`), so nothing is handed from thread to thread. What is not plain goes on in the connection's
+task as before: bodies that come in parts, streams, files, WebSockets, TLS and HTTP/2. This holds only if the
+process may use exactly one CPU (`taskset`, a cpuset); a container's CPU quota does not count. With all CPUs
+nothing changed: 279,521 against 273,194 requests a second.

@@ -200,6 +200,7 @@ static void suitOneCPU()
     cpu_set_t cpus;
     if (sched_getaffinity(0, sizeof cpus, &cpus) || CPU_COUNT(&cpus) != 1)
         return;
+    bao::oneCPU = true;
     sched_param none { };
     if (sched_getscheduler(0) == SCHED_OTHER)
         sched_setscheduler(0, SCHED_BATCH, &none); // the threads that follow have it too
