@@ -274,7 +274,9 @@ function onAnswerEnd() {
   request._ended = true;
   if (!request.shouldKeepAlive) {
     if (socket.writable) { if (typeof socket.destroySoon === 'function') socket.destroySoon(); else socket.end(); }
-  } else if (request.writableFinished && !this.aborted) release(request);
+    // On a busy computer the answer can be here before the word that the request has gone out. One without a
+    // body has, as it was answered.
+  } else if ((request.writableFinished || (request.writableEnded && !request._bytes)) && !this.aborted) release(request);
 }
 function onRequestFinish() { if (this.shouldKeepAlive && this._ended && !this.destroyed) release(this); }
 // Request and answer are over: the connection can be used again.
