@@ -178,12 +178,16 @@ class ChildProcess extends EventEmitter {
     }
     const wait = operation(FILE, WAIT, String(pid)), watch = this.#watch = operation.last();
     this._handle = { pid, kill: (signal) => -__bao_kill(pid, signal), ref: () => __bao_hold(watch, true), unref: () => __bao_hold(watch, false), hasRef: () => true };
-    wait.then((text) => { const [code, signal] = decode(text).split(' ').map(Number); this.#ended(signal ? 0 : code, signal, 2); }, (error) => this.emit('error', error));
+    wait.then((text) => { const [code, signal] = decode(text).split(' ').map(Number); this.#ended(signal ? 0 : code, signal, 3); }, (error) => this.emit('error', error));
     return 0;
   }
   #ended(code, signal, rounds) {
-    // What the channel still has, and its end, come first.
-    if (this.connected && rounds) return void setImmediate(() => this.#ended(code, signal, rounds - 1));
+    // What the channel still has, and its end, come first. With much to do that takes a moment; it is not waited for
+    // long, as a program that the child started may still have the channel.
+    if (this.connected && rounds) {
+      const again = () => this.#ended(code, signal, rounds - 1);
+      return void (rounds > 1 ? setImmediate(again) : setTimeout(again, 50));
+    }
     if (signal) this.signalCode = signalName(signal); else this.exitCode = code;
     this.stdin?.destroy();
     this._handle = null;

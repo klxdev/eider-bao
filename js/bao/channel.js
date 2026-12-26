@@ -238,9 +238,8 @@ const open = (target, fd, advanced, over) => {
   const deliver = (message, handle) => { if (target.channel) process.nextTick(emit, isInternal(message) ? 'internalMessage' : 'message', message, handle); };
   const pipe = new Pipe(fd, advanced, (...told) => {
     if (told.length) return deliver(...told);
-    if (target.connected) target.disconnect(); else if (target.channel) target._disconnect();
-    target.channel = null;
-    over?.();
+    target.connected = false;
+    target._disconnect(); // `over` has to come after the last messages and 'disconnect', which wait for the next tick
   });
   const control = target.channel = new Control(pipe);
   target._handleQueue = null; // what waits until the other side has the last handle
