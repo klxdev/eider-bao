@@ -545,8 +545,9 @@ class TLSSocket extends net.Socket {
   }
   // The end of the stream below. Before the handshake is over it is an error, of which 'end' tells.
   _ends() {
-    if (this.#failure && !this.#failed) this.#fail(this.#failure);
-    else if (this._tlsOptions.isServer && !this.#shook && !this.#late) this.destroy(); // it cannot be finished
+    if (this.#failure && !this.#failed) this.#fail(this.#failure); // its alert is still going out
+    if (this.destroyed) return;
+    if (this._tlsOptions.isServer && !this.#shook && !this.#late) this.destroy(); // it cannot be finished
     else this.#endOfTLS();
   }
   // What becomes of the connection after the other side has said that it is done is no error, as in Node.

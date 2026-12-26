@@ -39,13 +39,16 @@ const answer = (question, tcp) => {
   // The names point to the question.
   return Buffer.concat([head, question.subarray(12, end), ...(cut ? [] : all.flatMap(([kind, value, ttl]) => { const data = DATA[kind](value); return [short(0xc00c, TYPES[kind], 1), long(ttl), short(data.length), data]; }))]);
 };
-const udp = dgram.createSocket('udp4');
+const tcp = net.createServer((socket) => socket.once('data', (data) => { const back = answer(data.subarray(2), true); socket.write(Buffer.concat([short(back.length), back])); }).on('error', () => {}));
+// One port for both; the first one free for UDP can be taken for TCP.
+let udp, port;
+for (let tries = 0; ; tries++) {
+  udp = dgram.createSocket('udp4').bind(0, '127.0.0.1');
+  await once(udp, 'listening');
+  ({ port } = udp.address());
+  try { await once(tcp.listen(port, '127.0.0.1'), 'listening'); break; } catch (error) { if (tries === 9) throw error; udp.close(); }
+}
 udp.on('message', (question, { address, port }) => { const back = answer(question, false); if (back) udp.send(back, port, address); });
-udp.bind(0, '127.0.0.1');
-await once(udp, 'listening');
-const { port } = udp.address();
-const tcp = net.createServer((socket) => socket.once('data', (data) => { const back = answer(data.subarray(2), true); socket.write(Buffer.concat([short(back.length), back])); }).on('error', () => {})).listen(port, '127.0.0.1');
-await once(tcp, 'listening');
 
 const { Resolver } = dns.promises, resolver = new Resolver({ timeout: 100, tries: 2 });
 resolver.setServers([`127.0.0.1:${port}`]);
