@@ -379,12 +379,13 @@ Object.defineProperty(globalThis, '__bao_import', { value: Object.assign((key) =
 Object.assign(internal, { followers, requireFrom, requireOf, requireBuiltin, requireCache, Module, actuals, loadActual });
 
 // Code that is not in a file is a module, and has `require` too, as in Node.
+internal.webCrypto = crypto; // node:crypto takes its name below
 const evaluated = __bao_system('eval');
 if (evaluated && !process.argv[1]?.startsWith('data:')) {
   Object.defineProperty(globalThis, 'require', { value: requireFrom(evaluated), writable: true, configurable: true });
-  // And the modules of Node by their names.
-  for (const name of requireBuiltin('module').builtinModules) {
-    if (name.includes('/') || name in globalThis) continue;
+  // And the modules of Node by their names, but not in workers.
+  for (const name of internal.worker ? [] : requireBuiltin('module').builtinModules) {
+    if (name.includes('/') || (name in globalThis && name !== 'crypto')) continue; // that one has all of the global one
     Object.defineProperty(globalThis, name, { get: () => requireBuiltin(name), set(value) { Object.defineProperty(globalThis, name, { value, writable: true, configurable: true }); }, configurable: true });
   }
 }

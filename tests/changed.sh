@@ -47,6 +47,7 @@ while read -r file; do
     js/process.js) suite test.sh; named 'process|timers|next-tick|signal|stdin|stdout|stdio' ;;
     js/modules.js) suite test.sh npm/run.sh; named 'require|module|esm' ;;
     host/cipher.cpp|host/crypto*) suite test.sh; named 'crypto|webcrypto|tls|https' ;;
+    host/tls.cpp|tls/*) suite test.sh; named 'tls|https|http2' ;;
     host/names.cpp) suite test.sh; named dns ;;
     core/emit.ei|core/link.ei|core/print.ei|core/shape.ei|core/names.ei|core/build.ei) suite test.sh bundle/run.sh ;;
     host/*|core/*|js/*|engine/*|codecs/*|scripts/build.sh) # all of it stands on these

@@ -103,7 +103,8 @@ const setupWorker = () => {
     mine.open.add(index);
     indexes.set(name, mine);
     const forgetIndex = () => { mine.open.delete(index); if (!mine.open.size && indexes.get(name) === mine) indexes.delete(name); };
-    send(process, { act: 'queryServer', index, data: null, ...options }, undefined, ({ errno, key, sockname }, handle) => {
+    send(process, { act: 'queryServer', index, data: object._getServerData?.() ?? null, ...options }, undefined, ({ errno, key, sockname, data }, handle) => {
+      if (data && !errno) object._setServerData?.(data); // the keys of node:tls's sessions: those of the first worker
       if (errno) { forgetIndex(); return done(errno, undefined, {}); }
       const one = { object };
       const go = () => { if (taken.get(key) === one) taken.delete(key); forgetIndex(); send(process, { act: 'close', key }); };
@@ -234,7 +235,8 @@ const ACTS = {
     }
     server.add(worker, (errno, sockname, handle) => {
       if (!errno) servers.set(key, server); else if (servers.get(key) === server) servers.delete(key);
-      send(worker.process, { errno, key, ack: seq, sockname }, handle);
+      server.data ??= message.data;
+      send(worker.process, { errno, key, ack: seq, sockname, data: server.data }, handle);
     });
   },
 };

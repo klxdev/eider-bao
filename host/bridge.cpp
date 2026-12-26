@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 using namespace JSC;
@@ -416,7 +417,8 @@ bool bao_arm()
 
 // Changes how a TCP socket works. `how` is a letter and numbers: "n 1" for no delay, "k 1 60 1 10" to
 // keep it alive (after how many seconds, how many between two probes, how many probes), "t 16" for
-// the type of service, and "r" to break the connection off so that the other side gets a reset.
+// the type of service, "r" to break the connection off so that the other side gets a reset, and "x"
+// to wake whoever waits for it, as it is closed next.
 void bao_tune(int32_t fd, const uint8_t* p, uint64_t n)
 {
     std::string how(reinterpret_cast<const char*>(p), n);
@@ -441,6 +443,14 @@ void bao_tune(int32_t fd, const uint8_t* p, uint64_t n)
         sockaddr none {};
         none.sa_family = AF_UNSPEC;
         connect(fd, &none, sizeof none);
+    } else if (how[0] == 'x') {
+        // The end is not said here if nobody is stuck in a write: when bytes are left that nobody read,
+        // closing resets the connection, and the other side is to learn that first.
+        // What had come by now does not count: Node would have read it.
+        char piece[65536];
+        (void)!recv(fd, piece, sizeof piece, MSG_DONTWAIT);
+        pollfd state { fd, POLLOUT, 0 };
+        shutdown(fd, poll(&state, 1, 0) == 1 && (state.revents & POLLOUT) ? SHUT_RD : SHUT_RDWR);
     }
 }
 

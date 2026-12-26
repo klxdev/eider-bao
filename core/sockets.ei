@@ -405,9 +405,10 @@ pub fn socket(id: i64, t: transport.Transport, note: List[u8], l: Line, tell: Te
     }, || {
         gone.modify(|inout g: bool| -> () {
             g = true
-            if !left.is_cancelled() { quietly(net.shutdown(t.fd, net.SHUT_BOTH)) }
+            if !left.is_cancelled() { unsafe { bao_tune(t.fd, "x".bytes()) } }
         })
     }, |how: List[u8]| -> () { if how.len() == 1 && how[0] == LEAVE { left.cancel() } else { unsafe { bao_tune(t.fd, how) } } })
+    if !left.is_cancelled() { unsafe { bao_tune(t.fd, "x".bytes()) } }
     t.close_now()
 }
 

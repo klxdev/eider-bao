@@ -382,6 +382,6 @@ const fork = (path, args, options) => {
     path = require('path').resolve(options.cwd ? pathOf(options.cwd, 'options.cwd') : '', path);
     options.env = { __proto__: options.env, ...(options.env ?? process.env), BAO_AS_BAO: '1' };
   }
-  return spawn(options.execPath, [...(own ? [] : execArgv), path, ...args], options);
+  return spawn(options.execPath, [...execArgv, path, ...args], options);
 };
 module.exports = { ChildProcess: globalThis.__bao_internal.callable(ChildProcess), exec, execFile, execFileSync, execSync, fork, spawn, spawnSync };

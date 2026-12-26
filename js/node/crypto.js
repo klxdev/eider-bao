@@ -2,7 +2,7 @@
 const { Transform, Writable } = require('stream');
 const { StringDecoder } = require('string_decoder');
 const { X509Certificate, isCertificate, rawChain, chained } = require('bao:certificates');
-const { cryptoNow, cryptoHead, frame, operation, CRYPTO, fromText, viewOf, keys, check, callable, der, readDER } = globalThis.__bao_internal;
+const { cryptoNow, cryptoHead, frame, operation, CRYPTO, fromText, viewOf, keys, check, callable, der, readDER, webCrypto } = globalThis.__bao_internal;
 const coded = (code, message, Type = Error) => Object.assign(new Type(message), { code });
 // An error as OpenSSL makes them.
 const openssl = (code, number, library, reason) => Object.assign(coded(code, `error:${number}:${library}::${reason}`), { library, reason });
@@ -253,7 +253,7 @@ const randomInt = (min, max, callback) => {
   return callback ? deferred(make)(callback) : make();
 };
 const uuidOptions = (options) => { if (options !== undefined) { check.object(options, 'options'); if (options.disableEntropyCache !== undefined) check.boolean(options.disableEntropyCache, 'options.disableEntropyCache'); } };
-const randomUUID = (options) => { uuidOptions(options); return crypto.randomUUID(); };
+const randomUUID = (options) => { uuidOptions(options); return webCrypto.randomUUID(); };
 const randomUUIDv7 = (options) => {
   uuidOptions(options);
   const bytes = randomBytes(16);
@@ -816,6 +816,8 @@ for (const target of [Certificate, Certificate.prototype]) Object.assign(target,
 
 // ---- Signatures
 // The numbers of OpenSSL's options are for programs that add them up; TLS here has no use for most of them.
+// What node:tls takes when a program names no ciphers.
+const DEFAULT_CIPHERS = 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA';
 const constants = {
   OPENSSL_VERSION_NUMBER: 0x30000000, SSL_OP_ALL: 2147485776, SSL_OP_ALLOW_NO_DHE_KEX: 1024, SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION: 262144, SSL_OP_CIPHER_SERVER_PREFERENCE: 4194304,
   SSL_OP_CISCO_ANYCONNECT: 32768, SSL_OP_COOKIE_EXCHANGE: 8192, SSL_OP_CRYPTOPRO_TLSEXT_BUG: 2147483648, SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS: 2048, SSL_OP_LEGACY_SERVER_CONNECT: 4,
@@ -825,7 +827,7 @@ const constants = {
   ENGINE_METHOD_RSA: 1, ENGINE_METHOD_DSA: 2, ENGINE_METHOD_DH: 4, ENGINE_METHOD_RAND: 8, ENGINE_METHOD_EC: 2048, ENGINE_METHOD_CIPHERS: 64, ENGINE_METHOD_DIGESTS: 128,
   ENGINE_METHOD_PKEY_METHS: 512, ENGINE_METHOD_PKEY_ASN1_METHS: 1024, ENGINE_METHOD_ALL: 65535, ENGINE_METHOD_NONE: 0, TLS1_VERSION: 769, TLS1_1_VERSION: 770, TLS1_2_VERSION: 771,
   RSA_SSLV23_PADDING: 2, RSA_X931_PADDING: 5,
-  defaultCoreCipherList: 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256', TLS1_3_VERSION: 772, POINT_CONVERSION_COMPRESSED: 2, POINT_CONVERSION_UNCOMPRESSED: 4, POINT_CONVERSION_HYBRID: 6, DH_CHECK_P_NOT_SAFE_PRIME: 2, DH_CHECK_P_NOT_PRIME: 1, DH_UNABLE_TO_CHECK_GENERATOR: 4, DH_NOT_SUITABLE_GENERATOR: 8, RSA_PKCS1_PADDING: 1, RSA_NO_PADDING: 3, RSA_PKCS1_OAEP_PADDING: 4, RSA_PKCS1_PSS_PADDING: 6, RSA_PSS_SALTLEN_DIGEST: -1, RSA_PSS_SALTLEN_MAX_SIGN: -2, RSA_PSS_SALTLEN_AUTO: -2,
+  defaultCoreCipherList: DEFAULT_CIPHERS, get defaultCipherList() { return process.execArgv.findLast((one) => one.startsWith('--tls-cipher-list='))?.slice(18) ?? DEFAULT_CIPHERS; }, TLS1_3_VERSION: 772, POINT_CONVERSION_COMPRESSED: 2, POINT_CONVERSION_UNCOMPRESSED: 4, POINT_CONVERSION_HYBRID: 6, DH_CHECK_P_NOT_SAFE_PRIME: 2, DH_CHECK_P_NOT_PRIME: 1, DH_UNABLE_TO_CHECK_GENERATOR: 4, DH_NOT_SUITABLE_GENERATOR: 8, RSA_PKCS1_PADDING: 1, RSA_NO_PADDING: 3, RSA_PKCS1_OAEP_PADDING: 4, RSA_PKCS1_PSS_PADDING: 6, RSA_PSS_SALTLEN_DIGEST: -1, RSA_PSS_SALTLEN_MAX_SIGN: -2, RSA_PSS_SALTLEN_AUTO: -2,
 };
 const notForKey = () => openssl('ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE', '03000096', 'digital envelope routines', 'operation not supported for this keytype');
 const provider = (code, number, reason) => openssl(`ERR_OSSL_${code}`, `1C8000${number}`, 'Provider routines', reason);
@@ -1428,7 +1430,7 @@ module.exports = {
   generateKeyPairSync, generateKeyPair, generateKeySync, generateKey, generatePrime, generatePrimeSync, checkPrime, checkPrimeSync,
   diffieHellman, createECDH: (name) => new ECDH(name), createDiffieHellman: (...args) => new DiffieHellman(...args), createDiffieHellmanGroup: (name) => new DiffieHellmanGroup(name), getDiffieHellman: (name) => new DiffieHellmanGroup(name),
   createCipheriv: (...args) => new Cipheriv(...args), createDecipheriv: (...args) => new Decipheriv(...args),
-  constants, webcrypto: crypto, subtle: crypto.subtle, getRandomValues: (view) => crypto.getRandomValues(view), getFips: () => engineFips,
+  constants, webcrypto: webCrypto, subtle: webCrypto.subtle, getRandomValues: (view) => webCrypto.getRandomValues(view), getFips: () => engineFips,
   setFips(on) { if (on) throw coded('ERR_CRYPTO_FIPS_UNAVAILABLE', 'Cannot set FIPS mode in a non-FIPS build.'); engineFips = 0; },
   secureHeapUsed: () => ({ total: 0, used: 0, utilization: 0, min: 0 }),
 };

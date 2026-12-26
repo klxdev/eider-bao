@@ -7,3 +7,5 @@ node_modules/
 !tests/commonjs/node_modules/
 codecs/out/
 codecs/work.*/
+tls/out/
+tls/work.*/

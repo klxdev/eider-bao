@@ -171,15 +171,16 @@ static bool isNodeOption(std::string_view option)
 {
     static constexpr std::string_view kKnown[] = {
         "--insecure-http-parser", "--pending-deprecation", "--preserve-symlinks", "--preserve-symlinks-main", "--no-warnings", "--warnings", "--trace-warnings", "--no-deprecation", "--trace-deprecation",
-        "--throw-deprecation", "--trace-uncaught", "--expose-gc", "--expose_gc", "--enable-source-maps", "--use-system-ca", "--node-snapshot",
+        "--throw-deprecation", "--trace-uncaught", "--expose-gc", "--expose_gc", "--enable-source-maps", "--use-system-ca", "--no-use-system-ca", "--use-bundled-ca", "--use-openssl-ca", "--node-snapshot",
         "--no-node-snapshot", "--abort-on-uncaught-exception", "--verify-base-objects", "--no-addons", "--track-heap-objects", "--experimental-strip-types",
         "--no-experimental-strip-types", "--experimental-transform-types", "--experimental-vm-modules", "--experimental-worker", "--experimental-require-module",
         "--no-experimental-require-module", "--experimental-detect-module", "--experimental-eventsource", "--experimental-websocket", "--experimental-fetch",
         "--experimental-global-webcrypto", "--experimental-import-meta-resolve", "--experimental-test-coverage", "--async-context-frame",
+        "--tls-min-v1.0", "--tls-min-v1.1", "--tls-min-v1.2", "--tls-min-v1.3", "--tls-max-v1.2", "--tls-max-v1.3", "--trace-tls",
     };
     static constexpr std::string_view kWithValue[] = {
         "--max-http-header-size=", "--unhandled-rejections=", "--disable-warning=", "--redirect-warnings=", "--stack-trace-limit=", "--stack_trace_limit=",
-        "--title=", "--require=", "--import=", "--max-old-space-size=", "--max_old_space_size=", "--max-semi-space-size=", "--input-type=",
+        "--title=", "--require=", "--import=", "--max-old-space-size=", "--max_old_space_size=", "--max-semi-space-size=", "--input-type=", "--tls-cipher-list=", "--tls-keylog=",
     };
     for (auto known : kKnown)
         if (option == known)
@@ -292,9 +293,13 @@ int main(int argc, char** argv)
     bool asBao = getenv("BAO_AS_BAO");
     unsetenv("BAO_AS_BAO");
     if (readProgram()) {
-        bool own = !asBao || (!arguments.empty() && arguments[0] == bao::program.path);
-        if (asBao && own)
-            arguments.erase(arguments.begin());
+        // `fork` puts options before the program's path.
+        auto path = std::find(arguments.begin(), arguments.end(), bao::program.path);
+        bool own = !asBao || (path != arguments.end() && (path == arguments.begin() || arguments[0].starts_with('-')));
+        if (asBao && own) {
+            bao::nodeOptions.assign(arguments.begin(), path);
+            arguments.erase(arguments.begin(), path + 1);
+        }
         if (own)
             runProgram(bao::program.path, std::move(arguments));
     }
@@ -374,7 +379,7 @@ int main(int argc, char** argv)
             check = true;
         else if (isNodeOption(option))
             bao::nodeOptions.push_back(option);
-        else if (option == "--max-http-header-size" || option == "--unhandled-rejections" || option == "--disable-warning" || option == "--redirect-warnings" || option == "--title") {
+        else if (option == "--max-http-header-size" || option == "--unhandled-rejections" || option == "--disable-warning" || option == "--redirect-warnings" || option == "--title" || option == "--tls-cipher-list" || option == "--tls-keylog") {
             if (at + 1 == arguments.size())
                 misuse(option + " needs a value");
             bao::nodeOptions.push_back(option + "=" + arguments[++at]);
@@ -383,7 +388,9 @@ int main(int argc, char** argv)
                 misuse(option + " needs a module");
             bao::nodeOptions.push_back(option);
             bao::nodeOptions.push_back(arguments[++at]);
-        } else if (!node)
+        } else if (asBao) // of Node's or its engine's, for a program that runs itself
+            bao::nodeOptions.push_back(option);
+        else if (!node)
             misuse("unknown option " + option);
     }
     // A program can come from standard input; without one there is a prompt.
@@ -392,6 +399,11 @@ int main(int argc, char** argv)
     if (!eval && !interactive && at == arguments.size() && !watch && !isatty(STDIN_FILENO)) {
         code = readInput();
         eval = true;
+    }
+    auto given = [](std::string_view option) { return std::find(bao::nodeOptions.begin(), bao::nodeOptions.end(), option) != bao::nodeOptions.end(); };
+    if (given("--tls-min-v1.3") && given("--tls-max-v1.2")) {
+        fprintf(stderr, "bao: either --tls-min-v1.3 or --tls-max-v1.2 can be used, not both\n");
+        return 9;
     }
     for (auto& option : bao::nodeOptions) {
         static constexpr std::string_view kModes[] = { "throw", "strict", "warn", "none", "warn-with-error-codes" };

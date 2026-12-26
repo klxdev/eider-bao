@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds build/bao: the engine and the codecs (once per pin), the Eider core as a static library, then the
+# Builds build/bao: the engine, the codecs and the TLS library (once per pin), the Eider core as a static library, then the
 # C++ host linked to both.
 #
 # Needs what engine/build.sh needs, and an Eider toolchain (`eider` on PATH, or EIDER=...).
@@ -14,6 +14,7 @@ mkdir -p "$out/obj"
 [ "${BAO_ENGINE:-}" = source ] || "$root/engine/fetch.sh" || true
 "$root/engine/build.sh"
 "$root/codecs/build.sh"
+"$root/tls/build.sh"
 
 (cd "$root/core" && "$eider" fetch && "$eider" build --lib lib.ei -o "$out/baocore")
 
@@ -39,7 +40,7 @@ mkdir -p "$out/obj"
 flags=(-std=c++23 -O2 -DNDEBUG -fno-exceptions -fno-rtti -fno-strict-aliasing
   -DBUILDING_JSCONLY__ -DSTATICALLY_LINKED_WITH_JavaScriptCore -DSTATICALLY_LINKED_WITH_WTF
   -DSTATICALLY_LINKED_WITH_bmalloc -DPAS_BMALLOC=1
-  -isystem "$engine/include" -isystem "$engine/include/JavaScriptCore" -isystem "$root/codecs/out/include" -I "$root/host" -I "$out")
+  -isystem "$engine/include" -isystem "$engine/include/JavaScriptCore" -isystem "$root/codecs/out/include" -isystem "$root/tls/out/include" -I "$root/host" -I "$out")
 objects=(); jobs=()
 for src in "$root"/host/*.cpp; do
   obj=$out/obj/$(basename "${src%.cpp}").o
@@ -52,6 +53,9 @@ for job in "${jobs[@]}"; do wait "$job"; done
 toolchain=$(cd "$root/core" && "$eider" toolchain show --json | sed -n 's/.*"path": *"\([^"]*\)".*/\1/p')
 crypto=("$toolchain"/lib/crypto/*/libeider_crypto.a)
 [ -f "${crypto[0]}" ] || { echo "no crypto library in the toolchain at $toolchain" >&2; exit 1; }
+# libssl works only with the libcrypto of its own release.
+. "$root/tls/pin.sh"
+grep -qaF "AWS-LC $AWSLC_VERSION" "${crypto[0]}" || { echo "the toolchain's crypto library is not AWS-LC $AWSLC_VERSION, for which tls/pin.sh is" >&2; exit 1; }
 
 # Linked twice: the first bao writes the prelude's bytecode, which the second one has inside. The
 # engine takes bytecode only from a program with the same build id, so both get one made of what
@@ -63,7 +67,7 @@ atomic=$(clang++ -print-file-name=libatomic.a)
 link() { # program bytecode
   printf '.section .rodata\n.balign 16\n.globl bao_bytecode, bao_bytecode_end\nbao_bytecode:\n.incbin "%s"\nbao_bytecode_end:\n.byte 0\n.section .note.GNU-stack,"",%%progbits\n' "$2" > "$out/bytecode.s"
   clang++ -c "$out/bytecode.s" -o "$out/bytecode.o"
-  clang++ "${objects[@]}" "$out/bytecode.o" "$out/libbaocore.a" "${crypto[0]}" "$root/codecs/out/lib/libcodecs.a" \
+  clang++ "${objects[@]}" "$out/bytecode.o" "$out/libbaocore.a" "$root/tls/out/lib/libssl.a" "${crypto[0]}" "$root/codecs/out/lib/libcodecs.a" \
     -Wl,--start-group "$engine"/lib/libJavaScriptCoreObjects.a "$engine"/lib/libJavaScriptCore.a \
     "$engine"/lib/libWTF.a "$engine"/lib/libbmalloc.a -Wl,--end-group -Wl,--build-id="0x$id" \
     -Wl,--gc-sections "$engine"/lib/libicu{i18n,uc,data}.a -lpthread -ldl "$atomic" -lm -o "$1"

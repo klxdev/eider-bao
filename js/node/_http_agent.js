@@ -32,7 +32,16 @@ class Agent extends EventEmitter {
       if (!(maxTotalSockets >= 1)) throw check.outOfRange('maxTotalSockets', '>= 1', maxTotalSockets);
     } else this.maxTotalSockets = Infinity;
     this.on('free', (socket, own) => this.#free(socket, own));
+    this.on('newListener', this.#hears);
   }
+  // Once a program wants the keys of node:https's connections, each tells them.
+  #tellKeys;
+  #hears = (event) => {
+    if (event !== 'keylog' || this.#tellKeys) return;
+    const agent = this;
+    this.#tellKeys = function (line) { agent.emit('keylog', line, this); };
+    for (const lists of [this.sockets, this.freeSockets]) for (const list of Object.values(lists)) for (const socket of list) socket.on('keylog', this.#tellKeys);
+  };
   #free(socket, options) {
     const name = this.getName(options);
     // An error listener stays with it until the next request has its own.
@@ -145,6 +154,7 @@ class Agent extends EventEmitter {
       this.removeSocket(socket, options);
       for (const [event, listener] of [['close', onClose], ['free', onFree], ['timeout', onTimeout], ['agentRemove', onRemove]]) socket.removeListener(event, listener);
     };
+    if (this.#tellKeys) socket.on('keylog', this.#tellKeys);
     socket.on('free', onFree);
     socket.on('close', onClose);
     socket.on('timeout', onTimeout);

@@ -3,7 +3,7 @@ const EventEmitter = require('events');
 const { Duplex, addAbortSignal } = require('stream');
 const { channel, tracingChannel } = require('diagnostics_channel');
 const told = { client: channel('net.client.socket'), server: channel('net.server.socket'), listen: tracingChannel('net.server.listen') };
-const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, RESECURE, codeOf, nextId, splitAddress, http: host, check, timed, callable, context } = globalThis.__bao_internal;
+const { connections, writePiece, dropConnection, tuneConnection, PIECE, TOLD, CONNECT, UNLISTEN, MORE, codeOf, nextId, splitAddress, http: host, check, timed, callable, context } = globalThis.__bao_internal;
 
 let selects = true, attempt = 500; // whether to try all addresses of a name, and how long each has
 const ADOPT = 22; // core/loop.ei
@@ -27,20 +27,8 @@ const isIPv6 = (text) => {
   return halves.length === 2 ? count < 8 : count === 8;
 };
 const isIP = (text) => (isIPv4(text) ? 4 : isIPv6(text) ? 6 : 0);
-// What the TLS library says of a certificate, and the codes that programs know.
-const REFUSALS = [['has expired', 'CERT_HAS_EXPIRED'], ['is not yet valid', 'CERT_NOT_YET_VALID'], ['unable to find a trusted issuer', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'], ['signature does not verify', 'CERT_SIGNATURE_FAILURE'],
-  ['is not a certificate authority', 'INVALID_CA'], ['path length constraint', 'PATH_LENGTH_EXCEEDED'], ['not valid for the host name', 'ERR_TLS_CERT_ALTNAME_INVALID'], ['chain too long', 'CERT_CHAIN_TOO_LONG']];
-// What the other end says when it gives up, with OpenSSL's names.
-const ALERTS = { __proto__: null, bad_certificate: 'SSL/TLS', unsupported_certificate: 'SSL/TLS', certificate_revoked: 'SSL/TLS', certificate_expired: 'SSL/TLS', certificate_unknown: 'SSL/TLS', handshake_failure: 'SSL/TLS', illegal_parameter: 'SSL/TLS', certificate_required: 'TLSV13' };
-const codeOfAlert = (message) => { const name = /\(alert ([a-z_]+)\)/.exec(message)?.[1]; return name && `ERR_SSL_${ALERTS[name] ?? 'TLSV1'}_ALERT_${name.toUpperCase()}`; };
-const codeOfRefusal = (message) => codeOfAlert(message) ?? REFUSALS.find(([text]) => message.includes(text))?.[1];
 const WHY = { __proto__: null, EADDRINUSE: 'address already in use', EACCES: 'permission denied', EADDRNOTAVAIL: 'address not available', EINVAL: 'invalid argument', ENOENT: 'no such file or directory', ENOTFOUND: 'unknown node or service' };
-const wrongVersion = () => Object.assign(new Error('error:0A00010B:SSL routines::wrong version number'), { code: 'ERR_SSL_WRONG_VERSION_NUMBER', library: 'SSL routines', reason: 'wrong version number' });
 const systemError = (message, syscall, fields) => {
-  // The other end speaks something else.
-  if (/^tls: (?:unknown record type|record of an unknown)/.test(message)) return wrongVersion();
-  const refused = message.startsWith('tls: ') && codeOfRefusal(message);
-  if (refused) return Object.assign(new Error(message), { code: refused });
   const code = codeOf(message) ?? (/^invalid argument/i.test(message) ? 'EINVAL' : /resolve|not known|no address|lookup/i.test(message) ? 'ENOTFOUND' : undefined);
   const where = fields?.address ? (fields.port === undefined ? fields.address : `${fields.address}:${fields.port}`) : '';
   const number = code === 'ENOTFOUND' ? 3008 : require('os').constants.errno[code], why = syscall === 'listen' ? `: ${WHY[code] ?? message}` : '';
@@ -158,8 +146,6 @@ class Socket extends Duplex {
     }
   }
   #signal; // one that has aborted ends the attempts for a name, though connect() makes the socket anew
-  // Goes on with a socket of the system instead of a new connection.
-  static GIVEN = Symbol('given');
   // What `fd` is for: 0 to read, 1 to write, 2 for both, 3 for a connection from another program.
   static WAY = Symbol('way');
   #fd = -1; #way; #lent = false;
@@ -190,9 +176,9 @@ class Socket extends Duplex {
   }
   #handle() { return new Handle(this, (how) => { if (this.#open && !this.#closed) tuneConnection(this.#id, how); }); }
   connect(...args) {
-    const [options, callback] = normalize(args), given = options[Socket.GIVEN];
+    const [options, callback] = normalize(args);
     options.path ??= undefined; // node:http says null for none
-    if (options.path === undefined && given === undefined) {
+    if (options.path === undefined) {
       if (options.port === undefined || (options.port === null && !('port' in options))) throw check.make(TypeError, 'ERR_MISSING_ARGS', 'The "options" or "port" or "path" argument must be specified');
       if (typeof options.port !== 'number' && typeof options.port !== 'string') throw check.invalidType('options.port', ['number', 'string'], options.port);
       check.port(options.port, 'Port');
@@ -218,21 +204,20 @@ class Socket extends Duplex {
     this.#stores = context.now;
     this._handle ??= this.#handle();
     this._to = options.path ? { address: options.path } : { address: host, port: Number(options.port) };
-    const secure = this._secure(options), local = localAddress || localPort ? `${localAddress ?? ''}\x01${localPort ?? 0}` : '';
+    const local = localAddress || localPort ? `${localAddress ?? ''}\x01${localPort ?? 0}` : '';
     const go = (to) => {
       const id = this.#id = nextId();
       // No connection goes to port 0, and the event loop does not take it.
       if (this._to.port === 0) return void process.nextTick(() => { if (this.#id === id && !this.destroyed) this.#told(TOLD.failed, __bao_encode('Connection refused')); });
       connections.set(id, Object.assign((kind, bytes) => { if (this.#id === id) this.#told(kind, bytes); }, { of: this }));
-      __bao_queue(id, CONNECT, Number(options.port ?? 0), [to, ...secure, local, ''].join('\0'));
+      __bao_queue(id, CONNECT, Number(options.port ?? 0), [to, '', '', '', '', local, ''].join('\0'));
       if (!this.#ref) __bao_hold(id, false);
     };
-    if (given !== undefined) go(`\x01${given}`);
-    else if (options.path !== undefined) go(socketPath(host));
+    if (options.path !== undefined) go(socketPath(host));
     else if (isIP(host)) {
       if (options.blockList?.check(host, `ipv${isIP(host)}`)) process.nextTick(() => this.destroy(blocked(host)));
       else go(host);
-    } else this.#find(host, options, go, secure[0] !== '');
+    } else this.#find(host, options, go);
     return this;
   }
   // As a new socket, after the connection before.
@@ -246,7 +231,7 @@ class Socket extends Duplex {
     for (const name of ['remoteAddress', 'remotePort', 'remoteFamily', 'localAddress', 'localPort', 'localFamily']) this[name] = undefined;
   }
   // Looks up the name and tries its addresses one after the other.
-  #find(host, options, go, secure) {
+  #find(host, options, go) {
     const { hints = 0, blockList } = options, family = Number(options.family ?? 0) || 0, port = Number(options.port), now = this.#attempt += 1;
     const all = (options.autoSelectFamily ?? selects) && !family && !options.localAddress;
     const wait = Math.max(options.autoSelectFamilyAttemptTimeout ?? attempt, 10);
@@ -268,14 +253,13 @@ class Socket extends Duplex {
       if (odd) return void this.destroy(Object.assign(check.make(RangeError, 'ERR_INVALID_ADDRESS_FAMILY', `Invalid address family: ${odd.family} ${host}:${port}`), { host, port }));
       const open = list.filter((one) => !blockList?.check(one.address, `ipv${isIP(one.address)}`));
       if (!open.length) return void this.destroy(blocked(list.at(-1).address));
-      if (!this.#signal?.aborted) this.#try(all && !secure ? byTurns(open) : open, port, wait, go, secure, all);
+      if (!this.#signal?.aborted) this.#try(all ? byTurns(open) : open, port, wait, go, all);
     };
     const { lookup = require('dns').lookup } = options;
     process.nextTick(() => { if (!over()) (lookup ?? require('dns').lookup)(host, { family: options.family === undefined ? undefined : family, hints, all }, found); });
   }
-  // The next one's turn comes when one fails or, unless it is the last, takes too long. The time
-  // is for TCP alone, so over TLS there is no limit.
-  #try(list, port, wait, go, secure, several) {
+  // The next one's turn comes when one fails or, unless it is the last, takes too long.
+  #try(list, port, wait, go, several) {
     const errors = [], tried = [];
     if (several) this.autoSelectFamilyAttemptedAddresses = tried;
     let timer;
@@ -289,7 +273,7 @@ class Socket extends Duplex {
       if (this.destroyed) return;
       go(address);
       const last = tried.length === list.length;
-      if (!last && !secure) timer = setTimeout(() => {
+      if (!last) timer = setTimeout(() => {
         this.#leave();
         errors.push(Object.assign(new Error(`connect ETIMEDOUT ${address}:${port}`), { code: 'ETIMEDOUT', syscall: 'connect', address, port }));
         this.emit('connectionAttemptTimeout', address, port, kind);
@@ -300,7 +284,7 @@ class Socket extends Duplex {
         if (list.length > 1) this.emit('connectionAttemptFailed', address, port, kind, error);
         if (this.destroyed) return;
         errors.push(error);
-        if (!last && !(secure && !error.syscall)) return next();
+        if (!last) return next();
         this.destroy(errors.length === 1 ? error : Object.assign(new AggregateError(errors), { code: errors[0].code }));
       };
     };
@@ -308,10 +292,21 @@ class Socket extends Duplex {
     next();
   }
   #failed; #settled; #timed;
-  _refused() {} // an error that is not the system's
-  _secure() { return ['', '', '', '']; }
-  _accepts() { return true; }
+  // What a socket with TLS does in its own way (js/node/tls.js): when it is connected, with what
+  // comes, and at the end of that.
   _connected() { this.emit('connect'); }
+  _came(bytes) { this._deliver(bytes); }
+  _ends() { if (!this.destroyed && !this._readableState.ended) this.push(null); }
+  _deliver(bytes) {
+    this.bytesRead += bytes.length;
+    if (this.destroyed) return true;
+    if (this._idle) { this.destroy(); return true; } // of an Agent, between two requests
+    if (!this.#onread) return this.push(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length));
+    this.#hand(bytes);
+    return !this.isPaused();
+  }
+  _makeHandle() { return this.#handle(); }
+  get _heardAll() { return false; }
   // Who is at the ends, as the event loop tells in its greeting.
   #placed(bytes) {
     let at = 0;
@@ -345,38 +340,34 @@ class Socket extends Duplex {
       if (this.#noDelay) this._handle?.setNoDelay?.(true);
       if (this.#keepAlive) this._handle?.setKeepAlive?.(true, ...this.#keepAlive);
       if (this.#tos !== undefined) this._handle?.setTypeOfService?.(this.#tos);
+      const asked = this.#asked;
       if (this._to) {
         this.#timed?.();
-        if (!this._accepts(bytes)) return; // before anything is sent
         this._connected();
         this.emit('ready');
       }
       this.emit('bao:open', bytes);
-      if (this.#asked) __bao_queue(this.#id, MORE);
+      if (asked) __bao_queue(this.#id, MORE);
       else if (!this.isPaused()) this.read(0); // to learn when the other side ends
     } else if (kind === TOLD.binary) {
       this.#asked = false;
-      this.bytesRead += bytes.length;
-      if (this.destroyed) return;
-      if (this._idle) return void this.destroy(); // of an Agent, between two requests
-      if (this.#onread) this.#hand(bytes);
-      else this.push(Buffer.from(bytes.buffer));
+      this._came(bytes);
     } else if (kind === TOLD.ended) {
       this.#asked = false;
       this.#over = true;
       this.#keep();
-      if (!this.destroyed) this.push(null);
+      this._ends();
       this.read(0);
     } else {
       const failed = kind === TOLD.failed, code = failed ? 0 : bytes[0] * 256 + bytes[1];
       const text = __bao_decode(failed ? bytes : bytes.subarray(2), false);
-      if (failed && this.#failed && !this.destroyed) return void this.#failed(this._refused(text) ?? systemError(text, 'connect', this._to));
+      if (failed && this.#failed && !this.destroyed) return void this.#failed(systemError(text, 'connect', this._to));
       this.#closed = true;
       this.connecting = false;
-      if (failed) this.destroy(this._refused(text) ?? systemError(text, 'connect', this._to));
-      else if (code === 1 && !this.destroyed && !text.includes('closed without close_notify')) this.destroy(systemError(text, 'read'));
+      if (failed) this.destroy(systemError(text, 'connect', this._to));
+      else if (code === 1 && !this.destroyed && !this._heardAll) this.destroy(systemError(text, 'read'));
       else if (!this.destroyed && !this.readableEnded && !this.readable) this.destroy();
-      else if (!this.destroyed && !this._readableState.ended) this.push(null); // what came is still to be read
+      else if (!this.destroyed && !this._readableState.ended) this._ends(); // what came is still to be read
       else if (!this.destroyed && this.readableEnded && this.writableFinished) this.destroy();
       this.read(0);
     }
@@ -606,7 +597,7 @@ class Server extends EventEmitter {
   #open(options, asked) {
     const id = this.#id;
     let fd;
-    const { address } = bind(options, (name, port) => { const both = __bao_listen(id, name, port, this._raw ? 'raw' : this._tls(this.#options)); fd = Math.floor(both / 65536); return both % 65536; });
+    const { address } = bind(options, (name, port) => { const both = __bao_listen(id, name, port, this._raw ? 'raw' : undefined); fd = Math.floor(both / 65536); return both % 65536; });
     this.#given = options.fd !== undefined;
     connections.set(id, Object.assign((kind, bytes) => {
       if (kind === TOLD.closed) {
@@ -657,9 +648,9 @@ class Server extends EventEmitter {
   // A connection that the primary process hands over, or false when there is no room for it.
   _take({ fd }) {
     if (typeof this.maxConnections === 'number' && this.#sockets.size >= this.maxConnections && !this.dropMaxConnection) return false;
-    const id = nextId(), tls = this._tls(this.#options), [peer, local] = [true, false].map((far) => { const at = nameOf(fd, far); return at?.family ? at : undefined; });
-    __bao_queue(id, ADOPT, fd * 4 + (tls ? 3 : 2), tls || 'taken');
-    this.#arrived(id, tls ? undefined : fd, peer, local);
+    const id = nextId(), [peer, local] = [true, false].map((far) => { const at = nameOf(fd, far); return at?.family ? at : undefined; });
+    __bao_queue(id, ADOPT, fd * 4 + 2, 'taken');
+    this.#arrived(id, fd, peer, local);
     return true;
   }
   #arrived(id, fd, peer = { address: undefined, port: undefined, family: undefined }, local) {
@@ -670,21 +661,16 @@ class Server extends EventEmitter {
       return void this.emit('drop', local && { localAddress: local.address, localPort: local.port, localFamily: local.family, remoteAddress: peer.address, remotePort: peer.port, remoteFamily: peer.family });
     }
     const { noDelay, keepAlive, keepAliveInitialDelay, highWaterMark } = this.#options;
-    const socket = this._make({ id, fd, peer, allowHalfOpen: this.allowHalfOpen, server: this, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark });
+    const socket = new Socket({ id, fd, peer, allowHalfOpen: this.allowHalfOpen, server: this, noDelay, keepAlive, keepAliveInitialDelay, highWaterMark });
     if (local?.family) socket._isAt(local);
     this.#sockets.add(socket);
     // Node would not have taken this one any more: the program is not to fall over what becomes of it.
     if (this.#leaving) socket.on('error', () => {});
     if (this.pauseOnConnect) socket.pause();
     if (told.server.hasSubscribers) told.server.publish({ socket });
-    this._announce(socket);
+    this.emit('connection', socket);
     if (!this.pauseOnConnect) socket.read(0);
   }
-  _tls() {}
-  _make(options) { return new Socket(options); }
-  _announce(socket) { this.emit('connection', socket); }
-  // Changes how the connections from now on speak TLS: nothing for not at all.
-  _resecure(text) { if (this.#id) __bao_queue(this.#id, RESECURE, 0, text); }
   _gone(socket) { this.#sockets.delete(socket); this.#over(); }
   #over() {
     if (!this.#closing || this.#leaving || this.#sockets.size || this.#waiting) return;
@@ -919,6 +905,5 @@ module.exports = {
   Socket: CallableSocket, Stream: CallableSocket, Server: callable(Server), createServer: (options, listener) => new Server(options, listener), connect, createConnection: connect,
   isIP, isIPv4, isIPv6, ...familySettings, BlockList, SocketAddress,
 };
-Object.defineProperty(module.exports, '_tls', { value: { codeOfRefusal, wrongVersion } }); // for node:tls
 Object.assign(globalThis.__bao_internal, { netBind: bind, netNormalize: normalize, socketPath });
 Object.assign(globalThis.__bao_internal, { Native });

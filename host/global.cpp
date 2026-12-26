@@ -1912,6 +1912,7 @@ void GlobalObject::finishCreation(VM& vm)
     addWorkerFunctions(vm, this);
     addContextFunctions(vm, this);
     addCodecFunctions(vm, this);
+    addTlsFunctions(vm, this);
 }
 
 GlobalObject* createGlobalObject(VM& vm)
